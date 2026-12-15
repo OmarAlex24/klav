@@ -37,6 +37,12 @@ struct StartFacts {
     var sandboxesNeedYou = false
     /// Sentinel › Setup carries its red square.
     var setupNeedsYou = false
+    /// The proxy's read is younger than its age: only then does the GitHub
+    /// check say who may use what.
+    var proxyFresh = false
+    /// The last sandbox list that didn't fail says the account's own proxy
+    /// sends no signs (and agents aren't paused).
+    var proxyQuiet = false
 }
 
 /// What a step's button does. Each opens an existing pane or sheet; none
@@ -123,6 +129,15 @@ struct StartStep: Equatable {
     var next: String?
     var problem: String?
     var actions: [StartAction] = []
+    /// The tag's words, when the status's own would say more than is known.
+    var tag: String? = nil
+
+    /// Without an action that opens the pane it is shown in.
+    func without(_ section: Section) -> StartStep {
+        var step = self
+        step.actions.removeAll { $0.section == section }
+        return step
+    }
 }
 
 /// The guide from what the model read.
@@ -132,10 +147,13 @@ struct StartGuide {
     var sentinel: StartStep
     var mcp: StartStep
     var sandboxes: StartStep
+    /// Which issuers may hand their sandboxes a profile on github.com.
+    var github: GitHubAccess
 
     init(_ facts: StartFacts) {
         passwords = Self.passwords(facts.vault)
         sentinel = Self.sentinel(facts.proxy, setupNeedsYou: facts.setupNeedsYou)
+        github = GitHubAccess(facts, sentinel: sentinel)
         // MCP servers and sandboxes start only from a Sentinel that can
         // take a credential now.
         if sentinel.status == .done, case .read(let proxy) = facts.proxy {
@@ -327,6 +345,218 @@ enum StartWords {
     }
 }
 
+// MARK: - GitHub in sandboxes
+
+/// One of GitHub's two hosts, from a profile's upstream exactly as Sentinel
+/// holds it: `https`, no user, the default port, no path, query or
+/// fragment, and the host itself, never one that only looks like it
+/// (`github.com.example`, `gist.github.com`, a trailing dot, another port).
+enum GitHubHost: Equatable {
+    /// `https://github.com`: Git over HTTPS (clone, fetch, push).
+    case git
+    /// `https://api.github.com`: the GitHub API only.
+    case api
+
+    init?(upstream: String?) {
+        // URLComponents normalizes full-width letters and can report an
+        // overflowing port as absent. Compare the permitted origins directly.
+        switch upstream?.lowercased() {
+        case "https://github.com", "https://github.com/", "https://github.com:443", "https://github.com:443/":
+            self = .git
+        case "https://api.github.com", "https://api.github.com/", "https://api.github.com:443", "https://api.github.com:443/":
+            self = .api
+        default: return nil
+        }
+    }
+}
+
+/// «GitHub in sandboxes» (ADR 0062): which profile Sentinel holds on
+/// exactly `https://github.com`, and which issuer, by its ID as well as
+/// its name, may hand it to its sandboxes, from the proxy's verified grant
+/// only. A profile on `api.github.com` is the GitHub API's and never
+/// counts for Git; a profile's or issuer's name never counts at all. Only
+/// a fresh read of a Sentinel that can take credentials, with nothing in
+/// Sandboxes waiting for the person, lists anyone. Even then it is the
+/// configured permission: which repositories a project uses, and whether a
+/// clone works, stay the orchestrator's to check when a sandbox starts.
+struct GitHubAccess: Equatable {
+    enum State: Equatable {
+        case checking
+        /// The read failed, or Sentinel couldn't be verified.
+        case unknown
+        /// The read is older than its age.
+        case stale
+        /// Klav Cloud Sentinel didn't answer, or the own proxy sends no signs.
+        case disconnected
+        /// Sentinel or Sandboxes need the person first.
+        case attention
+        case noSentinel
+        /// No profile on github.com (maybe one on api.github.com).
+        case noProfile
+        case noIssuer
+        /// Issuers, and none has a github.com profile.
+        case notGranted
+        /// Each issuer that has one is paused, not active or has no address.
+        case unusable
+        case configured
+    }
+
+    struct Profile: Equatable {
+        let profile: String
+        /// The item's title; empty when this device no longer sees it.
+        let title: String
+    }
+
+    struct Issuer: Equatable {
+        enum Standing: Equatable { case usable, inactive, paused, noAddress }
+        let agentId: String
+        let name: String
+        /// Its github.com profiles.
+        let profiles: [String]
+        let standing: Standing
+    }
+
+    private(set) var state: State
+    private(set) var step: StartStep
+    /// Profiles on github.com, by name.
+    private(set) var git: [Profile] = []
+    /// Profiles on api.github.com: the GitHub API only.
+    private(set) var api: [Profile] = []
+    /// The issuers with a github.com profile, those that can use it first.
+    private(set) var issuers: [Issuer] = []
+
+    private init(_ state: State, _ step: StartStep) {
+        self.state = state
+        self.step = step
+    }
+
+    init(_ facts: StartFacts, sentinel: StartStep) {
+        let proxy: CredentialProxyInfo
+        switch facts.proxy {
+        case .reading:
+            self.init(.checking, StartStep(status: .checking, line: StartWords.checkingSentinel))
+            return
+        case .failed(let problem):
+            self.init(.unknown, StartStep(status: .unknown, line: StartWords.sentinelUnread, problem: problem,
+                                          actions: [.checkSentinel, .openSetup]))
+            return
+        case .read(let read):
+            proxy = read
+        }
+        guard facts.proxyFresh else {
+            self.init(.stale, StartStep(status: .unknown, line: GitHubWords.stale, actions: [.checkSentinel]))
+            return
+        }
+        if proxy.mode == .none {
+            self.init(.noSentinel, StartStep(status: .waiting, line: GitHubWords.about, actions: [.setUpSentinel]))
+            return
+        }
+        if proxy.mode == .klav, proxy.hosted.state == .unreachable {
+            self.init(.disconnected, StartStep(status: .unknown, line: GitHubWords.disconnected,
+                                               actions: [.checkSentinel, .openSetup]))
+            return
+        }
+        // Sentinel's own step says what it needs.
+        if sentinel.status != .done {
+            let attention = sentinel.status == .attention
+            self.init(attention ? .attention : .unknown,
+                      StartStep(status: .waiting, line: GitHubWords.about, actions: [.openSetup]))
+            return
+        }
+        if facts.proxyQuiet {
+            self.init(.disconnected, StartStep(status: .unknown, line: GitHubWords.noSigns,
+                                               actions: [.openSandboxes, .openSetup]))
+            return
+        }
+        if facts.sandboxesNeedYou {
+            self.init(.attention, StartStep(status: .attention, line: StartWords.sandboxesNeedYou,
+                                            actions: [.openSandboxes]))
+            return
+        }
+
+        var git: [String: Profile] = [:], api: [String: Profile] = [:]
+        for row in proxy.credentials {
+            guard let name = row.profile, !name.isEmpty, let host = GitHubHost(upstream: row.upstream) else { continue }
+            let profile = Profile(profile: name, title: row.title)
+            switch host {
+            case .git: git[name] = profile
+            case .api: api[name] = profile
+            }
+        }
+        let names = Set(git.keys)
+        let holders: [Issuer] = proxy.issuers.compactMap { row in
+            let held = row.profiles.filter(names.contains).sorted()
+            guard !held.isEmpty else { return nil }
+            let standing: Issuer.Standing = !row.active ? .inactive : row.paused ? .paused
+                : row.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .noAddress : .usable
+            return Issuer(agentId: row.agentId, name: row.name, profiles: held, standing: standing)
+        }
+        let usable = holders.filter { $0.standing == .usable }
+
+        if names.isEmpty {
+            self.init(.noProfile, StartStep(status: .next, line: GitHubWords.noProfile,
+                                            next: GitHubWords.profileNext, actions: [.allowCredential]))
+        } else if proxy.issuers.isEmpty {
+            self.init(.noIssuer, StartStep(status: .next, line: StartWords.noIssuers,
+                                           next: StartWords.issuerNext, actions: [.openSetup]))
+        } else if holders.isEmpty {
+            self.init(.notGranted, StartStep(status: .next, line: GitHubWords.notGranted,
+                                             next: StartWords.noGrant, actions: [.openCredentials]))
+        } else if usable.isEmpty {
+            self.init(.unusable, StartStep(status: .attention, line: GitHubWords.unusable,
+                                           next: GitHubWords.unusableNext, actions: [.openSetup]))
+        } else {
+            self.init(.configured, StartStep(status: .done, line: GitHubWords.configured(usable.count),
+                                             tag: GitHubWords.configuredTag))
+        }
+        self.git = git.values.sorted { $0.profile < $1.profile }
+        self.api = api.values.sorted { $0.profile < $1.profile }
+        issuers = usable + holders.filter { $0.standing != .usable }
+    }
+
+    /// Whether it lists profiles and issuers: only from a fresh read of a
+    /// Sentinel nothing is wrong with.
+    var listsAccess: Bool {
+        [.noProfile, .noIssuer, .notGranted, .unusable, .configured].contains(state)
+    }
+}
+
+/// The GitHub check's words, apart for the tests. Hosts, never URLs.
+enum GitHubWords {
+    static let about = String(localized: "Let sandboxes clone from github.com without holding your GitHub token.")
+    static let stale = String(localized: "Check again to see the latest permissions.")
+    static let disconnected = String(localized: "Sentinel isn’t answering, so GitHub access can’t be confirmed.")
+    static let noSigns = String(localized: "Your proxy hasn’t checked in. Check its connection.")
+    static let noProfile = String(localized: "No Git profile for github.com yet.")
+    static let profileNext = String(localized: "To clone over HTTPS, choose “Custom” and use github.com as the destination.")
+    static let notGranted = String(localized: "No sandbox issuer has a github.com profile.")
+    static let unusable = String(localized: "The issuers with a Git profile need attention.")
+    static let unusableNext = String(localized: "Open the issuer to review its status and settings.")
+    static let configuredTag = String(localized: "Configured")
+    static func configured(_ count: Int) -> String {
+        count == 1 ? String(localized: "1 sandbox issuer may use a github.com profile.")
+                   : String(localized: "\(Int64(count)) sandbox issuers may use a github.com profile.")
+    }
+    /// What the check is not: a clone, or a project's repositories.
+    static let checkout = String(localized: "Your orchestrator checks access to the repository when the sandbox starts.")
+    static let apiOnly = String(localized: "GitHub API only")
+
+    static func standing(_ standing: GitHubAccess.Issuer.Standing) -> String {
+        switch standing {
+        case .usable: return String(localized: "May use it")
+        case .inactive: return String(localized: "Not active")
+        case .paused: return String(localized: "Paused")
+        case .noAddress: return String(localized: "No address")
+        }
+    }
+
+    /// An issuer's name, or «Issuer» and the start of its ID.
+    static func name(_ issuer: GitHubAccess.Issuer) -> String {
+        let line = AgentText.line(issuer.name, max: 40)
+        return line.isEmpty ? String(localized: "Issuer \(AgentText.idPrefix(issuer.agentId))") : line
+    }
+}
+
 extension MacModel {
     /// What the guide knows now. The vault counts only from a snapshot of
     /// this generation; the proxy and the MCP servers only from a read that
@@ -343,8 +573,28 @@ extension MacModel {
         return StartFacts(vault: vault,
                           proxy: Self.startFact(credentialProxyCache, problem: cloudProxyProblem),
                           mcp: Self.startFact(mcpServersCache, problem: nil),
-                          sandboxesNeedYou: sandboxesNeedYou,
-                          setupNeedsYou: sentinelSetupNeedsYou)
+                          sandboxesNeedYou: sandboxesNeedYou || everyonePaused != nil || sandboxBoard?.paused == true
+                              || sandboxBoard?.security != nil || sandboxProblem != nil,
+                          setupNeedsYou: sentinelSetupNeedsYou,
+                          proxyFresh: credentialProxyCache.isFresh(maxAge: PaneRead.credentialProxy.maxAge),
+                          proxyQuiet: proxyQuiet)
+    }
+
+    /// The last sandbox list that didn't fail says the account's own proxy
+    /// sends no signs. Paused agents and a rollback say something else.
+    private var proxyQuiet: Bool {
+        guard let board = sandboxBoard, !board.stale, !board.paused, let shown = board.proxy,
+              let proxy = credentialProxy, proxy.mode == .own, shown.agentId == proxy.agentId else { return false }
+        return shown.quiet || (shown.noSigns != nil && shown.noSigns != .rollback)
+    }
+
+    /// The page in Agents of an issuer the GitHub check lists, where it is
+    /// resumed, approved or given its address.
+    func openGitHubIssuer(_ agentId: String) {
+        guard paneReadsAllowed, !sheetOpen,
+              startGuide.github.issuers.contains(where: { $0.agentId == agentId }) else { return }
+        openAgent = agentId
+        section = .agents
     }
 
     static func startFact<Value>(_ cache: PaneCache<Value>, problem: String?) -> StartFact<Value> {
@@ -411,6 +661,10 @@ struct StartPane: View {
                         StartStepRow(icon: .plug, title: "MCP servers", step: guide.mcp)
                         Rule()
                         StartStepRow(icon: .cube, title: "Sandboxes", step: guide.sandboxes)
+                        if guide.sentinel.status == .done {
+                            Rule()
+                            GitHubAccessRow()
+                        }
                     }
                     connectApps.padding(.top, 20)
                 }
@@ -444,12 +698,21 @@ struct StartPane: View {
 }
 
 /// One step: its icon in a 28 pt square, its name and state,
-/// what is known, the next action in words and its buttons.
-private struct StartStepRow: View {
+/// what is known, the next action in words, what else it lists and its
+/// buttons.
+struct StartStepRow<Detail: View>: View {
     @EnvironmentObject private var model: MacModel
     let icon: Icon
     let title: LocalizedStringKey
     let step: StartStep
+    private let detail: Detail
+
+    init(icon: Icon, title: LocalizedStringKey, step: StartStep, @ViewBuilder detail: () -> Detail) {
+        self.icon = icon
+        self.title = title
+        self.step = step
+        self.detail = detail()
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
@@ -461,7 +724,7 @@ private struct StartStepRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title).font(.ui(15, .semibold)).foregroundStyle(Palette.tinta)
                         .accessibilityAddTraits(.isHeader)
-                    Tag(text: StartWords.status(step.status), color: tagColor)
+                    Tag(text: step.tag ?? StartWords.status(step.status), color: tagColor)
                     Spacer(minLength: 0)
                     if step.status == .checking { ProgressView().controlSize(.small).accessibilityHidden(true) }
                 }
@@ -474,6 +737,7 @@ private struct StartStepRow: View {
                         .font(.ui(13, .medium)).foregroundStyle(Palette.tinta)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                detail
                 if !step.actions.isEmpty {
                     // Side by side, or one under the other in a narrow window.
                     ViewThatFits(in: .horizontal) {
@@ -510,5 +774,125 @@ private struct StartStepRow: View {
                 button.buttonStyle(SecondaryButtonStyle(compact: true, block: false))
             }
         }
+    }
+}
+
+extension StartStepRow where Detail == EmptyView {
+    init(icon: Icon, title: LocalizedStringKey, step: StartStep) {
+        self.init(icon: icon, title: title, step: step) { EmptyView() }
+    }
+}
+
+/// «GitHub in sandboxes», in Get started and in Sentinel › Sandboxes: the
+/// step, then, from a fresh read only, the profiles on each GitHub host
+/// and each issuer with a github.com profile, by name and the start of its
+/// ID, what keeps it from using it and «Open» to its page in Agents.
+/// Ages count while it is open, so a read that gets old says so.
+struct GitHubAccessRow: View {
+    @EnvironmentObject private var model: MacModel
+    /// The pane it is in: its own tab isn't offered again.
+    var inSection: Section? = nil
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { _ in
+            let access = model.startGuide.github
+            // GitHub is optional. Keep it out of the checklist until the
+            // person has a GitHub profile or asks how to set one up.
+            if access.state == .noProfile && access.api.isEmpty {
+                DisclosureGroup("GitHub in sandboxes") {
+                    row(access, title: "Git over HTTPS")
+                }
+                .font(.ui(13, .medium))
+                .padding(16)
+            } else {
+                row(access)
+            }
+        }
+    }
+
+    private func row(_ access: GitHubAccess, title: LocalizedStringKey = "GitHub in sandboxes") -> some View {
+        StartStepRow(icon: .braces, title: title, step: inSection.map(access.step.without) ?? access.step) {
+            if access.listsAccess && (!access.git.isEmpty || !access.api.isEmpty) { details(access) }
+        }
+    }
+
+    @ViewBuilder
+    private func details(_ access: GitHubAccess) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            hostLine(String(localized: "Git over HTTPS"), host: "github.com", profiles: access.git)
+            if !access.api.isEmpty {
+                hostLine(GitHubWords.apiOnly, host: "api.github.com", profiles: access.api)
+            }
+            if !access.issuers.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(access.issuers.enumerated()), id: \.element.agentId) { index, issuer in
+                        if index > 0 { Rule() }
+                        issuerLine(issuer)
+                    }
+                }
+                .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+                .padding(.top, 2)
+            }
+            if !access.git.isEmpty {
+                Text(verbatim: GitHubWords.checkout)
+                    .font(.ui(12)).foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    /// «Git over HTTPS · github.com   github-git (“GitHub token”)».
+    private func hostLine(_ label: String, host: String, profiles: [GitHubAccess.Profile]) -> some View {
+        let names = profiles.map { p -> String in
+            let title = AgentText.line(p.title, max: 32)
+            let name = AgentText.line(p.profile, max: 32)
+            return title.isEmpty ? name : "\(name) (“\(title)”)"
+        }
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: "\(label) · \(host)")
+                .font(.ui(12)).foregroundStyle(Palette.gris)
+                .frame(minWidth: 170, alignment: .leading)
+            Text(verbatim: names.isEmpty ? String(localized: "None") : names.joined(separator: ", "))
+                .font(.mono(11.5)).foregroundStyle(names.isEmpty ? Palette.gris : Palette.tinta)
+                .lineLimit(2).truncationMode(.tail)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func standingColor(_ standing: GitHubAccess.Issuer.Standing) -> Color {
+        switch standing {
+        case .usable: return Palette.tinta
+        case .paused: return Palette.cobalto
+        case .inactive, .noAddress: return Palette.rojo
+        }
+    }
+
+    private func issuerLine(_ issuer: GitHubAccess.Issuer) -> some View {
+        let name = GitHubWords.name(issuer)
+        let standing = GitHubWords.standing(issuer.standing)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: name).font(.ui(12.5, .medium)).foregroundStyle(Palette.tinta).lineLimit(1)
+                    // Two issuers may share a name: the ID tells them apart.
+                    if !AgentText.line(issuer.name, max: 40).isEmpty {
+                        Text(verbatim: AgentText.idPrefix(issuer.agentId)).font(.mono(11)).foregroundStyle(Palette.gris)
+                    }
+                }
+                Text(verbatim: issuer.profiles.map { AgentText.line($0, max: 24) }.joined(separator: ", "))
+                    .font(.mono(11)).foregroundStyle(Palette.gris).lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Tag(text: standing, color: standingColor(issuer.standing))
+            SmallAction(title: "Open",
+                        label: String(localized: "Open issuer \(name), \(AgentText.idPrefix(issuer.agentId))")) {
+                model.openGitHubIssuer(issuer.agentId)
+            }
+            .disabled(model.sheetOpen)
+            .fixedSize()
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .accessibilityElement(children: .contain)
     }
 }

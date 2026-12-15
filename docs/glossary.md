@@ -272,6 +272,8 @@ Terms from ADR [0036](decisiones/0036-sandboxes-de-agentes.md) and its amendment
 | *preset* | preset | ADR 0036 §7 |
 | pasarela LLM | LLM gateway | An OpenAI/Anthropic-compatible API gateway the person runs, such as cliproxy or LiteLLM; a custom proxy profile can send it a bearer token under `/v1` |
 | token de acceso personal de granularidad fina | fine-grained personal access token | GitHub's repository-scoped personal access token; the `github` proxy preset asks for one limited to the repositories the agent needs |
+| Git por HTTPS | Git over HTTPS | Git's HTTP transport over TLS. On GitHub, a clone uses `github.com`, while GitHub API requests use `api.github.com`. |
+| GitHub en sandboxes | GitHub in sandboxes | Mac permission check in Get started and Sentinel › Sandboxes (ADR 0062). Shows the profiles granted to each issuer. The orchestrator verifies the project checkout. |
 | líneas de configuración (del sandbox) | setup lines | What `klav sandbox start` prints for the sandbox's setup script, with no secrets (`SETUP` in `crates/klav-cli/src/commands/sandbox.rs`, plus the `northflank login` line for that profile); hand test in [try-sandboxes.md](try-sandboxes.md) |
 | latido (del proxy) | heartbeat | Amendment E3.3; `sandbox_state` in `GET /v1/sync` |
 | almacén (del proxy) | sandbox store | ADR 0036 §4; `<home>/agents/<name>.sandbox-store`, 0600 (not a `.json`, which the CLI would list as an agent): each live sandbox with its secret's digest, and the ends the server has not taken yet (`api.md` §8.9) |

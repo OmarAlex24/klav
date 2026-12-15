@@ -154,6 +154,9 @@ struct SandboxesPane: View {
         if board.noProxy {
             // No Sentinel yet: how to set it up, with an agent's help.
             SentinelAgentPromptCard(openSetup: { model.section = .proxies })
+        } else {
+            // Which issuers may hand their sandboxes a github.com profile.
+            FieldBlock { GitHubAccessRow(inSection: .sandboxes) }.padding(.bottom, 12)
         }
         // Setup's state shows here only when it needs the person.
         ForEach(setupAlerts(board), id: \.self) { line in
@@ -177,7 +180,7 @@ struct SandboxesPane: View {
             }
             activeHeader(board).padding(.top, 28).padding(.bottom, 10)
             if board.live.isEmpty {
-                Text("No sandbox is live. An issuer starts one with klav sandbox start.")
+                Text("No sandbox is connected. Start one in the app where you open your projects.")
                     .font(.ui(13)).foregroundStyle(Palette.gris)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -241,7 +244,10 @@ struct SandboxesPane: View {
                 .font(.ui(12)).foregroundStyle(Palette.gris)
             Spacer(minLength: 8)
             SmallAction(title: "Read again") {
-                Task { await model.loadSandboxes(maxAge: 0) }
+                Task {
+                    await model.loadSandboxes(maxAge: 0)
+                    await model.loadCredentialProxy(force: true)
+                }
             }
             .disabled(model.readingSandboxes)
         }

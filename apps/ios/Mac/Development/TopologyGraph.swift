@@ -580,7 +580,7 @@ enum TopologyBuilder {
             if order.isEmpty, let account = p.account ?? p.own {
                 var node = TopologyNode(id: "sandboxes.\(account)", column: 2, kind: .sandboxes,
                                         title: String(localized: "No live sandboxes"),
-                                        detail: String(localized: "Start one with klav sandbox start"),
+                                        detail: String(localized: "Start one in your app"),
                                         status: .standby, opens: .sandboxes)
                 let issuerCount = input.proxy?.issuers.count ?? 0
                 if issuerCount > 0 { node.note = String(localized: "\(Int64(issuerCount)) issuers") }
@@ -958,7 +958,7 @@ enum TopologyBuilder {
             if shown.isEmpty, let account = accountProxy {
                 let node = TopologyNode(id: "sandboxes.none", column: 3, kind: .sandboxes,
                                         title: String(localized: "No live sandboxes"),
-                                        detail: String(localized: "Start one with klav sandbox start"),
+                                        detail: String(localized: "Start one in your app"),
                                         status: .standby, opens: .sandboxes)
                 nodes.append(node)
                 if issuerIds.isEmpty {

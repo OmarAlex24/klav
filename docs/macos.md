@@ -192,11 +192,17 @@ Al desbloquear, la ventana sigue en «Todos los elementos». Si la bóveda está
 
 La guía aprovecha las lecturas de los paneles (§14). Si la última lectura falló o se invalidó, el resultado anterior deja de contar. Al bloquear o cambiar de cuenta se descartan los datos. Abrir la guía no concede permisos.
 
+Para revisar GitHub, abre «Primeros pasos» o la vista «Lista» de «Sentinel» › «Sandboxes». Despliega «GitHub en sandboxes» si aún no hay un perfil. Comprueba que el perfil apunta a `github.com` y que el emisor de tus sandboxes tiene permiso para usarlo. Si dos emisores se llaman igual, compara sus identificadores. «Abrir» lleva a la ficha de ese agente. La conexión con la API de GitHub usa `api.github.com` y sirve para otras operaciones.
+
+Si el permiso ya está configurado y el repositorio sigue sin descargarse, comprueba en el orquestador qué perfil pide el proyecto en ese entorno. Revisa también que el token tenga acceso al repositorio. Actualizar el estado en el Mac no inicia una máquina ni vuelve a descargar el código.
+
 | Ventana de muestra | Claro | Oscuro |
 |---|---|---|
 | Bóveda vacía en versiones anteriores | ![Antes se explicaba cómo copiar un elemento](img/mac/inicio-antes-claro.png) | ![Consejo anterior en modo oscuro](img/mac/inicio-antes-oscuro.png) |
 | Bóveda vacía actual | ![Entrada a la guía y al importador](img/mac/inicio-vacio-claro.png) | ![Entrada a la guía en modo oscuro](img/mac/inicio-vacio-oscuro.png) |
 | Primeros pasos | ![Contraseñas y conexiones opcionales](img/mac/inicio-guia-claro.png) | ![Primeros pasos en modo oscuro](img/mac/inicio-guia-oscuro.png) |
+| Antes, sin comprobación de GitHub | ![Lista sin información de Git](img/mac/git-antes-claro.png) | ![Lista anterior en modo oscuro](img/mac/git-antes-oscuro.png) |
+| GitHub en sandboxes | ![Perfiles de Git y de la API con el emisor autorizado](img/mac/git-acceso-claro.png) | ![Permiso del emisor en modo oscuro](img/mac/git-acceso-oscuro.png) |
 | Antes, una bóveda sin credenciales | ![Antes, una bóveda sin credenciales en modo claro](img/mac/credencial-antes-claro.png) | ![Antes, una bóveda sin credenciales en modo oscuro](img/mac/credencial-antes-oscuro.png) |
 | Primera credencial en una bóveda vacía | ![Primera credencial en una bóveda vacía en modo claro](img/mac/credencial-vacia-claro.png) | ![Primera credencial en una bóveda vacía en modo oscuro](img/mac/credencial-vacia-oscuro.png) |
 | Guardar en la bóveda desde Sentinel | ![Guardar en la bóveda desde Sentinel en modo claro](img/mac/credencial-editor-claro.png) | ![Guardar en la bóveda desde Sentinel en modo oscuro](img/mac/credencial-editor-oscuro.png) |

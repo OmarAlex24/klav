@@ -24,6 +24,11 @@ import Foundation
 /// `-KlavSampleCloud on|unverified|lost|invite`: Klav Cloud's proxy (ADR
 /// 0051); `invite` is an account not entitled to it (the invite-only beta).
 /// `-KlavSampleIssuers none`: the account's proxy has no sandbox issuer.
+/// `-KlavSampleGitHub granted|api`: the own proxy also holds GitHub
+/// profiles. `granted`: `github-git` on github.com and `github` on
+/// api.github.com, t3code has both, and a second, paused issuer with the
+/// same name has `github-git`. `api`: only `github` on api.github.com,
+/// which t3code has (no Git over HTTPS).
 /// `-KlavSampleSandboxRequest YES` adds three secret requests from
 /// sandboxes (ADR 0053 §3.3): one that may attach, one whose profile name
 /// is taken, and one whose sandbox ended (`SandboxRequestSamples`).
@@ -80,10 +85,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// Klav Cloud's credentials, their grant versions, and whether the next
     /// share is the account's first per-item grant. `-KlavSampleOwnProxy
     /// pending` has the own proxy wait for its first credential.
-    var sampleProxy = SampleCredentialProxy(
-        ownPending: UserDefaults.standard.string(forKey: "KlavSampleOwnProxy") == "pending",
-        cloudHolds: ["on", "unverified", "lost"].contains(UserDefaults.standard.string(forKey: "KlavSampleCloud")),
-        firstOnAccount: UserDefaults.standard.bool(forKey: "KlavSampleFirstShare"))
+    var sampleProxy: SampleCredentialProxy
     /// A share that uploads the grant but can't re-issue another agent's.
     var shareLeavesUnfinished = false
     /// The account's server takes temporary items (ADR 0056); off with
@@ -106,10 +108,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// The sandbox issuers of the account's proxy: t3code with room for
     /// another profile; none with `-KlavSampleIssuers none`. Tests change
     /// them.
-    var sampleIssuers: [ProxyIssuerRowInfo] = UserDefaults.standard.string(forKey: "KlavSampleIssuers") == "none" ? [] : [
-        ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
-                           url: "tls://proxy-fly.example:9443", maxTtlSecs: 8 * 3_600, maxLive: 3, active: true)
-    ]
+    var sampleIssuers: [ProxyIssuerRowInfo]
     /// Every issuer add/remove asked, in order.
     private(set) var issuerAddCalls: [String] = []
     private(set) var issuerRemoveCalls: [String] = []
@@ -285,8 +284,15 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     /// Without arguments, from the launch arguments.
     init(locked: Bool? = nil, touchID: Bool? = nil, signedOut: Bool? = nil, deletion: String? = nil,
-         keysLeft: Bool? = nil) {
+         keysLeft: Bool? = nil, github: String? = nil) {
         let defaults = UserDefaults.standard
+        let scenario = github ?? defaults.string(forKey: "KlavSampleGitHub")
+        sampleProxy = SampleCredentialProxy(
+            ownPending: defaults.string(forKey: "KlavSampleOwnProxy") == "pending",
+            cloudHolds: ["on", "unverified", "lost"].contains(defaults.string(forKey: "KlavSampleCloud")),
+            firstOnAccount: defaults.bool(forKey: "KlavSampleFirstShare"), github: scenario)
+        sampleIssuers = defaults.string(forKey: "KlavSampleIssuers") == "none" ? []
+            : SampleCredentialProxy.issuers(github: scenario)
         loggedIn = !(signedOut ?? defaults.bool(forKey: "KlavSampleSignedOut"))
         unlocked = loggedIn && !(locked ?? defaults.bool(forKey: "KlavSampleLocked"))
         self.touchID = touchID ?? !defaults.bool(forKey: "KlavSampleNoTouchID")
@@ -424,6 +430,17 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             agentList.append(SampleCloud.pendingAgent("6f1c", now: now))
         }
         grants = Self.makeGrants(now: now)
+        // The GitHub row opens each issuer's real detail view by agent ID.
+        if scenario == "granted" || scenario == "api" {
+            for issuer in sampleIssuers {
+                agentList.append(issuerAgent(issuer.agentId, name: issuer.name))
+                grants[issuer.agentId] = SampleGrant(projects: [], editor: nil, readOnly: .issuer, version: 1)
+                if issuer.paused {
+                    pauses.append(PauseInfo(agentId: issuer.agentId, sinceMs: now, untilMs: nil,
+                                            local: false, serverUnsupported: false))
+                }
+            }
+        }
         if keysLeft ?? defaults.bool(forKey: "KlavSampleKeysLeft") {
             self.keysLeft["ag4"] = Self.progress("ag4", name: "old-scraper",
                                                  projects: ["Trabajo/Web", "Trabajo/Backend", "Trabajo/Infra"], rotated: 1,
@@ -3475,10 +3492,38 @@ struct SampleCredentialProxy {
                                                    upstream: "https://api.northflank.com")
     static let maple = ProxyCredentialRowInfo(itemId: "i-maple", title: "Maple", profile: "maple",
                                               upstream: "https://api.maple.dev")
+    /// Git over HTTPS, and the GitHub API (`-KlavSampleGitHub`).
+    static let githubGit = ProxyCredentialRowInfo(itemId: "i-gh", title: "GitHub", profile: "github-git",
+                                                  upstream: "https://github.com")
+    static let githubApi = ProxyCredentialRowInfo(itemId: "i-gh-api", title: "GitHub API token", profile: "github",
+                                                  upstream: "https://api.github.com")
 
-    init(ownPending: Bool, cloudHolds: Bool, firstOnAccount: Bool = false) {
+    /// The own proxy's GitHub profiles for `-KlavSampleGitHub`.
+    static func github(_ scenario: String?) -> [ProxyCredentialRowInfo] {
+        switch scenario {
+        case "granted": return [githubGit, githubApi]
+        case "api": return [githubApi]
+        default: return []
+        }
+    }
+
+    /// The sample's sandbox issuers: t3code, and for `-KlavSampleGitHub`
+    /// its GitHub profiles (and, with `granted`, a paused namesake).
+    static func issuers(github scenario: String?) -> [ProxyIssuerRowInfo] {
+        var t3code = ProxyIssuerRowInfo(agentId: SandboxSamples.t3code, name: "t3code", profiles: ["northflank"],
+                                        url: "tls://proxy-fly.example:9443", maxTtlSecs: 8 * 3_600, maxLive: 3,
+                                        active: true)
+        t3code.profiles += github(scenario).compactMap(\.profile)
+        guard scenario == "granted" else { return [t3code] }
+        let namesake = ProxyIssuerRowInfo(agentId: SandboxSamples.runner, name: "t3code", profiles: ["github-git"],
+                                          url: "tls://proxy-fly.example:9443", maxTtlSecs: 3_600, maxLive: 1,
+                                          active: true, paused: true)
+        return [t3code, namesake]
+    }
+
+    init(ownPending: Bool, cloudHolds: Bool, firstOnAccount: Bool = false, github: String? = nil) {
         self.ownPending = ownPending
-        own = ownPending ? [] : [Self.northflank, Self.maple]
+        own = ownPending ? [] : [Self.northflank, Self.maple] + Self.github(github)
         ownVersion = ownPending ? 0 : 2
         cloud = cloudHolds ? [Self.northflank] : []
         cloudVersion = cloudHolds ? 1 : 0

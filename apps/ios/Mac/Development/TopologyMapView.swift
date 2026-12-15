@@ -17,9 +17,9 @@ struct PaneModeToggle: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            segment(.list, "List")
+            segment(.list, String(localized: "pane.list", defaultValue: "List"))
             Rectangle().fill(Palette.linea).frame(width: 1)
-            segment(.map, "Map")
+            segment(.map, String(localized: "Map"))
         }
         .fixedSize()
         .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
@@ -27,10 +27,10 @@ struct PaneModeToggle: View {
         .accessibilityLabel(Text("View"))
     }
 
-    private func segment(_ value: PaneMode, _ title: LocalizedStringKey) -> some View {
+    private func segment(_ value: PaneMode, _ title: String) -> some View {
         let chosen = mode == value
         return Button { mode = value } label: {
-            Text(title)
+            Text(verbatim: title)
                 .font(.ui(12, chosen ? .medium : .regular))
                 .foregroundStyle(chosen ? Palette.tinta : Palette.gris)
                 .padding(.horizontal, 10)

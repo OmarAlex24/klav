@@ -71,3 +71,26 @@ Distinguish the GitHub API preset from Git over HTTPS.
 
 A failed read cannot establish Cloud eligibility or an empty vault. Offer
 a retry in place. Keep the invitation for accounts without beta access.
+
+## Proposed amendment, 2026-12-15 · GitHub access for sandboxes
+
+A person may have an issuer and a working GitHub API connection and still
+be unable to clone a repository. Let them inspect GitHub access from Get
+started and Sentinel's Sandboxes tab without creating a machine.
+
+Use the existing credential and issuer read. A profile for
+`https://github.com` is a candidate for Git over HTTPS. The API destination
+`https://api.github.com` serves a separate purpose. A profile's name, the
+title of its vault item and the issuer's display name prove neither the
+destination nor the grant. Check the actual profile against each issuer's
+grants. Distinguish agents with the same display name by their IDs.
+
+Require fresh data before reporting a configured permission. A paused or
+inactive issuer, a missing address or a failed Cloud verification requires
+attention. Reuse the existing setup and permission reviews for changes.
+Refreshing the panel must never grant or replace a profile.
+
+The grant alone cannot tell us whether a project requested the profile,
+whether the GitHub token covers the repository or whether the checkout
+finished. Leave that result with the orchestrator. Keep its control key
+and administrative session out of the Mac app.

@@ -351,6 +351,7 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(graph.node("proxy.own")?.status, .standby)
         XCTAssertEqual(graph.node("proxy.own")?.note, "Waiting for its first credential")
         XCTAssertEqual(graph.node("sandboxes.none")?.title, "No live sandboxes")
+        XCTAssertEqual(graph.node("sandboxes.none")?.detail, "Start one in your app")
         XCTAssertEqual(graph.summary, "1 proxy, 0 live sandboxes")
     }
 
@@ -852,6 +853,8 @@ final class TopologyMapTests: XCTestCase {
         XCTAssertEqual(say("%lld need attention", 2), "2 requieren atención")
         XCTAssertEqual(say("%lld credentials", 1), "1 credencial")
         XCTAssertEqual(es.localizedString(forKey: "Map", value: "∅", table: nil), "Mapa")
+        XCTAssertEqual(es.localizedString(forKey: "pane.list", value: "∅", table: nil), "Lista")
+        XCTAssertEqual(es.localizedString(forKey: "List", value: "∅", table: nil), "Listar")
         XCTAssertEqual(es.localizedString(forKey: "In use", value: "∅", table: nil), "En uso")
         XCTAssertEqual(es.localizedString(forKey: "Klav Cloud Sync", value: "∅", table: nil), "Sincronización de Klav Cloud")
         XCTAssertEqual(es.localizedString(forKey: "Configured issuer", value: "∅", table: nil), "Emisor configurado")
