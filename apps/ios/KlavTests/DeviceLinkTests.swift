@@ -66,7 +66,12 @@ final class DeviceLinkTests: XCTestCase {
             XCTAssertEqual(DeviceLinkWords.problem(error, describe: describe),
                            "This is a code a new device shows. Scan or paste the code shown by the device that’s already signed in.")
         }
+        // NOTACODE is valid Base32 starting with 0x6b. ADR 0057 checks the version before the length.
         XCTAssertThrowsError(try core.submitDeviceLinkCode(qrText: "KD1-NOT-A-CODE", deviceName: "iPhone")) { error in
+            XCTAssertEqual(DeviceLinkWords.problem(error, describe: describe),
+                           "This data uses a newer Klav format (version 107). Update Klav on this device to open it.")
+        }
+        XCTAssertThrowsError(try core.submitDeviceLinkCode(qrText: "KD1-!", deviceName: "iPhone")) { error in
             XCTAssertEqual(DeviceLinkWords.problem(error, describe: describe),
                            "That isn’t a Klav device code. It starts with KD2- or KD1-.")
         }
