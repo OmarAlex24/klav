@@ -28818,6 +28818,23 @@
         }
       }
     },
+    "pane.list": {
+      "comment": "List view in the List and Map selector",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lista"
+          }
+        }
+      }
+    },
     "passkey": {
       "comment": "A permission on a task card",
       "localizations": {
