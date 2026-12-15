@@ -137,6 +137,10 @@ async fn register_push(
         return Err(ApiError::BadRequest("invalid push token".into()));
     }
     let mut tx = state.db().pool.begin().await?;
+    // Take the write lock before reading ownership so SQLite can wait for a concurrent writer.
+    if !crate::deletion::lock_account(&mut tx, auth.account_id).await? {
+        return Err(ApiError::Unauthorized);
+    }
     let taken: Option<String> = sqlx::query_scalar(
         "SELECT p.device_id FROM push_tokens p JOIN devices d ON d.id = p.device_id \
          WHERE p.token = $1 AND p.account_id <> $2 AND d.revoked_at IS NULL",
