@@ -691,9 +691,8 @@ fn a_descriptor_passed_into_a_terminal_session_is_keyed_by_who_kernel_names() {
 }
 
 /// After a double fork the peer's parent is `launchd`, `init` or a
-/// subreaper: never a key. On macOS the kernel rewrites the orphan's
-/// `p_puniqueid` to `launchd`'s unique ID when it reparents it: the
-/// creator's ID doesn't survive, so it is `ppid` 1 that makes it no key.
+/// subreaper: never a key. On macOS the helper can exec before or after
+/// the shell exits. In both cases its current parent has pid 1.
 #[test]
 fn an_orphan_after_a_double_fork_is_keyed_by_its_connection() {
     let daemon = Daemon::new();
@@ -726,8 +725,12 @@ fn an_orphan_after_a_double_fork_is_keyed_by_its_connection() {
             assert_eq!(info.ppid, 1, "reparented to launchd");
             let orphan = klav_touchid::unique_id(peer.process.pid).unwrap();
             let launchd = klav_touchid::unique_id(1).unwrap().unique;
-            assert_eq!(orphan.parent, launchd);
-            assert_ne!(Some(orphan.parent), creator_id);
+            let creator = creator_id.expect("the shell was alive before its input closed");
+            assert_ne!(creator, launchd);
+            assert!(
+                orphan.parent == creator || orphan.parent == launchd,
+                "unexpected recorded parent {orphan:?}"
+            );
         }
     }
 }

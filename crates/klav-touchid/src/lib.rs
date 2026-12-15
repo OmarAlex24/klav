@@ -465,9 +465,8 @@ pub fn peer_token(fd: std::os::fd::BorrowedFd<'_>) -> Option<(i32, i32)> {
 pub struct UniqueId {
     /// The process's own unique ID.
     pub unique: u64,
-    /// The unique ID of its parent: the process that created it, until it
-    /// is reparented, when the kernel rewrites it to the new parent's
-    /// (`launchd`'s, 1, for an orphan).
+    /// Recorded parent ID. After reparenting to `launchd`, this can name
+    /// the creator or `launchd`. Check the current parent pid separately.
     pub parent: u64,
     /// The pid version, which `exec` changes; the audit token carries the
     /// same number.

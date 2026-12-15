@@ -102,8 +102,8 @@ fn read(
 /// records for its parent (`p_puniqueid`), before and after its start time
 /// is read. That match shows the process at `ppid` is the parent the
 /// kernel records now, not a process that took its pid. It doesn't prove
-/// creation: the kernel rewrites `p_puniqueid` when it reparents. An orphan
-/// is reparented to `launchd` (1), so it has no parent; whether macOS
+/// creation. After reparenting, `p_puniqueid` can still name the creator.
+/// We exclude `launchd` (1) by pid regardless of that field. Whether macOS
 /// reparents to anything else (a debugger's attach) isn't verified (ADR
 /// 0041, "Plan in layers", item 1). The start times aren't compared: they
 /// are wall-clock times, and a clock stepped back between the two starts
