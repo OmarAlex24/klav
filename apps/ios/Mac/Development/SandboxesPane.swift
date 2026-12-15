@@ -244,7 +244,10 @@ struct SandboxesPane: View {
                 .font(.ui(12)).foregroundStyle(Palette.gris)
             Spacer(minLength: 8)
             SmallAction(title: "Read again") {
-                Task { await model.loadSandboxes(maxAge: 0) }
+                Task {
+                    await model.loadSandboxes(maxAge: 0)
+                    await model.loadCredentialProxy(force: true)
+                }
             }
             .disabled(model.readingSandboxes)
         }

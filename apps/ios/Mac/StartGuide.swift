@@ -358,14 +358,13 @@ enum GitHubHost: Equatable {
     case api
 
     init?(upstream: String?) {
-        guard let upstream, let parts = URLComponents(string: upstream),
-              parts.scheme?.lowercased() == "https", parts.user == nil, parts.password == nil,
-              parts.port == nil || parts.port == 443, parts.query == nil, parts.fragment == nil,
-              parts.path.isEmpty || parts.path == "/" else { return nil }
-        // As written: a percent-encoded host is never GitHub's.
-        switch parts.percentEncodedHost?.lowercased() {
-        case "github.com": self = .git
-        case "api.github.com": self = .api
+        // URLComponents normalizes full-width letters and can report an
+        // overflowing port as absent. Compare the permitted origins directly.
+        switch upstream?.lowercased() {
+        case "https://github.com", "https://github.com/", "https://github.com:443", "https://github.com:443/":
+            self = .git
+        case "https://api.github.com", "https://api.github.com/", "https://api.github.com:443", "https://api.github.com:443/":
+            self = .api
         default: return nil
         }
     }
@@ -508,7 +507,7 @@ struct GitHubAccess: Equatable {
                                            next: GitHubWords.unusableNext, actions: [.openSetup]))
         } else {
             self.init(.configured, StartStep(status: .done, line: GitHubWords.configured(usable.count),
-                                             actions: [.openSandboxes], tag: GitHubWords.configuredTag))
+                                             tag: GitHubWords.configuredTag))
         }
         self.git = git.values.sorted { $0.profile < $1.profile }
         self.api = api.values.sorted { $0.profile < $1.profile }
@@ -525,21 +524,21 @@ struct GitHubAccess: Equatable {
 /// The GitHub check's words, apart for the tests. Hosts, never URLs.
 enum GitHubWords {
     static let about = String(localized: "Let sandboxes clone from github.com without holding your GitHub token.")
-    static let stale = String(localized: "This check is out of date. Check again before relying on it.")
+    static let stale = String(localized: "Check again to see the latest permissions.")
     static let disconnected = String(localized: "Sentinel isn’t answering, so GitHub access can’t be confirmed.")
-    static let noSigns = String(localized: "No signs from your proxy, so GitHub access can’t be confirmed.")
-    static let noProfile = String(localized: "No Sentinel profile goes to github.com.")
-    static let profileNext = String(localized: "To clone over HTTPS, allow a GitHub token with a Custom profile on github.com.")
+    static let noSigns = String(localized: "Your proxy hasn’t checked in. Check its connection.")
+    static let noProfile = String(localized: "No Git profile for github.com yet.")
+    static let profileNext = String(localized: "To clone over HTTPS, choose “Custom” and use github.com as the destination.")
     static let notGranted = String(localized: "No sandbox issuer has a github.com profile.")
-    static let unusable = String(localized: "No issuer with a github.com profile can start sandboxes now.")
-    static let unusableNext = String(localized: "Open the issuer to resume it, finish its setup or set its address.")
+    static let unusable = String(localized: "The issuers with a Git profile need attention.")
+    static let unusableNext = String(localized: "Open the issuer to review its status and settings.")
     static let configuredTag = String(localized: "Configured")
     static func configured(_ count: Int) -> String {
         count == 1 ? String(localized: "1 sandbox issuer may use a github.com profile.")
                    : String(localized: "\(Int64(count)) sandbox issuers may use a github.com profile.")
     }
     /// What the check is not: a clone, or a project's repositories.
-    static let checkout = String(localized: "This is what Sentinel allows, not a clone: it doesn’t say which repositories a project uses, and the orchestrator still checks each checkout when a sandbox starts.")
+    static let checkout = String(localized: "Your orchestrator checks access to the repository when the sandbox starts.")
     static let apiOnly = String(localized: "GitHub API only")
 
     static func standing(_ standing: GitHubAccess.Issuer.Standing) -> String {
@@ -574,7 +573,8 @@ extension MacModel {
         return StartFacts(vault: vault,
                           proxy: Self.startFact(credentialProxyCache, problem: cloudProxyProblem),
                           mcp: Self.startFact(mcpServersCache, problem: nil),
-                          sandboxesNeedYou: sandboxesNeedYou,
+                          sandboxesNeedYou: sandboxesNeedYou || everyonePaused != nil || sandboxBoard?.paused == true
+                              || sandboxBoard?.security != nil || sandboxProblem != nil,
                           setupNeedsYou: sentinelSetupNeedsYou,
                           proxyFresh: credentialProxyCache.isFresh(maxAge: PaneRead.credentialProxy.maxAge),
                           proxyQuiet: proxyQuiet)
@@ -661,8 +661,10 @@ struct StartPane: View {
                         StartStepRow(icon: .plug, title: "MCP servers", step: guide.mcp)
                         Rule()
                         StartStepRow(icon: .cube, title: "Sandboxes", step: guide.sandboxes)
-                        Rule()
-                        GitHubAccessRow()
+                        if guide.sentinel.status == .done {
+                            Rule()
+                            GitHubAccessRow()
+                        }
                     }
                     connectApps.padding(.top, 20)
                 }
@@ -794,10 +796,23 @@ struct GitHubAccessRow: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { _ in
             let access = model.startGuide.github
-            StartStepRow(icon: .braces, title: "GitHub in sandboxes",
-                         step: inSection.map(access.step.without) ?? access.step) {
-                if access.listsAccess { details(access) }
+            // GitHub is optional. Keep it out of the checklist until the
+            // person has a GitHub profile or asks how to set one up.
+            if access.state == .noProfile && access.api.isEmpty {
+                DisclosureGroup("GitHub in sandboxes") {
+                    row(access, title: "Git over HTTPS")
+                }
+                .font(.ui(13, .medium))
+                .padding(16)
+            } else {
+                row(access)
             }
+        }
+    }
+
+    private func row(_ access: GitHubAccess, title: LocalizedStringKey = "GitHub in sandboxes") -> some View {
+        StartStepRow(icon: .braces, title: title, step: inSection.map(access.step.without) ?? access.step) {
+            if access.listsAccess && (!access.git.isEmpty || !access.api.isEmpty) { details(access) }
         }
     }
 

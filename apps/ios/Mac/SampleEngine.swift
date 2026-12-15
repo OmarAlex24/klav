@@ -85,11 +85,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// Klav Cloud's credentials, their grant versions, and whether the next
     /// share is the account's first per-item grant. `-KlavSampleOwnProxy
     /// pending` has the own proxy wait for its first credential.
-    var sampleProxy = SampleCredentialProxy(
-        ownPending: UserDefaults.standard.string(forKey: "KlavSampleOwnProxy") == "pending",
-        cloudHolds: ["on", "unverified", "lost"].contains(UserDefaults.standard.string(forKey: "KlavSampleCloud")),
-        firstOnAccount: UserDefaults.standard.bool(forKey: "KlavSampleFirstShare"),
-        github: UserDefaults.standard.string(forKey: "KlavSampleGitHub"))
+    var sampleProxy: SampleCredentialProxy
     /// A share that uploads the grant but can't re-issue another agent's.
     var shareLeavesUnfinished = false
     /// The account's server takes temporary items (ADR 0056); off with
@@ -112,8 +108,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// The sandbox issuers of the account's proxy: t3code with room for
     /// another profile; none with `-KlavSampleIssuers none`. Tests change
     /// them.
-    var sampleIssuers: [ProxyIssuerRowInfo] = UserDefaults.standard.string(forKey: "KlavSampleIssuers") == "none" ? []
-        : SampleCredentialProxy.issuers(github: UserDefaults.standard.string(forKey: "KlavSampleGitHub"))
+    var sampleIssuers: [ProxyIssuerRowInfo]
     /// Every issuer add/remove asked, in order.
     private(set) var issuerAddCalls: [String] = []
     private(set) var issuerRemoveCalls: [String] = []
@@ -289,8 +284,15 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     /// Without arguments, from the launch arguments.
     init(locked: Bool? = nil, touchID: Bool? = nil, signedOut: Bool? = nil, deletion: String? = nil,
-         keysLeft: Bool? = nil) {
+         keysLeft: Bool? = nil, github: String? = nil) {
         let defaults = UserDefaults.standard
+        let scenario = github ?? defaults.string(forKey: "KlavSampleGitHub")
+        sampleProxy = SampleCredentialProxy(
+            ownPending: defaults.string(forKey: "KlavSampleOwnProxy") == "pending",
+            cloudHolds: ["on", "unverified", "lost"].contains(defaults.string(forKey: "KlavSampleCloud")),
+            firstOnAccount: defaults.bool(forKey: "KlavSampleFirstShare"), github: scenario)
+        sampleIssuers = defaults.string(forKey: "KlavSampleIssuers") == "none" ? []
+            : SampleCredentialProxy.issuers(github: scenario)
         loggedIn = !(signedOut ?? defaults.bool(forKey: "KlavSampleSignedOut"))
         unlocked = loggedIn && !(locked ?? defaults.bool(forKey: "KlavSampleLocked"))
         self.touchID = touchID ?? !defaults.bool(forKey: "KlavSampleNoTouchID")
@@ -428,6 +430,17 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             agentList.append(SampleCloud.pendingAgent("6f1c", now: now))
         }
         grants = Self.makeGrants(now: now)
+        // The GitHub row opens each issuer's real detail view by agent ID.
+        if scenario == "granted" || scenario == "api" {
+            for issuer in sampleIssuers {
+                agentList.append(issuerAgent(issuer.agentId, name: issuer.name))
+                grants[issuer.agentId] = SampleGrant(projects: [], editor: nil, readOnly: .issuer, version: 1)
+                if issuer.paused {
+                    pauses.append(PauseInfo(agentId: issuer.agentId, sinceMs: now, untilMs: nil,
+                                            local: false, serverUnsupported: false))
+                }
+            }
+        }
         if keysLeft ?? defaults.bool(forKey: "KlavSampleKeysLeft") {
             self.keysLeft["ag4"] = Self.progress("ag4", name: "old-scraper",
                                                  projects: ["Trabajo/Web", "Trabajo/Backend", "Trabajo/Infra"], rotated: 1,

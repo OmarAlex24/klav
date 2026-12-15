@@ -65,7 +65,8 @@ final class GitHubAccessTests: XCTestCase {
                           "https://user@github.com", "https://github.com@evil.example", "https://github.com/acme/repo",
                           "https://github.com?x=1", "https://github.com#x", "https://xn--gthub-cta.com",
                           "https://github%2Ecom", "https://githubusercontent.com", "https://api.github.com.evil.example",
-                          "wss://github.com", "https://uploads.github.com"] as [String?] {
+                          "wss://github.com", "https://uploads.github.com", "https://ｇithub.com",
+                          "https://github.com:", "https://github.com:99999999999999999999"] as [String?] {
             XCTAssertNil(GitHubHost(upstream: lookalike), lookalike ?? "nil")
         }
     }
@@ -106,8 +107,8 @@ final class GitHubAccessTests: XCTestCase {
     }
 
     func testEachReasonAnIssuerCantUseIt() {
-        func standing(_ row: ProxyIssuerRowInfo) -> GitHubAccess.Issuer.Standing? {
-            access(proxy([row("gh", git)], [row])).issuers.first?.standing
+        func standing(_ issuer: ProxyIssuerRowInfo) -> GitHubAccess.Issuer.Standing? {
+            access(proxy([row("gh", git)], [issuer])).issuers.first?.standing
         }
         XCTAssertEqual(standing(issuer("a", "x", ["gh"], active: false)), .inactive)
         XCTAssertEqual(standing(issuer("a", "x", ["gh"], active: false, paused: true)), .inactive)
@@ -204,8 +205,8 @@ final class GitHubAccessTests: XCTestCase {
 
     func testTheSandboxesPaneDoesntOfferItself() {
         let check = access(proxy([row("gh", git)], [issuer("a", "t3code", ["gh"])]))
-        XCTAssertEqual(check.step.actions, [.openSandboxes])
-        XCTAssertTrue(check.step.without(.sandboxes).actions.isEmpty)
+        XCTAssertTrue(check.step.actions.isEmpty, "the Sandboxes step already opens this pane")
+        XCTAssertTrue(access(.read(proxy([], [])), needYou: true).step.without(.sandboxes).actions.isEmpty)
         XCTAssertEqual(access(.failed(nil)).step.without(.sandboxes).actions, [.checkSentinel, .openSetup])
     }
 
@@ -219,15 +220,49 @@ final class GitHubAccessTests: XCTestCase {
     }
 
     private func engine(github: String?) -> SampleEngine {
-        let engine = SampleEngine(locked: false, touchID: true, signedOut: false, deletion: "")
+        let engine = SampleEngine(locked: false, touchID: true, signedOut: false, deletion: "", github: github)
         engine.sandboxScenario = "empty"
-        engine.sampleProxy = SampleCredentialProxy(ownPending: false, cloudHolds: false, github: github)
-        engine.sampleIssuers = SampleCredentialProxy.issuers(github: github)
         return engine
     }
 
+    func testPausingSandboxesHidesPreviouslyUsableIssuersUntilTheyResume() async throws {
+        let sample = engine(github: "granted")
+        let model = try await unlocked(sample)
+        await model.loadCredentialProxy()
+        await model.loadSandboxes(maxAge: 0)
+        XCTAssertEqual(model.startGuide.github.state, .configured)
+
+        sample.setSandboxes(SandboxSamples.list("paused", now: model.nowMs))
+        await model.loadSandboxes(maxAge: 0)
+        XCTAssertEqual(model.sandboxBoard?.paused, true)
+        XCTAssertEqual(model.startGuide.github.state, .attention)
+        XCTAssertTrue(model.startGuide.github.issuers.isEmpty)
+        XCTAssertEqual(model.startGuide.sandboxes.status, .attention)
+
+        sample.setSandboxes(SandboxSamples.list("empty", now: model.nowMs))
+        await model.loadSandboxes(maxAge: 0)
+        XCTAssertEqual(model.startGuide.github.state, .configured)
+    }
+
+    func testFailedSandboxReadHidesPermissionsUntilTheListRecovers() async throws {
+        let sample = engine(github: "granted")
+        let model = try await unlocked(sample)
+        await model.loadCredentialProxy()
+        await model.loadSandboxes(maxAge: 0)
+        XCTAssertEqual(model.startGuide.github.state, .configured)
+        sample.sandboxListFails = KlavError.Network(message: "offline")
+        await model.loadSandboxes(maxAge: 0)
+        XCTAssertFalse(model.startGuide.github.listsAccess)
+        sample.sandboxListFails = nil
+        await model.loadSandboxes(maxAge: 0)
+        XCTAssertEqual(model.startGuide.github.state, .configured)
+        XCTAssertTrue(sample.proxyGrantCalls.isEmpty)
+        XCTAssertTrue(sample.issuerAddCalls.isEmpty)
+    }
+
     func testTheSampleRendersBothCasesAndLockForgetsThem() async throws {
-        let model = try await unlocked(engine(github: "granted"))
+        let sample = engine(github: "granted")
+        let model = try await unlocked(sample)
         await model.loadCredentialProxy()
         await model.loadSandboxes(maxAge: 0)
         var check = model.startGuide.github
@@ -244,6 +279,9 @@ final class GitHubAccessTests: XCTestCase {
         model.openGitHubIssuer(SandboxSamples.runner)
         XCTAssertEqual(model.section, .agents)
         XCTAssertEqual(model.openAgent, SandboxSamples.runner)
+        let selected = try XCTUnwrap(sample.devAgents().first { $0.agent.id == model.openAgent })
+        XCTAssertEqual(selected.role, .sandboxIssuer)
+        XCTAssertEqual(try sample.grantEditor(id: selected.agent.id).readOnly, .issuer)
 
         model.lock()
         try await settle { model.phase == .locked }
@@ -288,7 +326,7 @@ final class GitHubAccessTests: XCTestCase {
         XCTAssertEqual(say("Git over HTTPS"), "Git por HTTPS")
         XCTAssertEqual(say("Configured"), "Configurado")
         for key in ["%lld sandbox issuers may use a github.com profile.", "Open issuer %@, %@", "May use it",
-                    "Not active", "No address", "No Sentinel profile goes to github.com."] {
+                    "Not active", "No address", "No Git profile for github.com yet."] {
             XCTAssertNotEqual(say(key), "∅", key)
         }
     }

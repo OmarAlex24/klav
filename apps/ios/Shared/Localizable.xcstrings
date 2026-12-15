@@ -5648,6 +5648,17 @@
         }
       }
     },
+    "Check again to see the latest permissions.": {
+      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vuelve a comprobar los permisos para ver los cambios."
+          }
+        }
+      }
+    },
     "Check at least one login": {
       "localizations": {
         "es": {
@@ -13865,6 +13876,17 @@
         }
       }
     },
+    "No Git profile for github.com yet.": {
+      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún no hay un perfil de Git para github.com."
+          }
+        }
+      }
+    },
     "No MCP servers yet": {
       "localizations": {
         "es": {
@@ -13912,17 +13934,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Todavía no se ha leído ningún QR."
-          }
-        }
-      }
-    },
-    "No Sentinel profile goes to github.com.": {
-      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ningún perfil de Sentinel va a github.com."
           }
         }
       }
@@ -14109,17 +14120,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aún no hay latidos."
-          }
-        }
-      }
-    },
-    "No issuer with a github.com profile can start sandboxes now.": {
-      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ahora mismo, ningún emisor con un perfil de github.com puede iniciar sandboxes."
           }
         }
       }
@@ -14440,17 +14440,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "El proxy no da señales: %@"
-          }
-        }
-      }
-    },
-    "No signs from your proxy, so GitHub access can’t be confirmed.": {
-      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tu proxy no da señales, así que no se puede confirmar el acceso a GitHub."
           }
         }
       }
@@ -16019,13 +16008,13 @@
         }
       }
     },
-    "Open the issuer to resume it, finish its setup or set its address.": {
+    "Open the issuer to review its status and settings.": {
       "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abre el emisor para reanudarlo, terminar su configuración o ponerle dirección."
+            "value": "Abre el emisor para revisar su estado y configuración."
           }
         }
       }
@@ -22278,6 +22267,17 @@
         }
       }
     },
+    "The issuers with a Git profile need attention.": {
+      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisa los emisores que tienen un perfil de Git."
+          }
+        }
+      }
+    },
     "The item changed on another device. Sync and try again.": {
       "localizations": {
         "es": {
@@ -23394,22 +23394,22 @@
         }
       }
     },
-    "This agent starts sandboxes, and its grant carries the proxy’s address. Manage its sandbox profiles above.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este agente inicia sandboxes y su grant lleva la dirección del proxy. Gestiona sus perfiles de sandbox arriba."
-          }
-        }
-      }
-    },
     "This agent starts sandboxes, and its grant carries the proxy’s address. The terminal changes it.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Este agente lanza sandboxes y su grant lleva la dirección del proxy. Se cambia desde la terminal."
+          }
+        }
+      }
+    },
+    "This agent starts sandboxes. Choose “Manage sandbox profiles…” to review its access and proxy address.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente inicia sandboxes. Elige «Gestionar perfiles de sandbox…» para revisar sus permisos y la dirección del proxy."
           }
         }
       }
@@ -23471,17 +23471,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "El agente tendrá que pedir permiso antes de inyectar credenciales. Vuelve a revisar este permiso si autorizas al agente de nuevo."
-          }
-        }
-      }
-    },
-    "This check is out of date. Check again before relying on it.": {
-      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esta comprobación ya no está al día. Vuelve a comprobar antes de fiarte de ella."
           }
         }
       }
@@ -23760,17 +23749,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esto es lo que va a cambiar Klav:"
-          }
-        }
-      }
-    },
-    "This is what Sentinel allows, not a clone: it doesn’t say which repositories a project uses, and the orchestrator still checks each checkout when a sandbox starts.": {
-      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esto es lo que Sentinel permite, no un clon: no dice qué repositorios usa un proyecto, y el orquestador sigue comprobando cada checkout cuando arranca un sandbox."
           }
         }
       }
@@ -24090,13 +24068,13 @@
         }
       }
     },
-    "To clone over HTTPS, allow a GitHub token with a Custom profile on github.com.": {
+    "To clone over HTTPS, choose “Custom” and use github.com as the destination.": {
       "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Para clonar por HTTPS, permite un token de GitHub con un perfil «A tu medida» en github.com."
+            "value": "Para clonar por HTTPS, elige «A tu medida» y usa github.com como destino."
           }
         }
       }
@@ -26926,6 +26904,17 @@
         }
       }
     },
+    "Your orchestrator checks access to the repository when the sandbox starts.": {
+      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al iniciar el sandbox, el orquestador comprueba el acceso al repositorio."
+          }
+        }
+      }
+    },
     "Your organization manages this client’s MCP servers": {
       "localizations": {
         "es": {
@@ -27026,6 +27015,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu proxy ya usa el perfil %@ para otro elemento. Elige otro nombre."
+          }
+        }
+      }
+    },
+    "Your proxy hasn’t checked in. Check its connection.": {
+      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu proxy no responde. Revisa la conexión."
           }
         }
       }
