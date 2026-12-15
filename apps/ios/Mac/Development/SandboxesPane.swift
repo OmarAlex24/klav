@@ -154,6 +154,9 @@ struct SandboxesPane: View {
         if board.noProxy {
             // No Sentinel yet: how to set it up, with an agent's help.
             SentinelAgentPromptCard(openSetup: { model.section = .proxies })
+        } else {
+            // Which issuers may hand their sandboxes a github.com profile.
+            FieldBlock { GitHubAccessRow(inSection: .sandboxes) }.padding(.bottom, 12)
         }
         // Setup's state shows here only when it needs the person.
         ForEach(setupAlerts(board), id: \.self) { line in
