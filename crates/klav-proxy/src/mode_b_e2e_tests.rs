@@ -257,7 +257,8 @@ struct Got {
 
 const NODE: &str = r#"
 const [url, mode] = process.argv.slice(2);
-const d = globalThis[Symbol.for('undici.globalDispatcher.1')];
+// Undici 8 exposes a compatibility wrapper at .1. Older Node releases only have .1.
+const d = globalThis[Symbol.for('undici.globalDispatcher.2')] ?? globalThis[Symbol.for('undici.globalDispatcher.1')];
 const out = { version: `node ${process.version} undici ${process.versions.undici}`, dispatcher: d?.constructor?.name ?? null };
 try {
   if (mode === 'ws') {
