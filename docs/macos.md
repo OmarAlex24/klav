@@ -192,6 +192,10 @@ Al desbloquear, la ventana sigue en «Todos los elementos». Si la bóveda está
 
 La guía aprovecha las lecturas de los paneles (§14). Si la última lectura falló o se invalidó, el resultado anterior deja de contar. Al bloquear o cambiar de cuenta se descartan los datos. Abrir la guía no concede permisos.
 
+Para revisar GitHub, abre «Primeros pasos» o «Sentinel» › «Sandboxes». Comprueba que el perfil apunta a `github.com` y que el emisor de tus sandboxes tiene permiso para usarlo. Si dos emisores se llaman igual, compara sus identificadores. La conexión con la API de GitHub usa `api.github.com` y sirve para otras operaciones.
+
+Si el permiso ya está configurado y el repositorio sigue sin descargarse, comprueba en el orquestador qué perfil pide el proyecto en ese entorno. Revisa también que el token tenga acceso al repositorio. Actualizar el estado en el Mac no inicia una máquina ni vuelve a descargar el código.
+
 | Ventana de muestra | Claro | Oscuro |
 |---|---|---|
 | Bóveda vacía en versiones anteriores | ![Antes se explicaba cómo copiar un elemento](img/mac/inicio-antes-claro.png) | ![Consejo anterior en modo oscuro](img/mac/inicio-antes-oscuro.png) |

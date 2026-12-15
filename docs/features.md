@@ -37,6 +37,8 @@ On Mac, **Allow credential** and **Add MCP server** can save an API key to the v
 
 In **Sentinel › Setup**, a person can choose a registered agent as the first sandbox issuer and review the profiles and limits. A pending agent requires a six-word comparison. The person still runs and registers the orchestrator. A profile grant alone does not verify a project checkout.
 
+The Mac app can show which sandbox issuers have a profile for `github.com` and distinguish it from a GitHub API connection. The orchestrator checks each project's checkout.
+
 Item kinds: login, card, identity, SSH key, file, one-time code, secure note, API key and database. Items live in projects, and projects in vaults. Every item has a `klav://Vault/Project/Item` reference. Titles are unique in a project.
 
 - **CLI:** `klav item add|attach|get|edit|move|sites|rm|restore|purge|ls|search|history`, `klav vault ls|create` and `klav project ls|create`. Values stay hidden unless you pass `--reveal`. `klav item ls --kind` filters by kind. Items can be temporary (`klav item add --expires`, `klav item edit --expires|--permanent`), and environments can expire (`klav env set --ttl`); once expired they are refused offline everywhere a secret would be used. [cli.md §4](cli.md#4-elementos)

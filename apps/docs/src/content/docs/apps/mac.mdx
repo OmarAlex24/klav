@@ -22,6 +22,12 @@ If your key isn't in the vault yet, click **New API key…** in **Allow credenti
 
 Opening the guide grants no permissions. A configured issuer means it has access to at least one credential. Check the profile your project needs before starting a sandbox. For local apps such as Claude Code and Codex, choose **Connect apps**.
 
+### Can my sandbox clone from GitHub?
+
+Open **Get started** or **Sentinel › Sandboxes** to review GitHub access. Look for the profile that points to `github.com` and the issuer that starts your sandboxes. If two issuers share a name, compare their IDs. The **GitHub API** preset points to `api.github.com` and handles API requests.
+
+If the issuer needs access, [review its profiles](/on-the-way/sandboxes/#manage-an-issuer-from-the-mac). If it already has access, check that the project uses that profile in the right environment and that the token covers the repository. Your orchestrator can tell you whether the checkout succeeded. Refreshing the Mac view never starts a sandbox.
+
 ## The menu bar
 
 Klav lives in the menu bar: the pixel key, dim while Klav is locked, with the number of agent requests waiting next to it. Closing the window leaves Klav in the menu bar, and the Dock icon shows only while the window is open.

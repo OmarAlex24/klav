@@ -71,6 +71,8 @@ In Sentinel › Credentials, **Allow credential…** gives Sentinel, the account
 
 The **GitHub API** preset uses `api.github.com`. Cloning a repository over HTTPS requires a separate Git profile on `github.com` and the project must request that profile.
 
+On the Mac, [check the issuer's GitHub access](/apps/mac/#can-my-sandbox-clone-from-github) before launching a sandbox. A permission applies to the issuer. Each project still needs to request the right profile in its own environment.
+
 In **Custom**, **LLM gateway (cliproxy)** fills a starter profile for a self-hosted OpenAI/Anthropic gateway such as cliproxy or LiteLLM: profile `cliproxy`, `Authorization: Bearer`, `POST` through and path `/v1`. Type your gateway's host after `https://` and review it as usual. From the terminal, the same shape is:
 
 ```sh
