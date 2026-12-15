@@ -416,6 +416,17 @@ struct GitHubAccess: Equatable {
         let standing: Standing
     }
 
+    /// While no issuer has a github.com profile: an issuer of the proxy,
+    /// by ID, and whether its own sheet can take one now (`.available`).
+    /// Paused, inactive, without an address or at its limit, it is opened
+    /// in Agents instead, so nothing changes for it implicitly.
+    struct Candidate: Equatable {
+        let agentId: String
+        let name: String
+        let choice: SandboxIssuerChoice
+        var canAllow: Bool { choice == .available }
+    }
+
     private(set) var state: State
     private(set) var step: StartStep
     /// Profiles on github.com, by name.
@@ -424,6 +435,11 @@ struct GitHubAccess: Equatable {
     private(set) var api: [Profile] = []
     /// The issuers with a github.com profile, those that can use it first.
     private(set) var issuers: [Issuer] = []
+    /// `.notGranted` only: every issuer, those that can take a profile
+    /// first, none of them chosen.
+    private(set) var candidates: [Candidate] = []
+    /// The proxy this read is of: «Allow…» acts only while it still is.
+    private(set) var proxyId: String?
 
     private init(_ state: State, _ step: StartStep) {
         self.state = state
@@ -500,8 +516,17 @@ struct GitHubAccess: Equatable {
             self.init(.noIssuer, StartStep(status: .next, line: StartWords.noIssuers,
                                            next: StartWords.issuerNext, actions: [.openSetup]))
         } else if holders.isEmpty {
+            // Every issuer, by ID, in place: the person picks the issuer
+            // and the exact profile, then reviews it in the issuer's sheet.
+            let all = proxy.issuers.map { row in
+                // No issuer has a Git profile, so it's the same for each.
+                Candidate(agentId: row.agentId, name: row.name,
+                          choice: SandboxIssuerChoice.of(row, profile: names.sorted()[0], replacing: nil))
+            }
+            let ready = all.filter(\.canAllow)
             self.init(.notGranted, StartStep(status: .next, line: GitHubWords.notGranted,
-                                             next: StartWords.noGrant, actions: [.openCredentials]))
+                                             next: ready.isEmpty ? GitHubWords.unusableNext : GitHubWords.chooseIssuer))
+            candidates = ready + all.filter { !$0.canAllow }
         } else if usable.isEmpty {
             self.init(.unusable, StartStep(status: .attention, line: GitHubWords.unusable,
                                            next: GitHubWords.unusableNext, actions: [.openSetup]))
@@ -512,6 +537,7 @@ struct GitHubAccess: Equatable {
         self.git = git.values.sorted { $0.profile < $1.profile }
         self.api = api.values.sorted { $0.profile < $1.profile }
         issuers = usable + holders.filter { $0.standing != .usable }
+        proxyId = proxy.agentId
     }
 
     /// Whether it lists profiles and issuers: only from a fresh read of a
@@ -532,6 +558,7 @@ enum GitHubWords {
     static let notGranted = String(localized: "No sandbox issuer has a github.com profile.")
     static let unusable = String(localized: "The issuers with a Git profile need attention.")
     static let unusableNext = String(localized: "Open the issuer to review its status and settings.")
+    static let chooseIssuer = String(localized: "Choose the issuer and the Git profile its sandboxes may use. You review the change before it’s signed.")
     static let configuredTag = String(localized: "Configured")
     static func configured(_ count: Int) -> String {
         count == 1 ? String(localized: "1 sandbox issuer may use a github.com profile.")
@@ -550,10 +577,30 @@ enum GitHubWords {
         }
     }
 
+    /// Why a candidate is opened instead of allowed, or nil.
+    static func candidate(_ choice: SandboxIssuerChoice) -> String? {
+        switch choice {
+        case .available, .alreadyAllowed: return nil
+        case .paused: return standing(.paused)
+        case .unavailable: return standing(.inactive)
+        case .noAddress: return standing(.noAddress)
+        case .atLimit: return String(localized: "At the 6-profile limit")
+        }
+    }
+
+    /// «github-git (“GitHub (work)”)»: a profile as the menu offers it.
+    static func profile(_ p: GitHubAccess.Profile) -> String {
+        let title = AgentText.line(p.title, max: 32)
+        let name = AgentText.line(p.profile, max: 32)
+        return title.isEmpty ? name : "\(name) (“\(title)”)"
+    }
+
     /// An issuer's name, or «Issuer» and the start of its ID.
-    static func name(_ issuer: GitHubAccess.Issuer) -> String {
-        let line = AgentText.line(issuer.name, max: 40)
-        return line.isEmpty ? String(localized: "Issuer \(AgentText.idPrefix(issuer.agentId))") : line
+    static func name(_ issuer: GitHubAccess.Issuer) -> String { name(issuer.name, agentId: issuer.agentId) }
+
+    static func name(_ name: String, agentId: String) -> String {
+        let line = AgentText.line(name, max: 40)
+        return line.isEmpty ? String(localized: "Issuer \(AgentText.idPrefix(agentId))") : line
     }
 }
 
@@ -591,10 +638,30 @@ extension MacModel {
     /// The page in Agents of an issuer the GitHub check lists, where it is
     /// resumed, approved or given its address.
     func openGitHubIssuer(_ agentId: String) {
+        let github = startGuide.github
         guard paneReadsAllowed, !sheetOpen,
-              startGuide.github.issuers.contains(where: { $0.agentId == agentId }) else { return }
+              github.issuers.contains(where: { $0.agentId == agentId })
+                || github.candidates.contains(where: { $0.agentId == agentId }) else { return }
         openAgent = agentId
         section = .agents
+    }
+
+    /// «Allow…» in the GitHub check: the issuer's own «Manage sandbox
+    /// profiles» with exactly `profile` checked, where the person reviews
+    /// klavd's preview and confirms (ADR 0036 §4). Only while a fresh read
+    /// of the same proxy still says no issuer has a github.com profile,
+    /// `profile` is still on github.com and this issuer can take it now;
+    /// otherwise nothing opens and the check shows what changed.
+    func allowGitHubProfile(_ profile: String, issuer agentId: String, proxy proxyId: String) {
+        guard paneReadsAllowed, canChangeItems, !sheetOpen else { return }
+        let github = startGuide.github
+        guard github.state == .notGranted, github.proxyId == proxyId,
+              github.git.contains(where: { $0.profile == profile }),
+              github.candidates.contains(where: { $0.agentId == agentId && $0.canAllow }),
+              let proxy = credentialProxy, proxy.agentId == proxyId,
+              let row = proxy.issuers.first(where: { $0.agentId == agentId }),
+              SandboxIssuerChoice.of(row, profile: profile, replacing: nil) == .available else { return }
+        managingIssuer = IssuerProfilesRequest(agentId: agentId, adding: profile)
     }
 
     static func startFact<Value>(_ cache: PaneCache<Value>, problem: String?) -> StartFact<Value> {
@@ -786,7 +853,9 @@ extension StartStepRow where Detail == EmptyView {
 /// «GitHub in sandboxes», in Get started and in Sentinel › Sandboxes: the
 /// step, then, from a fresh read only, the profiles on each GitHub host
 /// and each issuer with a github.com profile, by name and the start of its
-/// ID, what keeps it from using it and «Open» to its page in Agents.
+/// ID, what keeps it from using it and «Open» to its page in Agents. While
+/// none has one, every issuer, with «Allow…» to choose the exact profile in
+/// its own sheet, or why it can't take one and «Open».
 /// Ages count while it is open, so a read that gets old says so.
 struct GitHubAccessRow: View {
     @EnvironmentObject private var model: MacModel
@@ -808,6 +877,8 @@ struct GitHubAccessRow: View {
                 row(access)
             }
         }
+        // «Allow…» opens the issuer's own sheet, as on a credential's row.
+        .proxyIssuerSheet($model.managingIssuer)
     }
 
     private func row(_ access: GitHubAccess, title: LocalizedStringKey = "GitHub in sandboxes") -> some View {
@@ -833,6 +904,16 @@ struct GitHubAccessRow: View {
                 .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
                 .padding(.top, 2)
             }
+            if !access.candidates.isEmpty, let proxyId = access.proxyId {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(access.candidates.enumerated()), id: \.element.agentId) { index, candidate in
+                        if index > 0 { Rule() }
+                        candidateLine(candidate, git: access.git, proxyId: proxyId)
+                    }
+                }
+                .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+                .padding(.top, 2)
+            }
             if !access.git.isEmpty {
                 Text(verbatim: GitHubWords.checkout)
                     .font(.ui(12)).foregroundStyle(Palette.gris)
@@ -844,11 +925,7 @@ struct GitHubAccessRow: View {
 
     /// «Git over HTTPS · github.com   github-git (“GitHub token”)».
     private func hostLine(_ label: String, host: String, profiles: [GitHubAccess.Profile]) -> some View {
-        let names = profiles.map { p -> String in
-            let title = AgentText.line(p.title, max: 32)
-            let name = AgentText.line(p.profile, max: 32)
-            return title.isEmpty ? name : "\(name) (“\(title)”)"
-        }
+        let names = profiles.map(GitHubWords.profile)
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(verbatim: "\(label) · \(host)")
                 .font(.ui(12)).foregroundStyle(Palette.gris)
@@ -891,6 +968,52 @@ struct GitHubAccessRow: View {
             }
             .disabled(model.sheetOpen)
             .fixedSize()
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// An issuer while none has a Git profile: its name and ID, then
+    /// «Allow…», a menu of each github.com profile by name (never the
+    /// API's), or why it can't take one and «Open» to its page.
+    private func candidateLine(_ candidate: GitHubAccess.Candidate, git: [GitHubAccess.Profile],
+                               proxyId: String) -> some View {
+        let name = GitHubWords.name(candidate.name, agentId: candidate.agentId)
+        let id = AgentText.idPrefix(candidate.agentId)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: name).font(.ui(12.5, .medium)).foregroundStyle(Palette.tinta).lineLimit(1)
+                // Two issuers may share a name: the ID tells them apart.
+                if !AgentText.line(candidate.name, max: 40).isEmpty {
+                    Text(verbatim: id).font(.mono(11)).foregroundStyle(Palette.gris)
+                }
+            }
+            Spacer(minLength: 6)
+            if candidate.canAllow {
+                // Only github.com's profiles: never the API's. A plain
+                // String, so the header isn't a key of its own.
+                let header = "\(String(localized: "Git over HTTPS")) · github.com"
+                SmallMenu(title: "Allow…", label: String(localized: "Allow a Git profile for issuer \(name), \(id)")) {
+                    Section(header) {
+                        ForEach(git, id: \.profile) { profile in
+                            Button(GitHubWords.profile(profile)) {
+                                model.allowGitHubProfile(profile.profile, issuer: candidate.agentId, proxy: proxyId)
+                            }
+                        }
+                    }
+                }
+                .disabled(model.sheetOpen || !model.canChangeItems)
+            } else {
+                if let why = GitHubWords.candidate(candidate.choice) {
+                    Tag(text: why, color: candidate.choice == .paused ? Palette.cobalto
+                        : candidate.choice == .atLimit ? Palette.gris : Palette.rojo)
+                }
+                SmallAction(title: "Open", label: String(localized: "Open issuer \(name), \(id)")) {
+                    model.openGitHubIssuer(candidate.agentId)
+                }
+                .disabled(model.sheetOpen)
+                .fixedSize()
+            }
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
         .accessibilityElement(children: .contain)

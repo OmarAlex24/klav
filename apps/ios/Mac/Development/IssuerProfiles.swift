@@ -1007,13 +1007,7 @@ struct SandboxIssuersLine: View {
                     manage(state, issuers: issuers)
                 }
             }
-            .sheet(item: $managing) { request in
-                IssuerProfilesSheet(agentId: request.agentId,
-                                    plan: IssuerSheetPlan(proxy: model.credentialProxy, agentId: request.agentId,
-                                                          wasIssuer: true, formerProxy: nil),
-                                    adding: request.adding)
-                    .environmentObject(model)
-            }
+            .proxyIssuerSheet($managing)
         }
     }
 
@@ -1028,22 +1022,65 @@ struct SandboxIssuersLine: View {
             SmallAction(title: title) { managing = IssuerProfilesRequest(agentId: only.agentId, adding: adding) }
                 .fixedSize()
         } else {
-            Menu {
+            SmallMenu(title: title) {
                 ForEach(issuers, id: \.agentId) { row in
                     Button(SandboxIssuerWords.name(row)) {
                         managing = IssuerProfilesRequest(agentId: row.agentId, adding: adding)
                     }
                 }
-            } label: {
-                Text(title).font(.ui(11, .medium)).foregroundStyle(Palette.tinta)
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .padding(.horizontal, 7)
-            .frame(height: 22)
-            .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
-            .fixedSize()
+        }
+    }
+}
+
+/// A menu that looks like `SmallAction`: «Allow in sandboxes…» and «Manage
+/// issuers…» on a credential's row, and «Allow…» in the GitHub check.
+struct SmallMenu<Content: View>: View {
+    let title: LocalizedStringKey
+    var label: String?
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Menu(content: content) {
+            Text(title).font(.ui(11, .medium)).foregroundStyle(Palette.tinta)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .padding(.horizontal, 7)
+        .frame(height: 22)
+        .overlay(Rectangle().strokeBorder(Palette.linea, lineWidth: 1))
+        .fixedSize()
+        .accessibilityLabel(label.map { Text(verbatim: $0) } ?? Text(title))
+    }
+}
+
+extension View {
+    /// An issuer of the account's proxy in its own «Manage sandbox
+    /// profiles», with `adding` checked when it has room: the one owner of
+    /// «Allow in sandboxes…», from a credential's or an MCP server's row and
+    /// from «GitHub in sandboxes». The person still reviews klavd's preview
+    /// and confirms with Touch ID or the master password.
+    func proxyIssuerSheet(_ request: Binding<IssuerProfilesRequest?>) -> some View {
+        modifier(ProxyIssuerSheet(request: request))
+    }
+}
+
+private struct ProxyIssuerSheet: ViewModifier {
+    @EnvironmentObject private var model: MacModel
+    @Binding var request: IssuerProfilesRequest?
+
+    init(request: Binding<IssuerProfilesRequest?>) {
+        _request = request
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $request) { request in
+            IssuerProfilesSheet(agentId: request.agentId,
+                                plan: IssuerSheetPlan(proxy: model.credentialProxy, agentId: request.agentId,
+                                                      wasIssuer: true, formerProxy: nil),
+                                adding: request.adding)
+                .environmentObject(model)
         }
     }
 }

@@ -2954,6 +2954,28 @@
         }
       }
     },
+    "Allow a Git profile for issuer %@, %@": {
+      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): while no sandbox issuer has a github.com profile, choose the issuer and the exact Git profile, reviewed in the issuer's own sheet",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir un perfil de Git al emisor %@, %@"
+          }
+        }
+      }
+    },
+    "Allow…": {
+      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): while no sandbox issuer has a github.com profile, choose the issuer and the exact Git profile, reviewed in the issuer's own sheet",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir…"
+          }
+        }
+      }
+    },
     "API key": {
       "comment": "Field name\nKind of item\nKind of item, short, before the vault",
       "localizations": {
@@ -5283,6 +5305,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ráfaga"
+          }
+        }
+      }
+    },
+    "Choose the issuer and the Git profile its sandboxes may use. You review the change before it’s signed.": {
+      "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): while no sandbox issuer has a github.com profile, choose the issuer and the exact Git profile, reviewed in the issuer's own sheet",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige el emisor y el perfil de Git que podrán usar sus sandboxes. Revisarás el cambio antes de firmarlo."
           }
         }
       }
