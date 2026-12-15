@@ -324,15 +324,17 @@ struct IssuerProfilesSheet: View {
                     SmallAction(title: "Cancel") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                 }
-                if let intro {
-                    let name = preview?.issuer ?? model.agentsCache.value?.agents.first { $0.agent.id == agentId }?.agent.name
-                    HStack {
-                        if let name {
-                            Text(verbatim: "“\(AgentText.line(name, max: 64))”").lineLimit(1)
-                                .font(.ui(14, .semibold)).foregroundStyle(Palette.tinta)
-                        }
-                        Text(verbatim: AgentText.idPrefix(agentId)).font(.mono(12)).foregroundStyle(Palette.gris)
+                // Keep the same identity visible when the draft becomes a preview.
+                let name = preview?.issuer ?? row?.name ?? model.agentsCache.value?.agents.first { $0.agent.id == agentId }?.agent.name
+                HStack {
+                    if let name, !name.isEmpty {
+                        Text(verbatim: "“\(AgentText.line(name, max: 64))”").lineLimit(1)
+                            .font(.ui(14, .semibold)).foregroundStyle(Palette.tinta)
                     }
+                    Text(verbatim: AgentText.idPrefix(agentId)).font(.mono(12)).foregroundStyle(Palette.gris)
+                        .fixedSize()
+                }
+                if let intro {
                     Text(verbatim: intro)
                         .font(.ui(13)).foregroundStyle(Palette.tinta)
                         .fixedSize(horizontal: false, vertical: true)
@@ -401,12 +403,8 @@ struct IssuerProfilesSheet: View {
     @ViewBuilder
     private var editBlock: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let row {
-                Text(verbatim: row.name.isEmpty ? row.agentId : row.name)
-                    .font(.ui(16, .semibold)).foregroundStyle(Palette.tinta)
-                if !row.url.isEmpty {
-                    Text(verbatim: row.url).font(.ui(12)).foregroundStyle(Palette.gris)
-                }
+            if let row, !row.url.isEmpty {
+                Text(verbatim: row.url).font(.ui(12)).foregroundStyle(Palette.gris)
             }
             if asksForURL {
                 addressField

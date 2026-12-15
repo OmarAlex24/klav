@@ -194,7 +194,7 @@ La guía aprovecha las lecturas de los paneles (§14). Si la última lectura fal
 
 Para revisar GitHub, abre «Primeros pasos» o la vista «Lista» de «Sentinel» › «Sandboxes». Despliega «GitHub en sandboxes» si aún no hay un perfil. Comprueba que el perfil apunta a `github.com` y que el emisor de tus sandboxes tiene permiso para usarlo. Si dos emisores se llaman igual, compara sus identificadores. «Abrir» lleva a la ficha de ese agente. La conexión con la API de GitHub usa `api.github.com` y sirve para otras operaciones.
 
-Si ningún emisor tiene acceso todavía, pulsa «Permitir…» junto al emisor que inicia los sandboxes de tu proyecto. Si hay varios perfiles de Git, elige el que necesita el proyecto. Revisa los perfiles y los límites en el editor del emisor. Puedes cancelar antes de aplicar el cambio.
+Si ningún emisor tiene acceso todavía, pulsa «Permitir…» junto al emisor que inicia los sandboxes de tu proyecto. Si hay varios perfiles de Git, elige el que necesita el proyecto. Comprueba el identificador del emisor, los perfiles y los límites en el [editor del emisor](img/mac/git-permiso-editor.png). Puedes cancelar antes de aplicar el cambio.
 
 Si el permiso ya está configurado y el repositorio sigue sin descargarse, comprueba en el orquestador qué perfil pide el proyecto en ese entorno. Revisa también que el token tenga acceso al repositorio. Actualizar el estado en el Mac no inicia una máquina ni vuelve a descargar el código.
 
@@ -205,6 +205,8 @@ Si el permiso ya está configurado y el repositorio sigue sin descargarse, compr
 | Primeros pasos | ![Contraseñas y conexiones opcionales](img/mac/inicio-guia-claro.png) | ![Primeros pasos en modo oscuro](img/mac/inicio-guia-oscuro.png) |
 | Antes, sin comprobación de GitHub | ![Lista sin información de Git](img/mac/git-antes-claro.png) | ![Lista anterior en modo oscuro](img/mac/git-antes-oscuro.png) |
 | GitHub en sandboxes | ![Perfiles de Git y de la API con el emisor autorizado](img/mac/git-acceso-claro.png) | ![Permiso del emisor en modo oscuro](img/mac/git-acceso-oscuro.png) |
+| Antes, sin permiso de Git | ![Acceso a la lista de credenciales](img/mac/git-permiso-antes-claro.png) | ![Lista de credenciales como siguiente paso en modo oscuro](img/mac/git-permiso-antes-oscuro.png) |
+| Revisar el permiso de Git | ![Permitir junto al emisor de los sandboxes](img/mac/git-permiso-claro.png) | ![Elegir el emisor en modo oscuro](img/mac/git-permiso-oscuro.png) |
 | Antes, una bóveda sin credenciales | ![Antes, una bóveda sin credenciales en modo claro](img/mac/credencial-antes-claro.png) | ![Antes, una bóveda sin credenciales en modo oscuro](img/mac/credencial-antes-oscuro.png) |
 | Primera credencial en una bóveda vacía | ![Primera credencial en una bóveda vacía en modo claro](img/mac/credencial-vacia-claro.png) | ![Primera credencial en una bóveda vacía en modo oscuro](img/mac/credencial-vacia-oscuro.png) |
 | Guardar en la bóveda desde Sentinel | ![Guardar en la bóveda desde Sentinel en modo claro](img/mac/credencial-editor-claro.png) | ![Guardar en la bóveda desde Sentinel en modo oscuro](img/mac/credencial-editor-oscuro.png) |
