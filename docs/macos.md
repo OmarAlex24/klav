@@ -187,7 +187,7 @@ Al desbloquear, la ventana sigue en «Todos los elementos». Si la bóveda está
 
 - **Contraseñas** abre el editor de un login o el importador. Funciona también sin Sentinel. «Conectar apps» conecta las apps de este Mac con la bóveda local.
 - **Dónde corre Sentinel** abre Configuración. Desde ahí se puede elegir Klav Cloud Sentinel si la cuenta tiene acceso o usar un proxy propio.
-- **Servidores MCP** permite añadir el primer servidor desde la guía. Si la pasarela está apagada, se enciende al confirmar el alta. Antes de confirmar puedes revisar el destino, la credencial y las reglas de cada herramienta. «Abrir servidores MCP» lleva a la pestaña para gestionar la pasarela por separado.
+- **Servidores MCP** permite [añadir el primer servidor](img/mac/mcp-inicio-editor.png) desde la guía. Si la pasarela está apagada, se enciende al confirmar el alta. Antes de confirmar puedes revisar el destino, la credencial y las reglas de cada herramienta. «Abrir servidores MCP» lleva a la pestaña para gestionar la pasarela por separado.
 - **Sandboxes** lleva a permitir la primera credencial, revisar el emisor o abrir Credenciales para elegir «Permitir en sandboxes…». Un emisor solo cuenta si está activo, sin pausa, tiene dirección y puede usar el perfil de al menos una credencial de Sentinel. La guía no prueba el acceso a un repositorio concreto.
 
 La guía aprovecha las lecturas de los paneles (§14). Si la última lectura falló o se invalidó, el resultado anterior deja de contar. Al bloquear o cambiar de cuenta se descartan los datos. Abrir la guía no concede permisos.
@@ -203,6 +203,8 @@ Si el permiso ya está configurado y el repositorio sigue sin descargarse, compr
 | Bóveda vacía en versiones anteriores | ![Antes se explicaba cómo copiar un elemento](img/mac/inicio-antes-claro.png) | ![Consejo anterior en modo oscuro](img/mac/inicio-antes-oscuro.png) |
 | Bóveda vacía actual | ![Entrada a la guía y al importador](img/mac/inicio-vacio-claro.png) | ![Entrada a la guía en modo oscuro](img/mac/inicio-vacio-oscuro.png) |
 | Primeros pasos | ![Contraseñas y conexiones opcionales](img/mac/inicio-guia-claro.png) | ![Primeros pasos en modo oscuro](img/mac/inicio-guia-oscuro.png) |
+| Antes, sin servidores MCP | ![Acceso a la pestaña de servidores](img/mac/mcp-inicio-antes-claro.png) | ![Acceso a la pestaña de servidores en modo oscuro](img/mac/mcp-inicio-antes-oscuro.png) |
+| Primer servidor MCP | ![Añadir el servidor desde la guía](img/mac/mcp-inicio-claro.png) | ![Aviso de activación de la pasarela en modo oscuro](img/mac/mcp-inicio-oscuro.png) |
 | Antes, sin comprobación de GitHub | ![Lista sin información de Git](img/mac/git-antes-claro.png) | ![Lista anterior en modo oscuro](img/mac/git-antes-oscuro.png) |
 | GitHub en sandboxes | ![Perfiles de Git y de la API con el emisor autorizado](img/mac/git-acceso-claro.png) | ![Permiso del emisor en modo oscuro](img/mac/git-acceso-oscuro.png) |
 | Antes, sin permiso de Git | ![Acceso a la lista de credenciales](img/mac/git-permiso-antes-claro.png) | ![Lista de credenciales como siguiente paso en modo oscuro](img/mac/git-permiso-antes-oscuro.png) |
