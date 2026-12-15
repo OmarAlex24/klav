@@ -57,7 +57,7 @@ final class StartGuideTests: XCTestCase {
                        proxy: StartFact<CredentialProxyInfo>, mcp: StartFact<McpServersInfo> = .reading,
                        sandboxesNeedYou: Bool = false, setupNeedsYou: Bool = false) -> StartGuide {
         StartGuide(StartFacts(vault: vault, proxy: proxy, mcp: mcp, sandboxesNeedYou: sandboxesNeedYou,
-                              setupNeedsYou: setupNeedsYou))
+                              setupNeedsYou: setupNeedsYou, proxyFresh: true, mcpFresh: true))
     }
 
     // MARK: Passwords
@@ -160,15 +160,28 @@ final class StartGuideTests: XCTestCase {
         let off = guide(proxy: ready, mcp: .read(mcp(on: false, servers: 0))).mcp
         XCTAssertEqual(off.status, .next)
         XCTAssertEqual(off.next, StartWords.gatewayNext)
-        XCTAssertEqual(off.actions, [.openMcpServers], "the gateway turns on in its pane, with its own confirmation")
+        XCTAssertEqual(off.actions, [.addMcpServer, .openMcpServers])
         let none = guide(proxy: ready, mcp: .read(mcp(on: true, servers: 0))).mcp
         XCTAssertEqual(none.status, .next)
         XCTAssertEqual(none.next, StartWords.mcpNext)
+        XCTAssertEqual(none.actions, [.addMcpServer, .openMcpServers])
         let two = guide(proxy: ready, mcp: .read(mcp(on: true, servers: 2))).mcp
         XCTAssertEqual(two.status, .done)
+        XCTAssertEqual(two.actions, [.openMcpServers])
         XCTAssertEqual(two.line, StartWords.mcpServers(2))
         XCTAssertEqual(guide(proxy: ready, mcp: .read(mcp(on: true, problems: ["grant doesn't verify"]))).mcp.status,
                        .attention)
+    }
+
+    func testFirstServerRequiresTwoFreshReads() {
+        var facts = StartFacts(proxy: .read(proxy(.own)), mcp: .read(mcp(on: false, servers: 0)))
+        XCTAssertEqual(StartGuide(facts).mcp.actions, [.checkSentinel, .openMcpServers])
+        facts.proxyFresh = true
+        XCTAssertEqual(StartGuide(facts).mcp.actions, [.checkMcpServers, .openMcpServers])
+        facts.mcpFresh = true
+        XCTAssertEqual(StartGuide(facts).mcp.actions.first, .addMcpServer)
+        facts.mcp = .read(mcp(on: false, servers: 0, problems: ["offline"]))
+        XCTAssertEqual(StartGuide(facts).mcp.actions, [.openMcpServers])
     }
 
     // MARK: Sandboxes
@@ -326,8 +339,42 @@ final class StartGuideTests: XCTestCase {
         for action in StartAction.allCases {
             XCTAssertEqual(action.section == nil, [.newLogin, .importPasswords, .checkVault, .checkSentinel,
                                                    .checkMcpServers,
-                                                   .allowCredential].contains(action), "\(action)")
+                                                   .allowCredential, .addMcpServer].contains(action), "\(action)")
         }
+    }
+
+    func testFirstMcpServerOnlyOpensTheDraft() async throws {
+        let engine = SampleEngine(locked: false, touchID: true, signedOut: false, deletion: "")
+        engine.mcpGatewayOn = false
+        let model = try await unlocked(engine)
+        model.section = .start
+        await model.loadCredentialProxy()
+        await model.loadMcpServers()
+        XCTAssertEqual(model.startGuide.mcp.actions.first, .addMcpServer)
+
+        model.runStart(.allowCredential)
+        model.runStart(.addMcpServer)
+        XCTAssertFalse(model.addingMcpServer)
+        model.sharingCredential = false
+        model.invalidate([.mcpServers])
+        model.runStart(.addMcpServer)
+        XCTAssertFalse(model.sheetOpen, "a button from an invalidated read cannot open a draft")
+        engine.mcpServersFail = KlavError.Network(message: "offline")
+        await model.loadMcpServers(force: true)
+        XCTAssertEqual(model.startGuide.mcp.status, .unknown)
+        XCTAssertFalse(model.startGuide.mcp.actions.contains(.addMcpServer))
+        engine.mcpServersFail = nil
+        await model.loadMcpServers(force: true)
+        model.runStart(.addMcpServer)
+        XCTAssertTrue(model.addingMcpServer)
+        XCTAssertEqual(model.section, .start)
+        XCTAssertFalse(engine.mcpGatewayOn)
+        XCTAssertTrue(engine.proxyGrantCalls.isEmpty)
+        model.runStart(.newLogin)
+        XCTAssertNil(model.editor)
+        model.lock()
+        try await settle { model.phase == .locked }
+        XCTAssertFalse(model.addingMcpServer)
     }
 
     func testSheetsAreTheWindowsOwnAndNeverTwo() async throws {

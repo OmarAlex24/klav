@@ -103,6 +103,11 @@ struct MainWindow: View {
             ShareCredentialSheet(initialItemId: model.sharingItemId)
                 .frame(width: 560, height: 660)
         }
+        // Get started and Sentinel share the same draft and confirmation.
+        .sheet(isPresented: $model.addingMcpServer) {
+            AddMcpServerSheet { await model.loadMcpServers(force: true) }
+                .frame(width: 580, height: 700)
+        }
         // «Revoke…» on one of Sentinel's credentials.
         .sheet(item: $model.revokingCredential) { row in
             RevokeProxyCredentialSheet(row: row)

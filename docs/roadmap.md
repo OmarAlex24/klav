@@ -646,6 +646,7 @@ Omar lo decidió el 2026-12-03: la bóveda (de extremo a extremo, en los disposi
 - [x] Capa 6, primera credencial ([enmienda al ADR 0062](decisiones/0062-mac-get-started.md)): comprobar el acceso a Cloud, guardar una llave desde Credenciales o MCP y volver a la conexión para revisar el permiso por separado.
 - [x] Capa 6, GitHub en sandboxes ([enmienda al ADR 0062](decisiones/0062-mac-get-started.md)): distinguir Git por HTTPS de la API, comprobar el permiso por perfil y emisor desde el Mac y abrir la ficha del agente. El resultado de la descarga de cada proyecto sigue en el orquestador.
 - [x] Capa 6, permisos de Git desde la guía ([ADR 0062](decisiones/0062-mac-get-started.md)): abrir la revisión del emisor desde el perfil de Git en «Primeros pasos» y «Sandboxes», con el mismo borrador y la misma confirmación que en «Credenciales».
+- [x] Capa 6, primer servidor MCP desde la guía ([ADR 0062](decisiones/0062-mac-get-started.md)): abrir el editor de Sentinel desde «Primeros pasos» y revisar la activación de la pasarela junto con el primer servidor.
 - [ ] Capa 6: completar la configuración de Sentinel desde la app de Mac (antes, su ADR o enmienda).
 
 ### Credenciales temporales (aceptado, ADR [0056](decisiones/0056-temporary-credentials.md))

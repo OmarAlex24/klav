@@ -68,11 +68,6 @@ struct McpServersPane: View {
                 .environmentObject(model)
                 .frame(width: 500, height: 370)
         }
-        .sheet(isPresented: $model.addingMcpServer) {
-            AddMcpServerSheet { await reload() }
-                .environmentObject(model)
-                .frame(width: 580, height: 700)
-        }
     }
 
     /// «Add MCP server…» shows once the server knows the gateway and the
