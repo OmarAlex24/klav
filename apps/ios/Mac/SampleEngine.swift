@@ -21,7 +21,7 @@ import Foundation
 /// and Activity rows (ADR 0052 §9.6), or
 /// has the account's MCP gateway off with an own proxy (the warning first)
 /// or with this Mac alone (no warning, ADR 0049 amendment of 2026-11-27).
-/// `-KlavSampleCloud on|unverified|lost|invite`: Klav Cloud's proxy (ADR
+/// `-KlavSampleCloud on|unverified|lost|invite|traffic|unlimited|exhausted`: Klav Cloud's proxy (ADR
 /// 0051); `invite` is an account not entitled to it (the invite-only beta).
 /// `-KlavSampleIssuers none`: the account's proxy has no sandbox issuer.
 /// `-KlavSampleGitHub granted|ungranted|api`: the own proxy also holds
@@ -78,6 +78,15 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     /// entitled and doesn't use it.
     var cloudProxyInfo: HostedProxyInfo = {
         switch UserDefaults.standard.string(forKey: "KlavSampleCloud") {
+        case "traffic", "unlimited", "exhausted":
+            let sample = UserDefaults.standard.string(forKey: "KlavSampleCloud")
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            let gib: UInt64 = 1 << 30
+            var info = SampleCloud.verified(agent: "6f1c")
+            info.traffic = HostedTrafficInfo(usedBytes: (sample == "exhausted" ? 10 : 8) * gib,
+                limitBytes: sample == "unlimited" ? nil : 10 * gib,
+                resetsAtMs: now + 3_600_000, reportedAtMs: now)
+            return info
         case "on": return SampleCloud.verified(agent: "6f1c")
         // Just used: attested, pending until its first credential.
         case "pending": return SampleCloud.verified(agent: "6f1c", credentials: 0)
@@ -317,7 +326,7 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         let scenario = github ?? defaults.string(forKey: "KlavSampleGitHub")
         sampleProxy = SampleCredentialProxy(
             ownPending: defaults.string(forKey: "KlavSampleOwnProxy") == "pending",
-            cloudHolds: ["on", "unverified", "lost"].contains(defaults.string(forKey: "KlavSampleCloud")),
+            cloudHolds: ["on", "unverified", "lost", "traffic", "unlimited", "exhausted"].contains(defaults.string(forKey: "KlavSampleCloud")),
             firstOnAccount: defaults.bool(forKey: "KlavSampleFirstShare"), github: scenario)
         sampleIssuers = defaults.string(forKey: "KlavSampleIssuers") == "none" ? []
             : SampleCredentialProxy.issuers(github: scenario)
