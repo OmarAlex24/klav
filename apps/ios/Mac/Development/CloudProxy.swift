@@ -213,7 +213,9 @@ struct CloudTraffic {
             return String(localized: "\(used) used · No daily limit")
         }
         let total = Self.amount(limit)
-        return String(localized: "\(used) of \(total) used")
+        // Rounding to two decimals can make a nearly full account look blocked.
+        let shown = report.usedBytes < limit && used == total ? "<\(total)" : used
+        return String(localized: "\(shown) of \(total) used")
     }
 
     private static func amount(_ bytes: UInt64) -> String {

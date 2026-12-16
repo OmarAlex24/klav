@@ -172,6 +172,8 @@ extension CloudProxyTests {
         XCTAssertEqual(read(.max - 1, .max)?.level, .approaching)
         XCTAssertEqual(read(.max, nil)?.level, .unlimited)
         XCTAssertEqual(read(8 << 30, 10 << 30)?.summary, "8 GiB of 10 GiB used")
+        XCTAssertEqual(read((10 << 30) - 1, 10 << 30)?.summary, "<10 GiB of 10 GiB used")
+        XCTAssertEqual(read(10 << 30, 10 << 30)?.summary, "10 GiB of 10 GiB used")
         XCTAssertEqual(read(12 << 30, nil)?.summary, "12 GiB used · No daily limit")
         XCTAssertEqual(say(try es(), "%@ used · No daily limit", "12 GiB"), "12 GiB usados · Sin límite diario")
     }
