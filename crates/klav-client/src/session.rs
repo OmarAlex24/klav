@@ -15,7 +15,7 @@ use klav_core::crypto::v2;
 use klav_core::crypto::wrap::{
     unwrap_item_key, unwrap_project_key, wrap_item_key, wrap_project_key,
 };
-use klav_core::ids::{AccountId, AgentId, ItemId, ProjectId, VaultId, looks_like_id};
+use klav_core::ids::{AccountId, AgentId, ItemId, ProjectId, TaskId, VaultId, looks_like_id};
 use klav_core::model::history::is_system_project;
 use klav_core::model::item::{Field, FieldKind, FieldValue, ItemKind, Overview};
 use klav_core::model::record::{PasswordRecord, is_recorded};
@@ -626,6 +626,11 @@ pub struct Unlocked {
     /// file lock, so concurrent shared reads do not pile up in `flock`.
     pub(crate) refresh_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub(crate) cache: Cache,
+    /// A routing hint for task IDs this session has already shown: their
+    /// immutable agent and whether they were pending then. It only chooses
+    /// which independent fresh reads may overlap; every answer still comes
+    /// from the fresh task and grant. Never the task, a digest or a grant.
+    pub(crate) task_agents: std::sync::Mutex<HashMap<TaskId, (AgentId, bool)>>,
     pub(crate) vaults: HashMap<VaultId, VaultEntry>,
     pub(crate) projects: HashMap<ProjectId, ProjectEntry>,
     items: HashMap<ItemId, ItemEntry>,
@@ -761,6 +766,7 @@ impl Unlocked {
             tokens: std::sync::Arc::new(std::sync::Mutex::new(tokens)),
             refresh_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             cache,
+            task_agents: std::sync::Mutex::new(HashMap::new()),
             vaults: HashMap::new(),
             projects: HashMap::new(),
             items: HashMap::new(),

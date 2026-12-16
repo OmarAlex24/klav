@@ -5670,10 +5670,22 @@ async fn dispatch_agents(
             choice,
             password,
         } => {
-            let pending = u.tasks(false).await.map_err(e)?;
-            let card = klav_client::tasks::find_task(&pending, &task).map_err(e)?;
-            let id = card.id;
+            let exact = task.trim().parse::<TaskId>().ok();
+            let mut id = exact;
             if approve {
+                let card = if exact.is_some() {
+                    let card = u.task(&task).await.map_err(e)?;
+                    if !card.is_pending() && !card.is_live() {
+                        return Err(e(ClientError::NotFound(format!("task {:?}", task.trim()))));
+                    }
+                    card
+                } else {
+                    let pending = u.tasks(false).await.map_err(e)?;
+                    klav_client::tasks::find_task(&pending, &task)
+                        .map_err(e)?
+                        .clone()
+                };
+                id = Some(card.id);
                 confirm(
                     Prompt::Task {
                         agent: &card.agent,
@@ -5682,6 +5694,15 @@ async fn dispatch_agents(
                     password,
                 )?;
             }
+            let id = match id {
+                Some(id) => id,
+                None => {
+                    let pending = u.tasks(false).await.map_err(e)?;
+                    klav_client::tasks::find_task(&pending, &task)
+                        .map_err(e)?
+                        .id
+                }
+            };
             ok(
                 u.decide_task(id, approve, &choice, &digest)
                     .await

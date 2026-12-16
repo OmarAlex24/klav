@@ -9,6 +9,7 @@
 //! `task-end`.
 
 use std::collections::HashMap;
+use std::sync::PoisonError;
 
 use klav_core::crypto::agent::{self, TaskDecisionToSign};
 use klav_core::crypto::identity::PublicIdentity;
@@ -32,6 +33,9 @@ use crate::session::{ItemLocation, Unlocked, now_ms};
 
 /// Agents whose grant one task listing asks the server for.
 const MAX_GRANT_LOOKUPS: usize = 64;
+/// Immutable task/agent routing hints kept to overlap independent fresh
+/// reads. Bounded even if a server lists endless tasks.
+const MAX_TASK_AGENT_HINTS: usize = 1024;
 
 /// One permission on a task card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -645,6 +649,25 @@ impl Unlocked {
         rows
     }
 
+    fn remember_task_agent(&self, info: &TaskInfo) {
+        let mut hints = self
+            .task_agents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !hints.contains_key(&info.id) && hints.len() >= MAX_TASK_AGENT_HINTS {
+            hints.clear();
+        }
+        hints.insert(info.id, (info.agent_id, info.status == TaskStatus::Pending));
+    }
+
+    fn pending_task_agent_hint(&self, id: TaskId) -> Option<AgentId> {
+        self.task_agents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .and_then(|(agent, pending)| pending.then_some(*agent))
+    }
+
     pub(crate) async fn grant_of(&self, agent: AgentId) -> ClientResult<Option<GrantView>> {
         let info = self.agent_info(agent).await?;
         Ok(self.view(info)?.grant)
@@ -661,6 +684,7 @@ impl Unlocked {
         info: &TaskInfo,
         grants: &mut HashMap<AgentId, Option<GrantView>>,
     ) -> ClientResult<TaskCard> {
+        self.remember_task_agent(info);
         let decision = self.verified_decision(info)?;
         let request = request_of(info, decision.as_ref())?;
         let rows = match (&decision, info.status) {
@@ -719,7 +743,9 @@ impl Unlocked {
         let res = self
             .authed(Method::GET, &format!("/v1/tasks/{id}"), &Body::Empty)
             .await?;
-        crate::api::json(res).await
+        let info: TaskInfo = crate::api::json(res).await?;
+        self.remember_task_agent(&info);
+        Ok(info)
     }
 
     /// The account's tasks, newest first: pending and running ones, or all
@@ -740,8 +766,45 @@ impl Unlocked {
         Ok(cards)
     }
 
+    async fn exact_card(&self, id: TaskId) -> ClientResult<TaskCard> {
+        let hinted_agent = self.pending_task_agent_hint(id);
+        let task_read = async move {
+            match self.task_info(id).await {
+                Err(ClientError::Api { status: 404, .. }) => {
+                    Err(ClientError::NotFound(format!("task {:?}", id.to_string())))
+                }
+                other => other,
+            }
+        };
+        let grant_read = async move {
+            match hinted_agent {
+                Some(agent) => Some(self.grant_of(agent).await),
+                None => None,
+            }
+        };
+        let (info, hinted_grant) = tokio::join!(task_read, grant_read);
+        let info = info?;
+        if info.id != id {
+            return Err(ClientError::Security(format!(
+                "the server answered with another task than {id}"
+            )));
+        }
+        let mut grants = HashMap::new();
+        if info.status == TaskStatus::Pending {
+            let grant = match hinted_grant {
+                Some(result) if hinted_agent == Some(info.agent_id) => result?,
+                _ => self.grant_of(info.agent_id).await?,
+            };
+            grants.insert(info.agent_id, grant);
+        }
+        self.card_with(&info, &mut grants).await
+    }
+
     /// One task, by ID or a unique ID prefix (6+ characters).
     pub async fn task(&self, wanted: &str) -> ClientResult<TaskCard> {
+        if let Ok(id) = wanted.trim().parse::<TaskId>() {
+            return self.exact_card(id).await;
+        }
         let cards = self.tasks(true).await?;
         find_task(&cards, wanted).cloned()
     }
@@ -835,7 +898,20 @@ impl Unlocked {
         choice: &TaskChoice,
         shown: &str,
     ) -> ClientResult<TaskCard> {
-        let info = self.task_info(id).await?;
+        let hinted_agent = if approve {
+            self.pending_task_agent_hint(id)
+        } else {
+            None
+        };
+        let this = &*self;
+        let grant_read = async move {
+            match hinted_agent {
+                Some(agent) => Some(this.grant_of(agent).await),
+                None => None,
+            }
+        };
+        let (info, hinted_grant) = tokio::join!(this.task_info(id), grant_read);
+        let info = info?;
         if info.id != id {
             return Err(ClientError::Security(format!(
                 "the server answered with another task than {id}"
@@ -860,7 +936,11 @@ impl Unlocked {
                     "a task lasts at least 5 minutes".into(),
                 ));
             }
-            let grant = self.grant_of(info.agent_id).await?.ok_or_else(|| {
+            let grant = (match hinted_grant {
+                Some(result) if hinted_agent == Some(info.agent_id) => result?,
+                _ => self.grant_of(info.agent_id).await?,
+            })
+            .ok_or_else(|| {
                 ClientError::Denied(format!("agent {} has no grant", info.agent_name))
             })?;
             let proposal = self.chosen(&request, Some(&grant), choice)?;
@@ -1273,11 +1353,932 @@ impl Unlocked {
 mod tests {
     use super::*;
     use agent::sign_task_decision as agent_sign;
+    use axum::extract::{Path, State};
+    use axum::http::{HeaderMap, StatusCode as HttpStatus};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use klav_core::crypto::context::{ItemContext, ProjectContext, VaultContext};
     use klav_core::crypto::identity::IdentityKeyPair;
-    use klav_core::ids::{ItemId, ProjectId, VaultId};
+    use klav_core::crypto::keys::{ItemKey, LocalKey, ProjectKey, VaultKey};
+    use klav_core::crypto::share::{share_project_key, share_vault_key, sign_vault_key};
+    use klav_core::crypto::wrap::{wrap_item_key, wrap_project_key};
+    use klav_core::ids::{AccountId, DeviceId, ItemId, ProjectId, VaultId};
+    use klav_core::model::item::Item as CoreItem;
+    use klav_core::model::meta::Meta;
+    use klav_core::model::{seal_item, seal_project_meta, seal_vault_meta};
+    use klav_core::policy::Policy;
     use klav_core::task::{TASK_FORMAT_VERSION as V, TaskAccessDecision, TaskOffer};
+    use klav_proto::agent::{
+        AgentInfo, AgentStatus, GRANT_PAYLOAD_VERSION, GrantLabels, GrantPayload, GrantedProject,
+        SignedGrant,
+    };
+    use klav_proto::vault::{Item as WireItem, Project, Role, Vault};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use zeroize::Zeroizing;
+
+    use crate::api::Api;
+    use crate::home::Home;
+    use crate::state::{AccountFile, Cache, CachedVault, Tokens};
+    use crate::url::ServerUrl;
 
     const NOW: i64 = 1_800_000_000_000;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum FixturePhase {
+        Start,
+        End,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct FixtureEvent {
+        phase: FixturePhase,
+        op: &'static str,
+        at_ms: u128,
+    }
+
+    struct HttpFixtureState {
+        latency: Duration,
+        started: Instant,
+        events: Mutex<Vec<FixtureEvent>>,
+        task: Mutex<TaskInfo>,
+        agent: AgentInfo,
+        account_public: klav_core::crypto::identity::PublicIdentity,
+        access_token: &'static str,
+    }
+
+    impl HttpFixtureState {
+        fn log(&self, phase: FixturePhase, op: &'static str) {
+            self.events
+                .lock()
+                .expect("fixture events")
+                .push(FixtureEvent {
+                    phase,
+                    op,
+                    at_ms: self.started.elapsed().as_millis(),
+                });
+        }
+
+        fn authorized(&self, headers: &HeaderMap) -> bool {
+            let expected = format!("Bearer {}", self.access_token);
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                == Some(expected.as_str())
+        }
+    }
+
+    async fn begin_request(state: &HttpFixtureState, op: &'static str) {
+        state.log(FixturePhase::Start, op);
+        tokio::time::sleep(state.latency).await;
+    }
+
+    fn end_request(state: &HttpFixtureState, op: &'static str) {
+        state.log(FixturePhase::End, op);
+    }
+
+    struct HttpFixture {
+        url: String,
+        state: Arc<HttpFixtureState>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl HttpFixture {
+        async fn start(state: Arc<HttpFixtureState>) -> Self {
+            let app = Router::new()
+                .route("/v1/tasks", get(fixture_tasks))
+                .route("/v1/tasks/{id}", get(fixture_task))
+                .route("/v1/tasks/{id}/decide", post(fixture_decide_task))
+                .route("/v1/agents/{id}", get(fixture_agent))
+                .with_state(state.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("fixture listener");
+            let addr = listener.local_addr().expect("fixture listener");
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.expect("fixture server");
+            });
+            Self {
+                url: format!("http://{addr}"),
+                state,
+                server,
+            }
+        }
+
+        fn clear_events(&self) {
+            self.state.events.lock().expect("fixture events").clear();
+        }
+
+        fn events(&self) -> Vec<FixtureEvent> {
+            self.state.events.lock().expect("fixture events").clone()
+        }
+    }
+
+    impl Drop for HttpFixture {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    async fn fixture_tasks(
+        State(state): State<Arc<HttpFixtureState>>,
+        headers: HeaderMap,
+    ) -> Result<Json<TaskList>, HttpStatus> {
+        begin_request(&state, "GET /v1/tasks").await;
+        if !state.authorized(&headers) {
+            return Err(HttpStatus::UNAUTHORIZED);
+        }
+        let task = state.task.lock().expect("fixture task").clone();
+        end_request(&state, "GET /v1/tasks");
+        Ok(Json(TaskList { tasks: vec![task] }))
+    }
+
+    async fn fixture_task(
+        State(state): State<Arc<HttpFixtureState>>,
+        Path(id): Path<TaskId>,
+        headers: HeaderMap,
+    ) -> Result<Json<TaskInfo>, HttpStatus> {
+        begin_request(&state, "GET /v1/tasks/{id}").await;
+        if !state.authorized(&headers) {
+            return Err(HttpStatus::UNAUTHORIZED);
+        }
+        let task = state.task.lock().expect("fixture task").clone();
+        end_request(&state, "GET /v1/tasks/{id}");
+        if task.id == id {
+            Ok(Json(task))
+        } else {
+            Err(HttpStatus::NOT_FOUND)
+        }
+    }
+
+    async fn fixture_agent(
+        State(state): State<Arc<HttpFixtureState>>,
+        Path(id): Path<AgentId>,
+        headers: HeaderMap,
+    ) -> Result<Json<AgentInfo>, HttpStatus> {
+        begin_request(&state, "GET /v1/agents/{id}").await;
+        if !state.authorized(&headers) {
+            return Err(HttpStatus::UNAUTHORIZED);
+        }
+        end_request(&state, "GET /v1/agents/{id}");
+        if state.agent.id == id {
+            Ok(Json(state.agent.clone()))
+        } else {
+            Err(HttpStatus::NOT_FOUND)
+        }
+    }
+
+    async fn fixture_decide_task(
+        State(state): State<Arc<HttpFixtureState>>,
+        Path(id): Path<TaskId>,
+        headers: HeaderMap,
+        Json(body): Json<DecideTask>,
+    ) -> Result<Json<TaskInfo>, HttpStatus> {
+        begin_request(&state, "POST /v1/tasks/{id}/decide").await;
+        if !state.authorized(&headers) {
+            return Err(HttpStatus::UNAUTHORIZED);
+        }
+        let mut task = state.task.lock().expect("fixture task");
+        if task.id != id {
+            return Err(HttpStatus::NOT_FOUND);
+        }
+        if task.status != TaskStatus::Pending {
+            return Err(HttpStatus::CONFLICT);
+        }
+        let decision: TaskDecision = serde_json::from_slice(body.decision.as_bytes())
+            .map_err(|_| HttpStatus::BAD_REQUEST)?;
+        let signature_bytes: [u8; SIGNATURE_LEN] = body
+            .signature
+            .as_bytes()
+            .try_into()
+            .map_err(|_| HttpStatus::BAD_REQUEST)?;
+        let request: TaskRequest = serde_json::from_slice(task.request.as_bytes())
+            .map_err(|_| HttpStatus::INTERNAL_SERVER_ERROR)?;
+        let decided_at_ms = u64::try_from(body.decided_at).map_err(|_| HttpStatus::BAD_REQUEST)?;
+        agent::verify_task_decision(
+            &state.account_public,
+            &TaskDecisionToSign {
+                task: id,
+                agent: task.agent_id,
+                request: task.request.as_bytes(),
+                decision: body.decision.as_bytes(),
+                approve: body.approve,
+                decided_at_ms,
+            },
+            &Signature::from_bytes(signature_bytes),
+        )
+        .map_err(|_| HttpStatus::BAD_REQUEST)?;
+        if body.approve {
+            decision
+                .check_first(&request, decided_at_ms)
+                .map_err(|_| HttpStatus::BAD_REQUEST)?;
+        }
+        task.status = if body.approve {
+            TaskStatus::Approved
+        } else {
+            TaskStatus::Denied
+        };
+        task.decided_at = Some(body.decided_at);
+        task.decision = Some(body.decision.clone());
+        task.signature = Some(body.signature.clone());
+        task.revision = decision.revision;
+        task.expires_at = body
+            .approve
+            .then(|| i64::try_from(decision.expires_at_ms).unwrap_or(i64::MAX));
+        let answer = task.clone();
+        drop(task);
+        end_request(&state, "POST /v1/tasks/{id}/decide");
+        Ok(Json(answer))
+    }
+
+    fn fixture_login(title: &str, url: &str) -> CoreItem {
+        let mut item = CoreItem::from_template(ItemKind::Login, title).expect("test item");
+        item.field_mut("username")
+            .expect("test item")
+            .set_value("ana")
+            .expect("test item");
+        item.field_mut("password")
+            .expect("test item")
+            .set_value("correct horse battery staple")
+            .expect("test item");
+        item.add_url(url).expect("test item");
+        item
+    }
+
+    fn encrypted_cache(
+        identity: &IdentityKeyPair,
+        account: AccountId,
+        vault: VaultId,
+        project: ProjectId,
+        vault_key: &VaultKey,
+        project_key: &ProjectKey,
+        items: &[CoreItem],
+    ) -> Cache {
+        let vctx = VaultContext { account, vault };
+        let pctx = ProjectContext {
+            account,
+            vault,
+            project,
+        };
+        let shared = share_vault_key(identity.public(), &vctx, vault_key).expect("test vault");
+        let signature = sign_vault_key(identity, &vctx, &shared).expect("test vault");
+        let mut cached = CachedVault {
+            revision: 2 + u64::try_from(items.len()).unwrap_or(0),
+            ..CachedVault::default()
+        };
+        cached.vault = Some(Vault {
+            id: vault,
+            owner_account_id: account,
+            role: Role::Owner,
+            revision: 1,
+            version: 1,
+            meta: Blob::new(seal_vault_meta(
+                vault_key,
+                &vctx,
+                1,
+                &Meta::new("Personal", None).expect("test vault"),
+            )),
+            shared_key: Blob::new(shared),
+            shared_key_signature: Some(Blob::new(signature.to_bytes().to_vec())),
+            shared_key_generation: None,
+            owner_wrap: None,
+            created_at: 0,
+            updated_at: 0,
+            deleted_at: None,
+        });
+        cached.projects.insert(
+            project,
+            Project {
+                id: project,
+                vault_id: vault,
+                version: 1,
+                revision: 2,
+                wrapped_key: Some(Blob::new(wrap_project_key(vault_key, &pctx, project_key))),
+                meta: Some(Blob::new(seal_project_meta(
+                    project_key,
+                    &pctx,
+                    1,
+                    &Meta::new("General", None).expect("test project"),
+                ))),
+                created_at: 0,
+                updated_at: 0,
+                deleted_at: None,
+            },
+        );
+        for (index, item) in items.iter().enumerate() {
+            let key = ItemKey::generate();
+            let ictx = ItemContext {
+                account,
+                vault,
+                project,
+                item: item.id(),
+            };
+            let sealed = seal_item(&key, &ictx, 1, item).expect("test item");
+            cached.items.insert(
+                item.id(),
+                WireItem {
+                    id: item.id(),
+                    vault_id: vault,
+                    project_id: project,
+                    version: 1,
+                    revision: 3 + index as u64,
+                    wrapped_key: Some(Blob::new(wrap_item_key(project_key, &ictx, &key))),
+                    overview: Some(Blob::new(sealed.overview)),
+                    details: Some(Blob::new(sealed.details)),
+                    expires_at: item.expires_at_ms(),
+                    created_at: 0,
+                    updated_at: 0,
+                    trashed_at: None,
+                    purged_at: None,
+                    author_agent_id: None,
+                },
+            );
+        }
+        let mut cache = Cache::empty();
+        cache.vaults.insert(vault, cached);
+        cache
+    }
+
+    fn signed_fixture_grant(
+        account_keys: &IdentityKeyPair,
+        account: AccountId,
+        vault: VaultId,
+        project: ProjectId,
+        agent_keys: &IdentityKeyPair,
+        agent: AgentId,
+        project_key: &ProjectKey,
+    ) -> SignedGrant {
+        let pctx = ProjectContext {
+            account,
+            vault,
+            project,
+        };
+        let labels = serde_json::to_vec(&GrantLabels {
+            vault: "Personal".into(),
+            project: "General".into(),
+        })
+        .expect("test grant");
+        let payload = GrantPayload {
+            v: GRANT_PAYLOAD_VERSION,
+            account_id: account,
+            agent_id: agent,
+            version: 1,
+            issued_at: now_ms(),
+            policy: Policy::default(),
+            projects: vec![GrantedProject {
+                vault_id: vault,
+                owner_account_id: account,
+                project_id: project,
+                shared_key: Blob::new(
+                    share_project_key(agent_keys.public(), &pctx, project_key).expect("test grant"),
+                ),
+                labels: Blob::new(agent::seal_grant_labels(project_key, &pctx, agent, &labels)),
+            }],
+            items: Vec::new(),
+            profiles: Vec::new(),
+            issuers: Vec::new(),
+            sandbox: None,
+            local_clients: Vec::new(),
+            bridges: Vec::new(),
+            callers: Vec::new(),
+            bridge: None,
+            released: Vec::new(),
+        };
+        let bytes = serde_json::to_vec(&payload).expect("test grant");
+        let signature = agent::sign_grant(
+            account_keys,
+            &agent::GrantToSign {
+                account,
+                agent,
+                agent_public: agent_keys.public(),
+                payload: &bytes,
+            },
+        );
+        SignedGrant {
+            payload: Blob::new(bytes),
+            signature: Blob::new(signature.to_bytes().to_vec()),
+        }
+    }
+
+    struct ApprovalFixture {
+        _tempdir: tempfile::TempDir,
+        http: HttpFixture,
+        unlocked: Unlocked,
+        task: TaskId,
+    }
+
+    async fn approval_fixture(latency: Duration) -> ApprovalFixture {
+        let account_keys = IdentityKeyPair::generate();
+        let agent_keys = IdentityKeyPair::generate();
+        let account = AccountId::generate();
+        let vault = VaultId::generate();
+        let project = ProjectId::generate();
+        let agent = AgentId::generate();
+        let task = TaskId::generate();
+        let vault_key = VaultKey::generate();
+        let project_key = ProjectKey::generate();
+        let items = vec![
+            fixture_login("Invoices", "https://invoices.example.com/login"),
+            fixture_login("Bank", "https://bank.example.com/login"),
+        ];
+        let request = TaskRequest {
+            v: V,
+            task: "Deploy the release".into(),
+            reason: "Fill the two release service logins".into(),
+            duration_secs: 3600,
+            access: items
+                .iter()
+                .map(|item| TaskAccessRequest {
+                    vault_id: vault,
+                    project_id: project,
+                    item_id: item.id(),
+                    permissions: vec![Permission::Fill],
+                    domain: None,
+                })
+                .collect(),
+        };
+        let request_bytes = serde_json::to_vec(&request).expect("test task");
+        let cache = encrypted_cache(
+            &account_keys,
+            account,
+            vault,
+            project,
+            &vault_key,
+            &project_key,
+            &items,
+        );
+        let grant = signed_fixture_grant(
+            &account_keys,
+            account,
+            vault,
+            project,
+            &agent_keys,
+            agent,
+            &project_key,
+        );
+        let now = now_ms();
+        let info = TaskInfo {
+            id: task,
+            agent_id: agent,
+            agent_name: "release-bot".into(),
+            status: TaskStatus::Pending,
+            request: Blob::new(request_bytes),
+            created_at: now,
+            decide_by: now + klav_proto::task::TASK_DECIDE_TTL_MS,
+            decided_at: None,
+            decision: None,
+            signature: None,
+            revision: 0,
+            expires_at: None,
+            ended_at: None,
+            ended_by: None,
+        };
+        let state = Arc::new(HttpFixtureState {
+            latency,
+            started: Instant::now(),
+            events: Mutex::new(Vec::new()),
+            task: Mutex::new(info),
+            agent: AgentInfo {
+                id: agent,
+                name: "release-bot".into(),
+                note: None,
+                public_identity: Blob::new(agent_keys.public().encode().to_vec()),
+                status: AgentStatus::Active,
+                created_at: now,
+                expires_at: 0,
+                approved_at: Some(now),
+                revoked_at: None,
+                last_seen_at: Some(now),
+                grant: Some(grant),
+                paused: None,
+                public_identity_v2: None,
+                public_identity_v2_signature: None,
+            },
+            account_public: account_keys.public().clone(),
+            access_token: "fixture-access",
+        });
+        let http = HttpFixture::start(state).await;
+        let tempdir = tempfile::tempdir().expect("test home");
+        let device = DeviceId::generate();
+        let account_file = AccountFile {
+            v: 1,
+            server: http.url.clone(),
+            email: "ana@example.com".into(),
+            account_id: account,
+            device_id: device,
+            device_name: "fixture".into(),
+            kdf_params: Blob::new(Vec::new()),
+            public_identity: Blob::new(account_keys.public().encode().to_vec()),
+            sealed_identity: Blob::new(Vec::new()),
+            local_identity: Blob::new(Vec::new()),
+        };
+        let api = Api::new(ServerUrl::parse(&http.url).expect("fixture URL")).expect("fixture API");
+        let tokens = Tokens {
+            access: Zeroizing::new("fixture-access".to_owned()),
+            access_expires_at: i64::MAX,
+            refresh: Zeroizing::new("fixture-refresh".to_owned()),
+            refresh_expires_at: i64::MAX,
+        };
+        let unlocked = Unlocked::assemble(
+            Home::at(tempdir.path()),
+            account_file,
+            LocalKey::generate(),
+            account_keys,
+            api,
+            tokens,
+            cache,
+        );
+        assert!(unlocked.warnings().is_empty(), "{:?}", unlocked.warnings());
+        ApprovalFixture {
+            _tempdir: tempdir,
+            http,
+            unlocked,
+            task,
+        }
+    }
+
+    fn event_positions(
+        events: &[FixtureEvent],
+        phase: FixturePhase,
+        op: &'static str,
+    ) -> Vec<usize> {
+        events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| (event.phase == phase && event.op == op).then_some(index))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_exact_task_lookup_avoids_the_listing_and_prefixes_still_use_it() {
+        let latency = Duration::from_millis(250);
+        let fixture = approval_fixture(latency).await;
+        let cards = fixture
+            .unlocked
+            .tasks(false)
+            .await
+            .expect("list the task card");
+        assert_eq!(cards.len(), 1);
+        fixture.http.clear_events();
+
+        let text = fixture.task.to_string();
+        let card = fixture
+            .unlocked
+            .task(&text)
+            .await
+            .expect("read the exact task");
+        assert_eq!(card.id, fixture.task);
+        let events = fixture.http.events();
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks").len(),
+            0,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks/{id}").len(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/agents/{id}").len(),
+            1,
+            "{events:?}"
+        );
+        let get_starts = [
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks/{id}")[0],
+            event_positions(&events, FixturePhase::Start, "GET /v1/agents/{id}")[0],
+        ];
+        let first_get_end = [
+            event_positions(&events, FixturePhase::End, "GET /v1/tasks/{id}")[0],
+            event_positions(&events, FixturePhase::End, "GET /v1/agents/{id}")[0],
+        ]
+        .into_iter()
+        .min()
+        .expect("GET end");
+        assert!(
+            get_starts.iter().all(|start| *start < first_get_end),
+            "the exact task and grant fetches did not overlap: {events:?}"
+        );
+
+        fixture.http.clear_events();
+        let prefix = fixture
+            .unlocked
+            .task(&text[..8])
+            .await
+            .expect("read the task by prefix");
+        assert_eq!(prefix.id, fixture.task);
+        let events = fixture.http.events();
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks").len(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks/{id}").len(),
+            0,
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exact_unknown_task_is_not_found_without_the_listing() {
+        let fixture = approval_fixture(Duration::ZERO).await;
+        fixture.http.clear_events();
+        let missing = TaskId::generate();
+        let err = fixture
+            .unlocked
+            .task(&missing.to_string())
+            .await
+            .expect_err("the exact task does not exist");
+        assert!(
+            matches!(err, ClientError::NotFound(_)),
+            "wrong error: {err}"
+        );
+        let events = fixture.http.events();
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks").len(),
+            0,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks/{id}").len(),
+            1,
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_request_is_not_signed_with_parallel_reads() {
+        let mut fixture = approval_fixture(Duration::from_millis(50)).await;
+        let cards = fixture
+            .unlocked
+            .tasks(false)
+            .await
+            .expect("list the task card");
+        let shown = cards[0].request_digest.clone();
+        {
+            let mut task = fixture.http.state.task.lock().expect("fixture task");
+            let mut changed = task.request.as_bytes().to_vec();
+            changed.push(b' ');
+            task.request = Blob::new(changed);
+        }
+        fixture.http.clear_events();
+
+        let err = fixture
+            .unlocked
+            .decide_task(fixture.task, true, &TaskChoice::default(), &shown)
+            .await
+            .expect_err("the changed request is refused");
+        assert!(matches!(err, ClientError::Security(_)), "{err}");
+        let events = fixture.http.events();
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "POST /v1/tasks/{id}/decide").len(),
+            0,
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_hint_the_grant_follows_the_fresh_task() {
+        let mut fixture = approval_fixture(Duration::from_millis(20)).await;
+        let shown = {
+            let task = fixture.http.state.task.lock().expect("fixture task");
+            agent::request_digest(task.request.as_bytes())
+        };
+        fixture.http.clear_events();
+
+        let decided = fixture
+            .unlocked
+            .decide_task(fixture.task, true, &TaskChoice::default(), &shown)
+            .await
+            .expect("approve without a routing hint");
+        assert_eq!(decided.status, TaskStatus::Approved);
+        let events = fixture.http.events();
+        for (op, count) in [
+            ("GET /v1/tasks/{id}", 1),
+            ("GET /v1/agents/{id}", 1),
+            ("POST /v1/tasks/{id}/decide", 1),
+        ] {
+            assert_eq!(
+                event_positions(&events, FixturePhase::Start, op).len(),
+                count,
+                "{events:?}"
+            );
+        }
+        let task_end = event_positions(&events, FixturePhase::End, "GET /v1/tasks/{id}")[0];
+        let grant_start = event_positions(&events, FixturePhase::Start, "GET /v1/agents/{id}")[0];
+        assert!(
+            task_end < grant_start,
+            "without a hint the grant fetch must wait for the fresh task: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_denial_does_not_fetch_a_grant() {
+        let mut fixture = approval_fixture(Duration::from_millis(20)).await;
+        let shown = {
+            let task = fixture.http.state.task.lock().expect("fixture task");
+            agent::request_digest(task.request.as_bytes())
+        };
+        fixture.http.clear_events();
+
+        let decided = fixture
+            .unlocked
+            .decide_task(fixture.task, false, &TaskChoice::default(), &shown)
+            .await
+            .expect("deny the task");
+        assert_eq!(decided.status, TaskStatus::Denied);
+        let events = fixture.http.events();
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks/{id}").len(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/agents/{id}").len(),
+            0,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "POST /v1/tasks/{id}/decide").len(),
+            1,
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_agent_hint_is_not_trusted() {
+        let mut fixture = approval_fixture(Duration::from_millis(20)).await;
+        let cards = fixture
+            .unlocked
+            .tasks(false)
+            .await
+            .expect("list the task card");
+        let shown = cards[0].request_digest.clone();
+        fixture
+            .unlocked
+            .task_agents
+            .lock()
+            .expect("task hints")
+            .insert(fixture.task, (AgentId::generate(), true));
+        fixture.http.clear_events();
+
+        let decided = fixture
+            .unlocked
+            .decide_task(fixture.task, true, &TaskChoice::default(), &shown)
+            .await
+            .expect("approve with a stale routing hint");
+        assert_eq!(decided.status, TaskStatus::Approved);
+        let events = fixture.http.events();
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/agents/{id}").len(),
+            2,
+            "the wrong hinted grant must be discarded and the fresh task's agent fetched: {events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "POST /v1/tasks/{id}/decide").len(),
+            1,
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_exact_mac_approval_path_has_three_latency_rounds() {
+        let latency = Duration::from_millis(250);
+        let mut fixture = approval_fixture(latency).await;
+        let cards = fixture
+            .unlocked
+            .tasks(false)
+            .await
+            .expect("list the task card");
+        assert_eq!(cards.len(), 1);
+        fixture.http.clear_events();
+
+        let text = fixture.task.to_string();
+        let prompt_card = fixture
+            .unlocked
+            .task(&text)
+            .await
+            .expect("read the exact task before presence");
+        assert_eq!(prompt_card.approved_items(&TaskChoice::default()), 2);
+        let decided = fixture
+            .unlocked
+            .decide_task(
+                fixture.task,
+                true,
+                &TaskChoice::default(),
+                &prompt_card.request_digest,
+            )
+            .await
+            .expect("approve after presence");
+        assert_eq!(decided.status, TaskStatus::Approved);
+
+        let events = fixture.http.events();
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks").len(),
+            0,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks/{id}").len(),
+            2,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/agents/{id}").len(),
+            2,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "POST /v1/tasks/{id}/decide").len(),
+            1,
+            "{events:?}"
+        );
+        let first_start = events
+            .iter()
+            .find(|event| event.phase == FixturePhase::Start)
+            .map(|event| event.at_ms)
+            .expect("first request");
+        let post_end = events
+            [event_positions(&events, FixturePhase::End, "POST /v1/tasks/{id}/decide")[0]]
+            .at_ms;
+        assert!(
+            post_end - first_start < 4 * latency.as_millis(),
+            "the exact approval path kept five serial latencies: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exact_decision_fetches_the_fresh_task_and_grant_in_parallel() {
+        let latency = Duration::from_millis(250);
+        let mut fixture = approval_fixture(latency).await;
+        let cards = fixture
+            .unlocked
+            .tasks(false)
+            .await
+            .expect("list the task card");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].rows.len(), 2);
+        let shown = cards[0].request_digest.clone();
+        fixture.http.clear_events();
+
+        let card = fixture
+            .unlocked
+            .decide_task(fixture.task, true, &TaskChoice::default(), &shown)
+            .await
+            .expect("approve the task");
+        assert_eq!(card.status, TaskStatus::Approved);
+        assert_eq!(card.rows.len(), 2);
+
+        let events = fixture.http.events();
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks/{id}").len(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "GET /v1/agents/{id}").len(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            event_positions(&events, FixturePhase::Start, "POST /v1/tasks/{id}/decide").len(),
+            1,
+            "{events:?}"
+        );
+        let get_starts = [
+            event_positions(&events, FixturePhase::Start, "GET /v1/tasks/{id}")[0],
+            event_positions(&events, FixturePhase::Start, "GET /v1/agents/{id}")[0],
+        ];
+        let first_get_end = [
+            event_positions(&events, FixturePhase::End, "GET /v1/tasks/{id}")[0],
+            event_positions(&events, FixturePhase::End, "GET /v1/agents/{id}")[0],
+        ]
+        .into_iter()
+        .min()
+        .expect("GET end");
+        assert!(
+            get_starts.iter().all(|start| *start < first_get_end),
+            "the fresh task and grant fetches did not overlap: {events:?}"
+        );
+        let first_get_start_at = get_starts
+            .iter()
+            .map(|index| events[*index].at_ms)
+            .min()
+            .expect("GET start");
+        let last_get_end_at = [
+            event_positions(&events, FixturePhase::End, "GET /v1/tasks/{id}")[0],
+            event_positions(&events, FixturePhase::End, "GET /v1/agents/{id}")[0],
+        ]
+        .into_iter()
+        .map(|index| events[index].at_ms)
+        .max()
+        .expect("GET end");
+        assert!(
+            last_get_end_at - first_get_start_at < 2 * latency.as_millis(),
+            "the fresh reads took two serial latencies: {events:?}"
+        );
+    }
 
     fn offered(agent: AgentId) -> TaskDecision {
         TaskDecision {
