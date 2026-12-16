@@ -140,7 +140,7 @@ async fn default_accounts_are_not_entitled_and_older_answers_stay() {
 
     assert_eq!(
         entitlement(&server, &ana).await,
-        HostedProxyStatus { entitled: false }
+        HostedProxyStatus::entitled(false)
     );
     let db = server.raw_db().await;
     let on: i64 = sqlx::query_scalar("SELECT hosted_proxy FROM accounts WHERE id = $1")
@@ -209,11 +209,11 @@ async fn hosted_registrations_need_the_service_key_and_the_entitlement() {
     );
     assert_eq!(
         entitlement(&server, &ana).await,
-        HostedProxyStatus { entitled: true }
+        HostedProxyStatus::entitled(true)
     );
     assert_eq!(
         entitlement(&server, &bob).await,
-        HostedProxyStatus { entitled: false }
+        HostedProxyStatus::entitled(false)
     );
     assert!(
         admin(
@@ -287,7 +287,7 @@ async fn hosted_registrations_need_the_service_key_and_the_entitlement() {
     let (hosted_me, text) = me(&server, &agent).await;
     assert_eq!(
         hosted_me.hosted_proxy,
-        Some(HostedProxyStatus { entitled: true })
+        Some(HostedProxyStatus::entitled(true))
     );
     assert!(
         text.contains(r#""hosted_proxy":{"entitled":true}"#),
@@ -331,12 +331,12 @@ async fn hosted_registrations_need_the_service_key_and_the_entitlement() {
     );
     assert_eq!(
         me(&server, &agent).await.0.hosted_proxy,
-        Some(HostedProxyStatus { entitled: false })
+        Some(HostedProxyStatus::entitled(false))
     );
     assert_eq!(me(&server, &own).await.1, own_before);
     assert_eq!(
         entitlement(&server, &ana).await,
-        HostedProxyStatus { entitled: false }
+        HostedProxyStatus::entitled(false)
     );
     let again = TestAgent::new();
     let (status, answer) = register(

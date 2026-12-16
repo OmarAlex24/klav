@@ -3899,7 +3899,7 @@ enum SampleCloud {
         HostedProxyInfo(state: .notUsed, needsAttention: false, entitled: entitled, replacesOwn: true,
                         reason: nil, message: "the account doesn't use Klav Cloud's proxy", agentId: nil,
                         version: nil, commit: nil, arch: nil, imageStatus: nil, pcr0: nil, pcr1: nil, pcr2: nil,
-                        manifestSeq: nil, channel: nil, checkedAtMs: 0, credentials: 0)
+                        manifestSeq: nil, channel: nil, checkedAtMs: 0, credentials: 0, traffic: nil)
     }
 
     /// Klav Cloud's pending agent, as the server lists it: no words to
@@ -3917,14 +3917,14 @@ enum SampleCloud {
                         arch: "aarch64", imageStatus: "current",
                         pcr0: String(repeating: "a1", count: 48), pcr1: String(repeating: "b2", count: 48),
                         pcr2: String(repeating: "c3", count: 48), manifestSeq: 7,
-                        channel: "tls://a\(agent).proxy.klav.dev:443", checkedAtMs: 0, credentials: credentials)
+                        channel: "tls://a\(agent).proxy.klav.dev:443", checkedAtMs: 0, credentials: credentials, traffic: nil)
     }
 
     static func failing(_ state: HostedProxyState, reason: String?) -> HostedProxyInfo {
         HostedProxyInfo(state: state, needsAttention: state != .unreachable && state != .verified,
                         entitled: true, replacesOwn: false, reason: reason, message: "m", agentId: "6f1c",
                         version: nil, commit: nil, arch: nil, imageStatus: nil, pcr0: nil, pcr1: nil, pcr2: nil,
-                        manifestSeq: 7, channel: nil, checkedAtMs: 0, credentials: 1)
+                        manifestSeq: 7, channel: nil, checkedAtMs: 0, credentials: 1, traffic: nil)
     }
 }
 #endif

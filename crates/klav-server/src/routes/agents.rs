@@ -1015,12 +1015,25 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
     let hosted_proxy = if hosted == 0 {
         None
     } else {
+        let entitled =
+            crate::routes::account::hosted_proxy_entitled(&state.db().pool, auth.account_id)
+                .await?;
         Some(HostedProxyStatus {
-            entitled: crate::routes::account::hosted_proxy_entitled(
-                &state.db().pool,
-                auth.account_id,
-            )
-            .await?,
+            entitled,
+            // ADR 0063 §2: the operator's daily limit for exactly the account
+            // this request was signed for, while it is entitled. Absent, the
+            // enclave enforces its default, and the answer stays byte for
+            // byte what it was.
+            daily_traffic: entitled
+                .then(|| {
+                    state
+                        .config()
+                        .hosted_proxy
+                        .daily_traffic
+                        .get(auth.account_id)
+                })
+                .flatten(),
+            traffic: Vec::new(),
         })
     };
     // ADR 0057: whether this agent's v2 identity is stored (layer 07), and

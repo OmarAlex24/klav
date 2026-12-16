@@ -92,12 +92,25 @@ where
 /// `GET /v1/account/hosted-proxy`: whether the person's account can use
 /// Klav Cloud's hosted proxy, for the sheet that turns it on (ADR 0051
 /// §6.1). Read-only: the operator sets it. An older server answers `404`.
+///
+/// While the account is entitled, `traffic` lists the last usage report of
+/// each of its active hosted agents (ADR 0063 §4), for the apps to show;
+/// advisory only. The policy itself (`daily_traffic`) goes only to the
+/// hosted agent, in `GET /v1/agent/me`.
 async fn hosted_proxy(
     State(state): State<AppState>,
     auth: Auth,
 ) -> ApiResult<Json<HostedProxyStatus>> {
+    let entitled = hosted_proxy_entitled(&state.db().pool, auth.account_id).await?;
+    let traffic = if entitled {
+        super::hosted_traffic::usages(&state.db().pool, auth.account_id).await?
+    } else {
+        Vec::new()
+    };
     Ok(Json(HostedProxyStatus {
-        entitled: hosted_proxy_entitled(&state.db().pool, auth.account_id).await?,
+        entitled,
+        daily_traffic: None,
+        traffic,
     }))
 }
 

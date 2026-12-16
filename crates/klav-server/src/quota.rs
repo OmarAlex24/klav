@@ -235,7 +235,7 @@ pub(crate) async fn stored_len(tx: &mut Tx<'_>, sql: &'static str, id: &str) -> 
 }
 
 /// A byte count as people read it: `250 MiB`, `248.3 MiB`, `10 GiB`.
-fn bytes(n: u64) -> String {
+pub(crate) fn bytes(n: u64) -> String {
     const UNITS: [(&str, u64); 3] = [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)];
     for (unit, size) in UNITS {
         if n >= size {

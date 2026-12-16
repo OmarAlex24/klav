@@ -9,7 +9,10 @@
 //!   ([`ManifestSource`]).
 //! - [`registry`]: the enrollments, the only state besides the seed that a
 //!   hand-off carries.
-//! - [`quota`]: the per-account quotas (§3.3).
+//! - [`quota`]: the per-account quotas (§3.3), with the operator's daily
+//!   traffic limit of each account (ADR 0063).
+//! - [`traffic`]: each account's usage, reported to the server (ADR 0063
+//!   §4); advisory, never read back.
 //! - [`engine`]: the [`Enclave`]: the seed, the accounts and their
 //!   [`crate::proxy::ProxyState`]s, the channel routed by SNI (§3.4), the
 //!   public API (`/v1/manifest`, `/v1/attest`, `/v1/enroll`, `/v1/status`)
@@ -28,6 +31,7 @@ pub mod engine;
 pub mod quota;
 pub mod registry;
 pub mod run;
+pub mod traffic;
 pub mod trust;
 
 #[cfg(all(test, feature = "enclave-testkit"))]

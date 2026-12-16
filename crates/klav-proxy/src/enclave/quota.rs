@@ -7,7 +7,7 @@
 //! | Live sandboxes (50) | [`crate::proxy::ProxyState::with_account_live_cap`] | `429 klav_rate_limited` on start |
 //! | Requests per minute (300) | [`enforce`] | `429 klav_rate_limited` with `retry_after` |
 //! | Request body (32 MiB) | [`enforce`] by `Content-Length`; the state's body limit for one sent in chunks | `413 klav_upstream_blocked` |
-//! | Egress bytes per day (10 GiB in the beta, up and down; ADR 0058 §4) | [`enforce`] | `429 klav_rate_limited` on a call or a new Postgres session until the day rolls |
+//! | Egress bytes per day (10 GiB in the beta, up and down; ADR 0058 §4), or the operator's limit for the account, `unlimited` included (ADR 0063) | [`enforce`] | `429 klav_rate_limited` on a call or a new Postgres session until the day rolls; an unlimited account is still counted |
 //! | Concurrent SSE streams (24, each ≤ 1 h; ADR 0058 §4) | [`enforce`], before the provider is called | `429 klav_rate_limited`; an open stream is never closed for a new one |
 //! | Concurrent WebSocket tunnels (32, ADR 0052 §4) | [`crate::proxy::ProxyState::with_long_lived_cap`] | `429 klav_rate_limited` on the handshake; their bytes count toward the egress |
 //! | Concurrent upstream calls (64; ADR 0058 §4) | [`crate::proxy::ProxyState::with_account_budget`] | waits its turn up to `queue_wait` (5 s), then `503 klav_proxy_backlog` |
@@ -48,6 +48,8 @@ use axum::response::Response;
 use futures_util::StreamExt as _;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use klav_proto::hosted_traffic::{DEFAULT_DAILY_TRAFFIC_BYTES, HostedTrafficLimit};
+
 use super::refuse;
 use crate::proxy::ProxyState;
 
@@ -63,7 +65,8 @@ pub struct QuotaLimits {
     pub requests_per_minute: u32,
     /// Largest request body.
     pub max_body: usize,
-    /// Bytes up and down per day.
+    /// Bytes up and down per day, unless the operator set another limit
+    /// for the account ([`Quotas::set_daily_traffic`]).
     pub egress_bytes_per_day: u64,
     /// Open SSE streams, counting the calls that may become one (admitted
     /// before the provider is called).
@@ -90,7 +93,7 @@ impl Default for QuotaLimits {
             requests_per_minute: 300,
             max_body: 32 * 1024 * 1024,
             // The invite-only beta's ceilings (ADR 0058 §4, Q12 (a)).
-            egress_bytes_per_day: 10 * 1024 * 1024 * 1024,
+            egress_bytes_per_day: DEFAULT_DAILY_TRAFFIC_BYTES,
             sse_streams: 24,
             tunnels: 32,
             sse_max: Duration::from_secs(60 * 60),
@@ -107,8 +110,23 @@ pub struct Quotas {
     limits: QuotaLimits,
     rate: Mutex<(Instant, u32)>,
     egress: Mutex<(Instant, u64)>,
+    /// The day's limit in force: [`QuotaLimits::egress_bytes_per_day`], or
+    /// the operator's for the account (ADR 0063 §2).
+    daily: Mutex<HostedTrafficLimit>,
     /// One permit per stream slot ([`QuotaLimits::sse_streams`]).
     streams: Arc<Semaphore>,
+}
+
+/// One account's traffic in the current window, for its usage report
+/// (ADR 0063 §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrafficSnapshot {
+    /// Bytes counted in the window, up and down.
+    pub used: u64,
+    /// The limit in force.
+    pub limit: HostedTrafficLimit,
+    /// How long until the window rolls.
+    pub resets_in: Duration,
 }
 
 impl Quotas {
@@ -119,6 +137,7 @@ impl Quotas {
             limits,
             rate: Mutex::new((now, 0)),
             egress: Mutex::new((now, 0)),
+            daily: Mutex::new(HostedTrafficLimit::Bytes(limits.egress_bytes_per_day)),
             streams: Arc::new(Semaphore::new(
                 limits.sse_streams.clamp(1, Semaphore::MAX_PERMITS),
             )),
@@ -128,6 +147,46 @@ impl Quotas {
     /// The limits.
     pub fn limits(&self) -> &QuotaLimits {
         &self.limits
+    }
+
+    /// Takes the operator's daily limit for the account, as the server
+    /// said it (ADR 0063 §2): `None` (absent, or unreadable) is
+    /// [`QuotaLimits::egress_bytes_per_day`]. Applies to the window under
+    /// way: the bytes already counted stay counted. Whether it changed.
+    pub fn set_daily_traffic(&self, policy: Option<HostedTrafficLimit>) -> bool {
+        let limit = policy.unwrap_or(HostedTrafficLimit::Bytes(self.limits.egress_bytes_per_day));
+        let mut daily = self
+            .daily
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut *daily, limit) != limit
+    }
+
+    /// The day's limit in force.
+    pub fn daily_traffic(&self) -> HostedTrafficLimit {
+        *self
+            .daily
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The window's bytes, the limit and when it rolls, at `now`. Rolls the
+    /// window first when 24 hours have passed, as a call's check does, so
+    /// it never reports yesterday's bytes.
+    pub fn traffic(&self, now: Instant) -> TrafficSnapshot {
+        let limit = self.daily_traffic();
+        let mut egress = self
+            .egress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if now.duration_since(egress.0) >= DAY {
+            *egress = (now, 0);
+        }
+        TrafficSnapshot {
+            used: egress.1,
+            limit,
+            resets_in: DAY.saturating_sub(now.duration_since(egress.0)),
+        }
     }
 
     /// Counts a call against the minute's rate; the seconds to wait if it
@@ -149,8 +208,9 @@ impl Quotas {
     }
 
     /// Whether the day's egress has room; the seconds until it rolls if
-    /// not.
+    /// not. An unlimited account always has room, and is still counted.
     fn egress_left(&self, now: Instant) -> Result<(), u64> {
+        let limit = self.daily_traffic();
         let mut egress = self
             .egress
             .lock()
@@ -158,14 +218,16 @@ impl Quotas {
         if now.duration_since(egress.0) >= DAY {
             *egress = (now, 0);
         }
-        if egress.1 >= self.limits.egress_bytes_per_day {
+        if let HostedTrafficLimit::Bytes(cap) = limit
+            && egress.1 >= cap
+        {
             let left = DAY.saturating_sub(now.duration_since(egress.0));
             return Err(left.as_secs().max(1));
         }
         Ok(())
     }
 
-    /// Counts `n` bytes of egress.
+    /// Counts `n` bytes of egress, whatever the limit.
     pub fn count_egress(&self, n: usize) {
         let mut egress = self
             .egress
@@ -603,6 +665,82 @@ mod tests {
         assert!(q.egress_left(now).is_err());
         assert_eq!(q.egress_left(now + DAY), Ok(()));
         assert_eq!(q.egress_today(), 0);
+    }
+
+    /// ADR 0063 §2–3: `unlimited` lifts only the daily limit; every byte is
+    /// still counted, and the other quotas stay.
+    #[test]
+    fn an_unlimited_account_is_counted_and_never_refused_for_its_egress() {
+        let q = Quotas::new(limits());
+        let now = Instant::now();
+        assert!(q.set_daily_traffic(Some(HostedTrafficLimit::Unlimited)));
+        assert!(
+            !q.set_daily_traffic(Some(HostedTrafficLimit::Unlimited)),
+            "no change"
+        );
+        q.count_egress(1_000);
+        q.count_egress(usize::MAX);
+        assert_eq!(q.egress_left(now), Ok(()));
+        assert_eq!(q.egress_today(), u64::MAX, "counted, saturating");
+        let snap = q.traffic(now);
+        assert_eq!(snap.used, u64::MAX);
+        assert_eq!(snap.limit, HostedTrafficLimit::Unlimited);
+        // The rate still applies.
+        for _ in 0..3 {
+            assert_eq!(q.admit_call(now), Ok(()));
+        }
+        assert!(q.admit_call(now).is_err());
+        assert_eq!(q.limits().max_body, 10);
+    }
+
+    /// A limit applies to the window under way, both ways, and going back
+    /// to "no word from the server" restores the default: nothing but an
+    /// explicit `unlimited` lifts it.
+    #[test]
+    fn the_operators_limit_applies_to_the_window_under_way() {
+        let q = Quotas::new(limits());
+        let now = Instant::now();
+        assert_eq!(q.daily_traffic(), HostedTrafficLimit::Bytes(100));
+        q.count_egress(150);
+        assert!(q.egress_left(now).is_err(), "over the default");
+        q.set_daily_traffic(Some(HostedTrafficLimit::Bytes(200)));
+        assert_eq!(
+            q.egress_left(now),
+            Ok(()),
+            "a higher limit lets the next call through"
+        );
+        q.set_daily_traffic(Some(HostedTrafficLimit::Bytes(120)));
+        assert!(q.egress_left(now).is_err(), "a lower one refuses it");
+        q.set_daily_traffic(Some(HostedTrafficLimit::Unlimited));
+        assert_eq!(q.egress_left(now), Ok(()));
+        // The server stops saying anything (or says something unreadable):
+        // back to the default, never left unlimited.
+        assert!(q.set_daily_traffic(None));
+        assert_eq!(q.daily_traffic(), HostedTrafficLimit::Bytes(100));
+        assert!(q.egress_left(now).is_err());
+        assert_eq!(q.egress_today(), 150, "the window kept its bytes");
+    }
+
+    /// The usage snapshot rolls the window as a call's check does (ADR 0063
+    /// §3): it never reports yesterday's bytes.
+    #[test]
+    fn the_traffic_snapshot_rolls_the_day() {
+        let q = Quotas::new(limits());
+        let start = Instant::now();
+        q.count_egress(40);
+        let snap = q.traffic(start);
+        assert_eq!(snap.used, 40);
+        assert_eq!(snap.limit, HostedTrafficLimit::Bytes(100));
+        assert!(snap.resets_in <= DAY && snap.resets_in > DAY - MINUTE);
+        let later = q.traffic(start + DAY - MINUTE);
+        assert_eq!(later.used, 40);
+        assert!(later.resets_in <= MINUTE);
+        let rolled = q.traffic(start + DAY);
+        assert_eq!(rolled.used, 0);
+        assert_eq!(rolled.resets_in, DAY);
+        assert_eq!(q.egress_today(), 0, "the window itself rolled");
+        q.count_egress(5);
+        assert_eq!(q.traffic(start + DAY).used, 5);
     }
 
     /// A stream over the cap is refused; the open ones go on (ADR 0058 §4,

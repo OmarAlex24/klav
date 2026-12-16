@@ -197,6 +197,7 @@ Unknown keys in the TOML are an error: a typo does not pass silently.
 | `KLAV_MAX_ITEMS_PER_ACCOUNT` | `limits.max_items_per_account` | 100,000 | Items per account (§2.6) |
 | `KLAV_MAX_VAULTS_PER_ACCOUNT` | `limits.max_vaults_per_account` | 1,000 | Vaults per account (§2.6) |
 | `KLAV_HOSTED_PROXY_SERVICE_KEY` | `hosted_proxy.service_key` | — (off) | Only for Klav Cloud: the public half of the hosted proxy's service key, 64 hex digits (§2.7). Leave it unset |
+| `KLAV_HOSTED_PROXY_DAILY_TRAFFIC` | `[hosted_proxy.daily_traffic]` | — (none) | Only for Klav Cloud: daily traffic limits by account ID, `<id>=unlimited` or `<id>=<bytes>`, separated by commas (§2.7). Leave it unset |
 
 Booleans accept `true`/`false`, `1`/`0` and `yes`/`no`.
 
@@ -255,6 +256,8 @@ auto_max = 0                   # 0: the internal routes answer 404
 
 [hosted_proxy]                 # only for Klav Cloud's own server (§2.7); leave it out
 # service_key = "…"            # 64 hex digits; a public key, not a secret
+# [hosted_proxy.daily_traffic] # per-account daily limits (§2.7)
+# "<account id>" = "unlimited" # or a number of bytes, at least 1
 
 [push.apns]                    # optional: approval notifications to the iPhone (§2.4)
 key_path = "/run/secrets/AuthKey_ABC123DEFG.p8"
@@ -470,6 +473,41 @@ works the same either way.
   that agent `hosted` with its key generation. The mark is bookkeeping, not
   a security boundary; the person's devices verify the enclave's attestation
   themselves before they share anything with it (ADR 0051 §2.2).
+- **Daily traffic per account** (ADR [0063](decisiones/0063-hosted-traffic-policy.md)).
+  The enclave refuses an account's calls and new Postgres sessions once it
+  has used 10 GiB, up and down, in 24 hours. The operator can give an
+  account another limit, keyed by its account ID only:
+
+  ```text
+  KLAV_HOSTED_PROXY_DAILY_TRAFFIC=<account id>=unlimited,<account id>=21474836480
+  ```
+
+  or the `[hosted_proxy.daily_traffic]` table in the file, which the variable
+  replaces whole (empty: no override). A value is the literal `unlimited` or
+  a whole number of bytes from 1 to 9223372036854775807. Anything else (`0`,
+  units, a sign, an empty entry, an ID that isn't an account ID, an account
+  named twice) stops the server at start-up, with a message that names the
+  entry by position. The map is never logged or stored.
+
+  Only the account's hosted agent receives its limit, in `GET /v1/agent/me`,
+  and only while the account is entitled. The enclave applies it at its next
+  refresh (30 s). Every other quota stays, and an unlimited account is still
+  counted. To activate one:
+
+  1. `klav-server hosted-proxy ls` prints `<id>  <email>` for each entitled
+     account.
+  2. Set the variable (or the table) with that ID and restart the server.
+  3. `klav-server hosted-proxy ls`, with the same configuration, prints the
+     limit each entitled account gets (`daily traffic unlimited`, `20 GiB`,
+     or `10 GiB (default)`), and warns about an override that names no
+     entitled account.
+
+  Removing an entry and restarting restores the default at the enclave's
+  next refresh. The enclave reports each account's usage to
+  `PUT /v1/agent/hosted-proxy/traffic` every 5 minutes. The server keeps the
+  last report per hosted agent (migration `0036`), and the person's devices
+  read it from `GET /v1/account/hosted-proxy`. The reports are advisory:
+  nothing reads them to allow or refuse anything.
 
 ## 3. TLS and reverse proxy
 
