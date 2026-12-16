@@ -5,6 +5,7 @@ import datetime
 import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -180,6 +181,57 @@ def inventory(projects, get):
     return result
 
 
+def vercel_projects(team, ids):
+    """Only project metadata, with an explicit Vercel account and no local link."""
+    exe = shutil.which("vercel")
+    require(exe and os.path.isabs(exe))
+    with tempfile.TemporaryDirectory() as work:
+        reply = subprocess.run(
+            [exe, "api", "/v10/projects?limit=100&ids=" + ",".join(ids),
+             "--scope", team, "--non-interactive", "--raw", "--method", "GET"],
+            cwd=work, env=dict(os.environ, VERCEL_TELEMETRY_DISABLED="1"),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=45, check=True)
+        return read_json(reply.stdout)
+
+
+def check_vercel(report, team, get):
+    """Add holds only. Names and previous successful deliveries are not identities."""
+    require(re.fullmatch(r"team_[a-zA-Z0-9]{1,64}", team))
+    by_id = collections.defaultdict(list)
+    for route in report["deliveries"]:
+        if route["destination"] != "vercel":
+            continue
+        target = route["target"]
+        if (target.get("teamId") != team or target.get("scope") != "project"
+                or target.get("env") != "production" or not target.get("appName")
+                or not re.fullmatch(r"prj_[a-zA-Z0-9]{1,64}", target.get("app", ""))):
+            route["holds"].append("vercel-scope-unconfirmed")
+            continue
+        by_id[target["app"]].append(route)
+    require(by_id)
+    ids = sorted(by_id)
+    for start in range(0, len(ids), 100):
+        batch = ids[start:start + 100]
+        reply = get(team, batch)
+        require(isinstance(reply, dict) and isinstance(reply.get("pagination"), dict))
+        projects = rows(reply, "projects")
+        page = reply["pagination"]
+        require(type(page.get("count")) is int and page["count"] == len(projects)
+                and "next" in page and page["next"] is None)
+        found = {}
+        for project in projects:
+            pid = project["id"]
+            require(pid in batch and pid not in found and project["accountId"] == team)
+            found[pid] = label(project["name"])
+        for pid in batch:
+            for route in by_id[pid]:
+                if pid not in found:
+                    route["holds"].append("vercel-project-unconfirmed")
+                elif route["target"]["appName"] != found[pid]:
+                    route["holds"].append("vercel-project-renamed")
+
+
 def discover(org):
     exe = shutil.which("infisical")
     require(exe and os.path.isabs(exe))
@@ -200,19 +252,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--org", required=True, help="Infisical Cloud organization name or ID")
     parser.add_argument("--out", required=True, help="New local report path (private metadata)")
+    parser.add_argument("--vercel-team", help="Also check production project IDs against this Vercel team ID")
     args = parser.parse_args()
     try:
         report = discover(args.org)
+        if args.vercel_team is not None:
+            check_vercel(report, args.vercel_team, vercel_projects)
         data = json.dumps(report, indent=2, ensure_ascii=True) + "\n"
         with open(args.out, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
             file.write(data)
+        if args.vercel_team is not None:
+            routes = [r for r in report["deliveries"] if r["destination"] == "vercel"]
+            print(f"Vercel: {sum(bool(r['holds']) for r in routes)} of {len(routes)} routes have holds.")
         print(f"{len(report['projects'])} projects, {len(report['deliveries'])} syncs, "
               f"{len(report['rotations'])} rotations. Review only. No changes applied.")
     except FileExistsError:
         sys.exit("The report already exists. Choose a new file.")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError,
             http.client.HTTPException, RecursionError, OverflowError):
-        sys.exit("Inventory failed. Check the Infisical CLI session, organization, scopes and output path.")
+        sys.exit("Inventory failed. Check the CLI sessions, organization, scopes and output path.")
 
 
 if __name__ == "__main__":
