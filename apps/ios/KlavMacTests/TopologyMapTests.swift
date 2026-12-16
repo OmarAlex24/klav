@@ -710,7 +710,7 @@ final class TopologyMapTests: XCTestCase {
                                      reason: "\(s)-reason", message: "\(s)-message", agentId: cloudAgent,
                                      version: "\(s)-version", commit: "\(s)-commit", arch: "\(s)-arch",
                                      imageStatus: "\(s)-image", pcr0: "\(s)-pcr0", pcr1: "\(s)-pcr1", pcr2: "\(s)-pcr2",
-                                     manifestSeq: 7, channel: "tls://\(s).proxy.klav.dev:443", checkedAtMs: 0, credentials: 1)
+                                     manifestSeq: 7, channel: "tls://\(s).proxy.klav.dev:443", checkedAtMs: 0, credentials: 1, traffic: nil)
         let proxy = CredentialProxyInfo(mode: .klav, agentId: cloudAgent, agentName: "klav-cloud-proxy", pending: false,
                                         canShare: true,
                                         credentials: [ProxyCredentialRowInfo(itemId: "\(s)-item", title: "Northflank",
