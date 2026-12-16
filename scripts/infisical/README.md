@@ -25,3 +25,22 @@ This command needs Python with SQLite. It works offline. The report supplies the
 A new reader checks the initial version. The rehearsal interrupts the largest group before one write and after another commit, replays that source, and checks that each destination received exactly one update. It exercises an unavailable read, starts a fresh reader, restores the first version and starts the reader again. A local override must survive. The final step revokes writes and verifies that no subsequent update commits. The database disappears on exit.
 
 Compare `destinations` and `held` with the review. `replayed` counts destinations reconsidered for a retry. `updates` counts applied changes. `liveWrites` is always zero. The local store checks a generation atomically. A provider must demonstrate its own concurrency control and recovery before a cutover. This exercise does not authorize a writer, connect to an account, check a provider's API, simulate a rotation or prove that a deployed app received a secret.
+
+## Confirm Vercel projects before rehearsing
+
+A past sync can still show success after a project has moved or become inaccessible. To check one Vercel team, sign in with the Vercel CLI, confirm the team ID with the operator, then run a new inventory with a trusted `vercel` on your PATH.
+
+```sh
+python3 -B scripts/infisical/inventory.py --org "Example" --vercel-team team_EXAMPLE --out "$HOME/infisical-with-vercel.json"
+python3 -B scripts/infisical/rehearse.py "$HOME/infisical-with-vercel.json"
+```
+
+Use the second command only after the first succeeds and you have reviewed the new report. With this option, the CLI sends the selected team's project IDs to [Vercel's project list endpoint](https://vercel.com/docs/rest-api/projects/retrieve-a-list-of-projects). The check compares team, project ID and exact name. It never asks for environment variable values. A failed read, incomplete page, or no eligible project ID stops the inventory. Omitting the option keeps the inventory limited to Infisical.
+
+| Hold | What to review |
+| --- | --- |
+| `vercel-project-unconfirmed` | Vercel did not return the ID. Check access and project history before deciding what to do. |
+| `vercel-project-renamed` | The ID exists with a different name. Confirm the intended consumer. |
+| `vercel-scope-unconfirmed` | Review a different team, unsupported scope, missing identifier or environment other than production separately. |
+
+These checks only add holds. A matching project still needs review of access, actual consumers, overrides and recovery. Never substitute a project by name.
