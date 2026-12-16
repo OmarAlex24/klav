@@ -45,6 +45,9 @@ import Foundation
 /// `-KlavSampleExpiresIn <seconds>` sets how long it has left (about 7 h
 /// by default; `1800` is red, `20` expires while the window is open), and
 /// `-KlavSampleNoTemporary YES` is a server without temporary items.
+/// `-KlavSampleSlowServer <seconds>` is `klavd` on a slow network: each read
+/// of the tasks and each task decision takes that long (a task card while
+/// its decision is under way).
 final class SampleEngine: MacEngine, @unchecked Sendable {
     private let mutex = NSLock()
     /// Whether `klavd` answers (`status().running`); tests start and stop it.
@@ -205,6 +208,28 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     var itemsPendingOnce: Set<String> = []
     /// Tests: every revocation asked, as `id rotate background`.
     private(set) var revokeCalls: [String] = []
+    /// `-KlavSampleSlowServer <seconds>`: how long a read of the tasks and a
+    /// task decision take, as over a slow network.
+    var slowServer = UserDefaults.standard.double(forKey: "KlavSampleSlowServer")
+    /// Tests: a task decision waits on it after Touch ID, as `klavd` talking
+    /// to a slow server.
+    var decideGate: DispatchSemaphore?
+    /// Tests: a read of the tasks waits on it after reading the list, as an
+    /// answer on its way back from a slow server.
+    var taskReadGate: DispatchSemaphore?
+    /// Tests: the task decision goes through and its answer is lost.
+    var decisionAnswerLost = false
+    /// Tests: reading the tasks fails with it.
+    var tasksFail: KlavError?
+    /// Tests: the task decisions `klavd` was asked for, the reads of the
+    /// tasks, and the most reads at once.
+    var taskDecideCalls: Int { mutex.withLock { decisions } }
+    var taskReads: Int { mutex.withLock { reads } }
+    var taskReadsAtOnce: Int { mutex.withLock { concurrentReads } }
+    private var decisions = 0
+    private var reads = 0
+    private var concurrentReads = 0
+    private var taskReadsNow = 0
 
     private struct Sample {
         var info: ItemInfo
@@ -1425,7 +1450,19 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         try locked { approvalList.removeAll { $0.id == id } }
     }
 
-    func tasks() throws -> [TaskItem] { try locked { taskList } }
+    func tasks() throws -> [TaskItem] {
+        let (list, gate) = try locked {
+            if let tasksFail { throw tasksFail }
+            reads += 1
+            taskReadsNow += 1
+            concurrentReads = max(concurrentReads, taskReadsNow)
+            return (taskList, taskReadGate)
+        }
+        defer { mutex.lock(); taskReadsNow -= 1; mutex.unlock() }
+        gate?.wait()
+        if slowServer > 0 { Thread.sleep(forTimeInterval: slowServer) }
+        return list
+    }
 
     func decideTask(id: String, approve: Bool, choice: TaskChoiceInput?, requestDigest: String) throws -> TaskItem {
         try decideTaskWithPassword(id: id, approve: approve, choice: choice, requestDigest: requestDigest, password: nil)
@@ -1433,17 +1470,24 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func decideTaskWithPassword(id: String, approve: Bool, choice: TaskChoiceInput?, requestDigest: String,
                                 password: String?) throws -> TaskItem {
+        mutex.withLock { decisions += 1 }
         try presence(approve, password)
-        return try locked {
+        decideGate?.wait()
+        if slowServer > 0 { Thread.sleep(forTimeInterval: slowServer) }
+        let decided: TaskItem = try locked {
             guard let index = taskList.firstIndex(where: { $0.id == id }) else { throw KlavError.NotFound(message: id) }
             var task = taskList.remove(at: index)
             if approve {
                 task.status = "approved"
                 task.expiresAt = Self.now + Int64(task.durationSecs) * 1000
                 taskList.append(task)
+            } else {
+                task.status = "denied"
             }
             return task
         }
+        if decisionAnswerLost { throw KlavError.Network(message: "the answer didn't arrive") }
+        return decided
     }
 
     func addToTask(approvalId: String, requestDigest: String) throws -> TaskItem {

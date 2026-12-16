@@ -714,6 +714,17 @@ iPhone's camera, Safari (long-pressing a QR code) and
   extending it. Those requests don't offer "Approve 15 min".
 - Tasks use `tasks()`, `decide_task`, `add_to_task` and `end_task` from
   `klav-ffi`; the app checks Face ID before approving or adding.
+- **Deciding a task:** until the answer comes back, the card is disabled and
+  its button says what it waits for: "Waiting for Face ID…", then
+  "Approving…" while the server answers ("Denying…" when denying). A second
+  tap sends nothing, and the 8-second refresh waits for the decision. An
+  answer lost on the network may come after the server took the decision, so
+  the app reads the tasks again. A running task confirms approval. A missing task may have
+  expired or been decided elsewhere. If still pending, the network error
+  stands; with no list, the card says nobody can tell yet whether it arrived,
+  never that it failed. Locked or signed out meanwhile, nothing is sent after
+  Face ID and a late answer shows nothing. A list read before the answer
+  doesn't bring the card back.
 - **Who is asking:** the agent's name was chosen by the agent. Below it, each
   request and each task shows the start of its ID ("Agent 0192f3a4…",
   like `klav approval`) and, if it is an agent the account approved, its six
