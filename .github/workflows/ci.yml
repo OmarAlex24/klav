@@ -773,6 +773,8 @@ jobs:
           node --test apps/web/test/*.test.mjs
           # The release kit (scripts/release, docs/releasing.md), with made-up files.
           node --test scripts/release/test/*.test.mjs
+          # Infisical migration helpers, synthetic records only (no CLI login).
+          python3 -B -m unittest discover -s scripts/infisical
           # Firefox package, as addons.mozilla.org checks it.
           pnpm --filter @klav/extension lint:firefox
           # End to end: Chromium, klav-server, klavd and the native host.

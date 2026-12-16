@@ -117,6 +117,10 @@ Authy has no export. Move each code by making Klav the site's authenticator, one
 
 The export holds your passwords in plain text. Delete it wherever you saved it, and empty the trash. For Google Authenticator, delete the photos of the QR codes too. On the iPhone, also empty Recently Deleted.
 
+## Check an Infisical migration
+
+For application secrets, start with a list of the systems that depend on them. The [inventory script in the Klav repository](https://github.com/OmarAlex24/klav/tree/main/scripts/infisical) reads Infisical Cloud connection and rotation metadata. Keep the report private. Review paused connections, destinations shared by staging and production, and workflows that fetch values at runtime. The report leaves all connections and credentials in place.
+
 ## Next
 
 [Add a device](/get-started/add-a-device/).
