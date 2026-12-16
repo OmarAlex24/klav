@@ -8,10 +8,19 @@
 //! Turning the switch off changes only what the hosted proxy's own agents
 //! read in `GET /v1/agent/me`; self-hosted proxies and every other agent
 //! are untouched.
+//!
+//! `ls` also prints the daily traffic limit each entitled account gets from
+//! the configuration it runs with (`KLAV_HOSTED_PROXY_DAILY_TRAFFIC`, ADR
+//! 0063 §1), and warns about an override that names no entitled account, so
+//! the operator can check the map before restarting the server.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::config::Config;
+use klav_core::ids::AccountId;
+use klav_proto::hosted_traffic::{DEFAULT_DAILY_TRAFFIC_BYTES, HostedTrafficLimit};
+
+use crate::config::{Config, DailyTraffic};
 use crate::db::{Db, now_ms};
 use crate::invites::{check_sqlite_owner, db_error, timestamp};
 
@@ -66,7 +75,7 @@ pub async fn run(config: &Config, command: Command) -> Result<String, String> {
     let result = match command {
         Command::Enable { email } => switch(&db, &email, true).await,
         Command::Disable { email } => switch(&db, &email, false).await,
-        Command::Ls => list(&db).await,
+        Command::Ls => list(&db, &config.hosted_proxy.daily_traffic).await,
     };
     db.pool.close().await;
     result
@@ -115,7 +124,7 @@ async fn switch(db: &Db, email: &str, on: bool) -> Result<String, String> {
     })
 }
 
-async fn list(db: &Db) -> Result<String, String> {
+async fn list(db: &Db, daily: &DailyTraffic) -> Result<String, String> {
     let rows: Vec<(String, String, Option<i64>, i64)> = sqlx::query_as(
         "SELECT a.id, a.email, a.hosted_proxy_at, \
          CAST((SELECT COUNT(*) FROM agents g WHERE g.account_id = a.id AND g.hosted <> 0 \
@@ -125,18 +134,42 @@ async fn list(db: &Db) -> Result<String, String> {
     .fetch_all(&db.pool)
     .await
     .map_err(db_error)?;
-    if rows.is_empty() {
-        return Ok("No account has Klav Cloud's hosted proxy.\n".into());
-    }
     let mut out = String::new();
+    let mut entitled = BTreeSet::new();
+    if rows.is_empty() {
+        out.push_str("No account has Klav Cloud's hosted proxy.\n");
+    }
     for (id, email, since, agents) in rows {
+        let account = id.parse::<AccountId>().ok();
+        entitled.extend(account);
         let _ = writeln!(
             out,
-            "{id}  {email}  on since {}  {agents} hosted agent(s)",
+            "{id}  {email}  on since {}  {agents} hosted agent(s)  daily traffic {}",
             since.map_or_else(|| "-".to_owned(), timestamp),
+            daily_limit(account.and_then(|a| daily.get(a))),
         );
     }
+    for (account, _) in daily.iter() {
+        if !entitled.contains(&account) {
+            let _ = writeln!(
+                out,
+                "warning: the daily traffic override for {account} names no entitled account"
+            );
+        }
+    }
     Ok(out)
+}
+
+/// What `ls` says of an account's daily traffic limit.
+fn daily_limit(limit: Option<HostedTrafficLimit>) -> String {
+    match limit {
+        Some(HostedTrafficLimit::Unlimited) => "unlimited".into(),
+        Some(HostedTrafficLimit::Bytes(n)) => crate::quota::bytes(n),
+        None => format!(
+            "{} (default)",
+            crate::quota::bytes(DEFAULT_DAILY_TRAFFIC_BYTES)
+        ),
+    }
 }
 
 #[cfg(test)]

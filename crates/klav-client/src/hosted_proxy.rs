@@ -151,6 +151,80 @@ pub struct HostedProxyView {
     pub checked_at_ms: u64,
     /// The endpoint it asked.
     pub endpoint: String,
+    /// The account's daily traffic through it, as its enclave last
+    /// reported (ADR 0063 §4): `None` when unknown (no report, a stale or
+    /// malformed one, another agent's or account's, an older server or
+    /// `klavd`). Advisory only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<HostedTrafficView>,
+}
+
+/// The account's daily traffic through Klav Cloud's proxy, as the apps show
+/// it (ADR 0063 §5). Never a value, a host or a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedTrafficView {
+    /// Bytes counted in the window, up and down.
+    pub used_bytes: u64,
+    /// The daily limit; `None` only when the operator set none
+    /// (`unlimited`).
+    pub limit_bytes: Option<u64>,
+    /// When the window rolls (Unix ms, the server's clock).
+    pub resets_at_ms: i64,
+    /// When the server received the enclave's report (Unix ms).
+    pub reported_at_ms: i64,
+}
+
+/// Where the day's traffic stands against a finite limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrafficWarning {
+    /// 80 % or more of the limit is used.
+    Near,
+    /// The limit is used: calls and new Postgres sessions get `429` until
+    /// the window rolls.
+    Spent,
+}
+
+impl HostedTrafficView {
+    /// The warning to show, if any: from 80 % of a finite limit. An
+    /// unlimited account never gets one.
+    #[must_use]
+    pub fn warning(&self) -> Option<TrafficWarning> {
+        let limit = u128::from(self.limit_bytes?);
+        let used = u128::from(self.used_bytes);
+        if used >= limit {
+            Some(TrafficWarning::Spent)
+        } else if used * 100 >= limit * 80 {
+            Some(TrafficWarning::Near)
+        } else {
+            None
+        }
+    }
+}
+
+/// The usage a device may show (ADR 0063 §4): the report of exactly the
+/// hosted agent the account's preferences name, about exactly this
+/// session's account, well formed and current at `now_ms`. Anything else
+/// is unknown, never zero.
+#[must_use]
+pub fn current_traffic(
+    reports: &[klav_proto::hosted_traffic::HostedTrafficUsage],
+    account: klav_core::ids::AccountId,
+    agent: AgentId,
+    now_ms: i64,
+) -> Option<HostedTrafficView> {
+    use klav_proto::hosted_traffic::TRAFFIC_REPORT_MAX_AGE_MS;
+    let report = reports
+        .iter()
+        .find(|r| r.account_id == account && r.proxy_id == agent)?;
+    if !report.current_at(now_ms, TRAFFIC_REPORT_MAX_AGE_MS) {
+        return None;
+    }
+    Some(HostedTrafficView {
+        used_bytes: report.used_bytes,
+        limit_bytes: report.limit()?.limit_bytes(),
+        resets_at_ms: report.resets_at_ms,
+        reported_at_ms: report.reported_at_ms,
+    })
 }
 
 /// What the person does with Klav Cloud's proxy: `klav proxy use klav`,
@@ -544,6 +618,7 @@ mod verify {
                 seed_epoch: Some(self.seed_epoch),
                 checked_at_ms: self.checked_at_ms,
                 endpoint,
+                traffic: None,
             }
         }
     }
@@ -698,6 +773,15 @@ mod verify {
         /// `GET /v1/account/hosted-proxy`: whether the account is entitled
         /// (ADR 0051 §15). `None` from a server older than it (`404`).
         pub async fn hosted_proxy_entitlement(&self) -> ClientResult<Option<bool>> {
+            Ok(self.hosted_proxy_account().await?.map(|s| s.entitled))
+        }
+
+        /// `GET /v1/account/hosted-proxy` as the server answered: the
+        /// entitlement and, from a server with ADR 0063, the last usage
+        /// report of each active hosted agent (unchecked: see
+        /// [`super::current_traffic`]). `None` from a server older than ADR
+        /// 0051 (`404`).
+        pub async fn hosted_proxy_account(&self) -> ClientResult<Option<HostedProxyStatus>> {
             let res = self
                 .authed(
                     reqwest::Method::GET,
@@ -706,10 +790,7 @@ mod verify {
                 )
                 .await;
             match res {
-                Ok(res) => {
-                    let status: HostedProxyStatus = crate::api::json(res).await?;
-                    Ok(Some(status.entitled))
-                }
+                Ok(res) => Ok(Some(crate::api::json(res).await?)),
                 Err(ClientError::Api { status: 404, .. }) => Ok(None),
                 Err(e) => Err(e),
             }
@@ -955,9 +1036,30 @@ mod verify {
         }
 
         pub(crate) async fn hosted_view(&self, agent: Option<AgentId>) -> HostedProxyView {
+            let now = now_ms();
+            // One read for the entitlement and the usage (ADR 0063 §4).
+            let status = self.hosted_proxy_account().await.ok().flatten();
+            let entitled = status.as_ref().map(|s| s.entitled);
+            let mut view = self.hosted_check(agent, entitled, now).await;
+            view.traffic = match (&status, agent) {
+                (Some(status), Some(agent)) => {
+                    super::current_traffic(&status.traffic, self.account.account_id, agent, now)
+                }
+                _ => None,
+            };
+            view
+        }
+
+        /// [`Self::hosted_view`] without the usage: the preferences'
+        /// agent, `entitled` as read, the manifest and the attestation.
+        async fn hosted_check(
+            &self,
+            agent: Option<AgentId>,
+            entitled: Option<bool>,
+            now: i64,
+        ) -> HostedProxyView {
             let endpoint = self.hosted_proxy_endpoint();
-            let checked_at_ms = u64::try_from(now_ms()).unwrap_or_default();
-            let entitled = self.hosted_proxy_entitlement().await.ok().flatten();
+            let checked_at_ms = u64::try_from(now).unwrap_or_default();
             let fail = |f: HostedFailure| {
                 let (manifest_seq, seed_epoch) = match f.manifest {
                     Some((seq, epoch)) => (Some(seq), Some(epoch)),
@@ -976,6 +1078,7 @@ mod verify {
                     seed_epoch,
                     checked_at_ms,
                     endpoint: endpoint.clone(),
+                    traffic: None,
                 }
             };
             let Some(agent) = agent else {
@@ -1656,3 +1759,127 @@ mod verify {
 
 #[cfg(feature = "hosted-proxy")]
 pub use verify::{OLDER_CLIENTS_HOSTED, channel_name};
+
+#[cfg(test)]
+mod traffic_tests {
+    use klav_core::ids::{AccountId, AgentId};
+    use klav_proto::hosted_traffic::{HostedTrafficUsage, TRAFFIC_REPORT_MAX_AGE_MS};
+
+    use super::{HostedProxyView, HostedTrafficView, TrafficWarning, current_traffic};
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn usage(account: AccountId, agent: AgentId) -> HostedTrafficUsage {
+        HostedTrafficUsage {
+            account_id: account,
+            proxy_id: agent,
+            used_bytes: 8 << 30,
+            limit_bytes: Some(10 << 30),
+            unlimited: false,
+            resets_at_ms: NOW + 3_600_000,
+            reported_at_ms: NOW - 60_000,
+        }
+    }
+
+    /// ADR 0063 §4 (T377): only the report of the account's own hosted
+    /// agent, about this session's account, and current.
+    #[test]
+    fn a_device_keeps_only_its_own_current_report() {
+        let (ana, bo) = (AccountId::generate(), AccountId::generate());
+        let (agent, old_agent) = (AgentId::generate(), AgentId::generate());
+        let mine = usage(ana, agent);
+        let shown = current_traffic(
+            &[usage(ana, old_agent), usage(bo, agent), mine.clone()],
+            ana,
+            agent,
+            NOW,
+        )
+        .expect("shown");
+        assert_eq!(
+            shown,
+            HostedTrafficView {
+                used_bytes: 8 << 30,
+                limit_bytes: Some(10 << 30),
+                resets_at_ms: NOW + 3_600_000,
+                reported_at_ms: NOW - 60_000,
+            }
+        );
+        // Another account's report about this agent, or this account's
+        // about another agent, is never shown.
+        assert_eq!(current_traffic(&[usage(bo, agent)], ana, agent, NOW), None);
+        assert_eq!(
+            current_traffic(&[usage(ana, old_agent)], ana, agent, NOW),
+            None
+        );
+        assert_eq!(current_traffic(&[], ana, agent, NOW), None);
+        // Stale, ended or malformed: unknown, never zero.
+        let stale = HostedTrafficUsage {
+            reported_at_ms: NOW - TRAFFIC_REPORT_MAX_AGE_MS - 1,
+            ..mine.clone()
+        };
+        let ended = HostedTrafficUsage {
+            resets_at_ms: NOW - 1,
+            ..mine.clone()
+        };
+        let both = HostedTrafficUsage {
+            unlimited: true,
+            ..mine.clone()
+        };
+        for bad in [stale, ended, both] {
+            assert_eq!(
+                current_traffic(std::slice::from_ref(&bad), ana, agent, NOW),
+                None,
+                "{bad:?}"
+            );
+        }
+        // Unlimited: no limit, never a warning.
+        let unlimited = HostedTrafficUsage {
+            limit_bytes: None,
+            unlimited: true,
+            used_bytes: u64::MAX >> 1,
+            ..mine
+        };
+        let shown = current_traffic(&[unlimited], ana, agent, NOW).expect("shown");
+        assert_eq!(shown.limit_bytes, None);
+        assert_eq!(shown.warning(), None);
+    }
+
+    #[test]
+    fn warnings_start_at_eighty_percent_of_a_finite_limit() {
+        let at = |used: u64, limit: Option<u64>| {
+            HostedTrafficView {
+                used_bytes: used,
+                limit_bytes: limit,
+                resets_at_ms: 0,
+                reported_at_ms: 0,
+            }
+            .warning()
+        };
+        assert_eq!(at(79, Some(100)), None);
+        assert_eq!(at(80, Some(100)), Some(TrafficWarning::Near));
+        assert_eq!(at(100, Some(100)), Some(TrafficWarning::Spent));
+        assert_eq!(at(u64::MAX, Some(u64::MAX)), Some(TrafficWarning::Spent));
+        assert_eq!(at(u64::MAX, None), None);
+    }
+
+    /// A `klavd` older than ADR 0063 sends no `traffic`; this one reads it
+    /// as unknown, and an older reader ignores the new field.
+    #[test]
+    fn the_view_reads_with_and_without_traffic() {
+        let older = serde_json::json!({
+            "state": "verified",
+            "message": "ok",
+            "checked_at_ms": 1,
+            "endpoint": "https://proxy.klav.dev",
+        });
+        let view: HostedProxyView = serde_json::from_value(older.clone()).expect("reads");
+        assert_eq!(view.traffic, None);
+        assert_eq!(serde_json::to_value(&view).expect("json"), older);
+        let mut newer = older;
+        newer["traffic"] = serde_json::json!({
+            "used_bytes": 5, "limit_bytes": null, "resets_at_ms": 2, "reported_at_ms": 1,
+        });
+        let view: HostedProxyView = serde_json::from_value(newer).expect("reads");
+        assert_eq!(view.traffic.map(|t| t.limit_bytes), Some(None));
+    }
+}

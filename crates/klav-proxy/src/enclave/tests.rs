@@ -2009,7 +2009,7 @@ async fn the_server_checks_the_registration_mark_and_the_entitlement() {
     .expect("the enclave's agent");
     let me = hosted_agent.me().await.expect("me");
     assert_eq!(me.status, AgentStatus::Pending);
-    assert_eq!(me.hosted_proxy, Some(HostedProxyStatus { entitled: true }));
+    assert_eq!(me.hosted_proxy, Some(HostedProxyStatus::entitled(true)));
     assert_eq!(agent_ids(&mut ana).await, vec![answer.agent_id]);
 
     // Not entitled: the same enclave and key, refused, nothing stored or
@@ -5676,4 +5676,193 @@ async fn a_caller_attach_on_another_accounts_channel_is_refused() {
         "the tap saw the handshake and the refusal"
     );
     never_on_wire(&wire, b"/_klav/caller/attach", "the attach route");
+}
+
+/// Sets `[hosted_proxy.daily_traffic]` in `server`'s configuration to
+/// `entries` (TOML lines; empty removes the table) and restarts it on the
+/// same port, as the operator does with `KLAV_HOSTED_PROXY_DAILY_TRAFFIC`
+/// (ADR 0063 §1). The table is always the file's last.
+fn daily_traffic_for(server: &mut ServerProcess, entries: &str) {
+    const TABLE: &str = "[hosted_proxy.daily_traffic]\n";
+    let path = server.dir.path().join("server.toml");
+    let config = std::fs::read_to_string(&path).expect("config");
+    let mut kept = config.split(TABLE).next().unwrap_or_default().to_owned();
+    if !entries.is_empty() {
+        kept.push_str(TABLE);
+        kept.push_str(entries);
+        kept.push('\n');
+    }
+    std::fs::write(&path, kept).expect("config");
+    server.restart();
+}
+
+/// ADR 0063 end to end, with a real `klav-server` and real forwarders:
+/// - the operator's `unlimited` reaches only the account it names, before
+///   that account's proxy serves; the other account keeps the default;
+/// - the unlimited account is still counted, and the other is refused at
+///   the default with the day's `429`;
+/// - each account's usage report reaches the server bound to its account
+///   and agent, and each person's device reads only its own;
+/// - with the override removed, the next refresh restores the default.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operators_daily_limit_and_the_usage_report() {
+    use klav_client::hosted_proxy::{TrafficWarning, current_traffic};
+    use klav_proto::hosted_traffic::HostedTrafficLimit;
+
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let img = image("0.12.0");
+    // A default of one byte: the first call is admitted, every later one
+    // is over it, unless the operator lifted it.
+    let limits = QuotaLimits {
+        egress_bytes_per_day: 1,
+        ..QuotaLimits::default()
+    };
+    let enclave = world.enclave_with(&img, &server.url, limits);
+    enclave.start_fresh().expect("seed");
+    key_server_for(&mut server, &enclave);
+    enclave
+        .load_manifest(manifest(1, &[(&img, "current")]))
+        .expect("manifest");
+    let api_base = api(&enclave).await;
+    let addr = channel(&enclave).await;
+    let upstream = Upstream::start().await;
+    // Both enrolled; neither account's proxy is serving yet.
+    let mut ana = enroll_issuer(
+        &server,
+        &dir,
+        &api_base,
+        "ana@example.com",
+        "tok_live_traffic_ana_0123456789ab",
+        &upstream,
+    )
+    .await;
+    let mut bo = enroll_issuer(
+        &server,
+        &dir,
+        &api_base,
+        "bo@example.com",
+        "tok_live_traffic_bo_0123456789abc",
+        &upstream,
+    )
+    .await;
+    daily_traffic_for(
+        &mut server,
+        &format!("\"{}\" = \"unlimited\"", ana.account_id),
+    );
+
+    // Each proxy reads `me` before it serves: the limit is in force before
+    // the first call.
+    let ana_port = enclave.issuer_port(ana.account_id).await.expect("ana");
+    let bo_port = enclave.issuer_port(bo.account_id).await.expect("bo");
+    assert_eq!(
+        enclave.daily_traffic(ana.account_id),
+        Some(HostedTrafficLimit::Unlimited)
+    );
+    assert_eq!(
+        enclave.daily_traffic(bo.account_id),
+        Some(HostedTrafficLimit::Bytes(1))
+    );
+
+    let sandbox = |h: &Enrolled, started: klav_sdk::sandbox::Started| {
+        (
+            decode_package(&started.package).expect("package"),
+            sni(&h.channel),
+        )
+    };
+    let started = issuer_api::start(&mut ana.issuer, ana_port, &start("chat-a"))
+        .await
+        .expect("start");
+    let (ana_package, ana_name) = sandbox(&ana, started);
+    let started = issuer_api::start(&mut bo.issuer, bo_port, &start("chat-b"))
+        .await
+        .expect("start");
+    let (bo_package, bo_name) = sandbox(&bo, started);
+    let (ana_fwd, ana_local) = forwarder(&ana_package, addr, ana_name).await;
+    ana_fwd.claim(&ana_package).await.expect("claim");
+    let (bo_fwd, bo_local) = forwarder(&bo_package, addr, bo_name).await;
+    bo_fwd.claim(&bo_package).await.expect("claim");
+
+    // Ana: unlimited, and every byte still counted.
+    for i in 0..5 {
+        let (status, body) = call(ana_local, "/northflank/v1/projects").await;
+        assert_eq!(status, 200, "call {i}: {body}");
+    }
+    let ana_used = enclave.egress_today(ana.account_id);
+    assert!(ana_used > 1, "the unlimited account is counted: {ana_used}");
+    // Bo: the first call is admitted, the next is the day's `429`.
+    let (status, body) = call(bo_local, "/northflank/v1/projects").await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = call(bo_local, "/northflank/v1/projects").await;
+    assert_eq!(status, 429, "{body}");
+    assert!(body.contains("used its traffic for today"), "{body}");
+    let bo_used = enclave.egress_today(bo.account_id);
+
+    // The reports, as the refresh task sends them, and what each person's
+    // device reads back.
+    enclave.report_traffic(ana.account_id).await.expect("ana");
+    enclave.report_traffic(bo.account_id).await.expect("bo");
+    let now = i64::try_from(now()).expect("time");
+    let ana_status = ana
+        .person
+        .hosted_proxy_account()
+        .await
+        .expect("status")
+        .expect("a server with the route");
+    assert!(ana_status.entitled);
+    assert_eq!(
+        ana_status.daily_traffic, None,
+        "devices never read the policy"
+    );
+    assert_eq!(ana_status.traffic.len(), 1);
+    let report = &ana_status.traffic[0];
+    assert_eq!(
+        (report.account_id, report.proxy_id),
+        (ana.account_id, ana.agent_id)
+    );
+    assert_eq!(report.limit(), Some(HostedTrafficLimit::Unlimited));
+    assert_eq!(report.used_bytes, ana_used);
+    let shown =
+        current_traffic(&ana_status.traffic, ana.account_id, ana.agent_id, now).expect("current");
+    assert_eq!(shown.limit_bytes, None);
+    assert_eq!(shown.warning(), None);
+    // Bo's device: his own report only, spent.
+    let bo_status = bo
+        .person
+        .hosted_proxy_account()
+        .await
+        .expect("status")
+        .expect("a server with the route");
+    assert_eq!(bo_status.traffic.len(), 1);
+    assert_eq!(
+        (
+            bo_status.traffic[0].account_id,
+            bo_status.traffic[0].proxy_id
+        ),
+        (bo.account_id, bo.agent_id)
+    );
+    let shown =
+        current_traffic(&bo_status.traffic, bo.account_id, bo.agent_id, now).expect("current");
+    assert_eq!(shown.limit_bytes, Some(1));
+    assert_eq!(shown.used_bytes, bo_used);
+    assert_eq!(shown.warning(), Some(TrafficWarning::Spent));
+    // Neither account's report shows on the other's device.
+    assert_eq!(
+        current_traffic(&bo_status.traffic, ana.account_id, ana.agent_id, now),
+        None
+    );
+    // The operator removes the override: at the next refresh Ana is back
+    // to the default, counted from the same window, and refused.
+    daily_traffic_for(&mut server, "");
+    let state = enclave.state_of(ana.account_id).await.expect("state");
+    state.refresh().await.expect("refresh");
+    assert_eq!(
+        enclave.daily_traffic(ana.account_id),
+        Some(HostedTrafficLimit::Bytes(1))
+    );
+    let (status, body) = call(ana_local, "/northflank/v1/projects").await;
+    assert_eq!(status, 429, "{body}");
+    drop(ana.person);
+    drop(bo.person);
 }

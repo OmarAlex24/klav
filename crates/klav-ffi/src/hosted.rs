@@ -8,7 +8,9 @@
 //! no check is written in Swift. Nothing crossing is a secret: the image's
 //! version, commit and PCRs are public, as is the manifest.
 
-use klav_client::hosted_proxy::{CloudAction, CloudOutcome, HostedProxyView, HostedState};
+use klav_client::hosted_proxy::{
+    CloudAction, CloudOutcome, HostedProxyView, HostedState, HostedTrafficView,
+};
 use klav_client::proxy_admin::ProxyStatus;
 use klav_core::model::preferences::ProxyMode;
 
@@ -84,6 +86,35 @@ pub struct HostedProxyInfo {
     pub checked_at_ms: u64,
     /// How many credentials it holds.
     pub credentials: u32,
+    /// The account's daily traffic through it (ADR 0063 §5): `None` when
+    /// unknown (no current report, an older server or `klavd`) or when the
+    /// account doesn't use it. Advisory only.
+    pub traffic: Option<HostedTrafficInfo>,
+}
+
+/// The account's daily traffic through Klav Cloud's proxy, as its enclave
+/// last reported (ADR 0063). A byte count and a window, never a value, a
+/// host or a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct HostedTrafficInfo {
+    /// Bytes counted in the window, up and down.
+    pub used_bytes: u64,
+    /// The daily limit; `None` only when the operator set none
+    /// (`unlimited`). The apps warn from 80 % of a finite one.
+    pub limit_bytes: Option<u64>,
+    /// When the window rolls (Unix ms, the server's clock).
+    pub resets_at_ms: i64,
+    /// When the server received the enclave's report (Unix ms).
+    pub reported_at_ms: i64,
+}
+
+fn traffic(t: HostedTrafficView) -> HostedTrafficInfo {
+    HostedTrafficInfo {
+        used_bytes: t.used_bytes,
+        limit_bytes: t.limit_bytes,
+        resets_at_ms: t.resets_at_ms,
+        reported_at_ms: t.reported_at_ms,
+    }
 }
 
 /// What an action did.
@@ -139,6 +170,7 @@ pub(crate) fn hosted_info(status: &ProxyStatus, entitled: Option<bool>) -> Hoste
         channel: None,
         checked_at_ms: 0,
         credentials: 0,
+        traffic: None,
     };
     if status.mode != ProxyMode::Klav {
         return not_used("the account doesn't use Klav Cloud's proxy");
@@ -180,6 +212,7 @@ fn view_info(view: &HostedProxyView, entitled: Option<bool>, credentials: u32) -
         channel: view.channel.as_ref().map(|c| format!("tls://{c}:443")),
         checked_at_ms: view.checked_at_ms,
         credentials,
+        traffic: view.traffic.map(traffic),
     }
 }
 
@@ -233,7 +266,47 @@ mod tests {
             seed_epoch: Some(0),
             checked_at_ms: 1,
             endpoint: "https://proxy.klav.dev".into(),
+            traffic: None,
         }
+    }
+
+    /// ADR 0063 §5: the usage crosses as it is, `None` limit only for
+    /// unlimited, and nothing when the account doesn't use the proxy or the
+    /// usage is unknown.
+    #[test]
+    fn the_traffic_crosses_as_the_client_checked_it() {
+        let mut verified = view(HostedState::Verified);
+        assert_eq!(
+            hosted_info(&status(ProxyMode::Klav, Some(verified.clone())), None).traffic,
+            None
+        );
+        for limit in [Some(10_u64 << 30), None] {
+            verified.traffic = Some(HostedTrafficView {
+                used_bytes: 9 << 30,
+                limit_bytes: limit,
+                resets_at_ms: 1_800_000_000_000,
+                reported_at_ms: 1_799_999_999_000,
+            });
+            let info = hosted_info(&status(ProxyMode::Klav, Some(verified.clone())), None);
+            assert_eq!(
+                info.traffic,
+                Some(HostedTrafficInfo {
+                    used_bytes: 9 << 30,
+                    limit_bytes: limit,
+                    resets_at_ms: 1_800_000_000_000,
+                    reported_at_ms: 1_799_999_999_000,
+                })
+            );
+        }
+        // Not used, or a klavd too old to check: no usage.
+        assert_eq!(
+            hosted_info(&status(ProxyMode::Own, None), Some(true)).traffic,
+            None
+        );
+        assert_eq!(
+            hosted_info(&status(ProxyMode::Klav, None), None).traffic,
+            None
+        );
     }
 
     #[test]

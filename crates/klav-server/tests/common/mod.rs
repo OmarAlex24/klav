@@ -46,6 +46,37 @@ impl TestServer {
     pub async fn start_with(customize: impl FnOnce(&mut Config)) -> Self {
         let data_dir = tempfile::tempdir().expect("tempdir");
         let database_url = test_database_url(&data_dir).await;
+        let (handle, base, shutdown) = Self::serve_on(&data_dir, &database_url, customize).await;
+        Self {
+            handle,
+            base,
+            http: reqwest::Client::new(),
+            database_url,
+            data_dir,
+            shutdown: Some(shutdown),
+        }
+    }
+
+    /// Stops this server and starts another on the same database and data
+    /// directory, configured by `customize` (as a restart with a new
+    /// configuration does). Its URL changes.
+    pub async fn restart_with(&mut self, customize: impl FnOnce(&mut Config)) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        let (handle, base, shutdown) =
+            Self::serve_on(&self.data_dir, &self.database_url, customize).await;
+        self.handle = handle;
+        self.base = base;
+        self.shutdown = Some(shutdown);
+    }
+
+    async fn serve_on(
+        data_dir: &tempfile::TempDir,
+        database_url: &str,
+        customize: impl FnOnce(&mut Config),
+    ) -> (Server, String, oneshot::Sender<()>) {
+        let database_url = database_url.to_owned();
         let mut config = Config {
             database_url: database_url.clone(),
             data_dir: data_dir.path().join("data"),
@@ -74,14 +105,7 @@ impl TestServer {
                 .await
                 .expect("serve");
         });
-        Self {
-            handle,
-            base: format!("http://{addr}"),
-            http: reqwest::Client::new(),
-            database_url,
-            data_dir,
-            shutdown: Some(tx),
-        }
+        (handle, format!("http://{addr}"), tx)
     }
 
     /// The running server (for `purge_expired`).

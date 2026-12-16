@@ -2146,6 +2146,14 @@ tuple("klav/v1/sig/hosted-proxy-registration", account_id(16), agent_id(16),
 
 **En `GET /v1/agent/me`.** Solo un agente marcado `hosted` recibe `hosted_proxy: { entitled }`, con el derecho actual de la cuenta; el enclave deja de servir la cuenta cuando ve `entitled: false` (ADR 0051 §3.5). Cualquier otro agente, también un proxy propio de una cuenta con el derecho, recibe la respuesta de antes byte a byte.
 
+**El tráfico diario (ADR [0063](decisiones/0063-hosted-traffic-policy.md)).** Quien opera el servidor pone límites por cuenta con `KLAV_HOSTED_PROXY_DAILY_TRAFFIC` ([`self-hosting.md`](self-hosting.md) §2.7). El agente marcado `hosted` de una cuenta con el derecho y con una entrada recibe `hosted_proxy: { entitled: true, daily_traffic }`, con `daily_traffic` igual a `{ "limit_bytes": N }` (`N > 0`) o `{ "unlimited": true }`, nunca los dos. Se busca con la cuenta que autenticó la firma del agente. Sin entrada, la respuesta es la de antes byte a byte y el enclave aplica su valor por defecto (10 GiB); lo que el enclave no sepa leer cuenta como ausente, nunca como `unlimited`, y no impide leer el resto de `me`.
+
+| Método y ruta | Quién | Respuesta |
+|---|---|---|
+| `PUT /v1/agent/hosted-proxy/traffic` | el agente `hosted` (firmado), activo, sin pausa y de una cuenta con el derecho | `204`. Cuerpo `{ v: 1, account_id, proxy_id, used_bytes, limit_bytes? \| unlimited?, resets_in_ms }` (`deny_unknown_fields`; `resets_in_ms` entre 1 y 86 400 000). `account_id` y `proxy_id` deben ser la cuenta y el agente de la firma (si no, `403 forbidden`); un formato que no vale es `400`; un agente que no es `hosted`, de una cuenta sin el derecho, pendiente o revocado es `403 forbidden`, y uno en pausa `403 agents_paused`. Guarda solo el último informe de cada agente, sin evento en la bitácora |
+
+`GET /v1/account/hosted-proxy` añade, mientras la cuenta tiene el derecho, `traffic`: el último informe de cada agente `hosted` activo de la cuenta de la sesión (8 como mucho, el más nuevo primero), cada uno `{ account_id, proxy_id, used_bytes, limit_bytes? \| unlimited?, resets_at_ms, reported_at_ms }`, con las dos horas del reloj del servidor. Nunca trae `daily_traffic`. Un servidor anterior responde `{ entitled }`. El cliente guarda solo el informe de su cuenta y del agente que nombran sus preferencias, si tiene a lo más 20 minutos y su ventana no terminó; si no, el uso es desconocido. Es solo informativo: nada lo lee para permitir o rechazar algo.
+
 ### 8.16 Túneles WebSocket (ADR 0052, capa 4)
 
 El [ADR 0052](decisiones/0052-websocket-tunnels-and-postgres-sql-guard.md) deja que `klav-proxy` abra túneles WebSocket con la credencial del perfil (parte 1). El servidor conoce el interruptor, la afirmación y el grant `v: 5` (capa 4); el proxy, el reenviador y la CLI llegan con las capas 5–7.
