@@ -3,7 +3,8 @@
 //! output, references instead of copies, `klav run --env` and `klav inject
 //! --env --dotenv` with presence for a protected environment that `--trust`
 //! never skips, the grants issued again before a version that grows the
-//! protection, and the repository link that only suggests.
+//! protection, the repository link that only suggests, and an Infisical
+//! export piped on stdin that is checked whole before anything is written.
 //!
 //! No test prints a value: they are compared in memory.
 
@@ -21,8 +22,24 @@ const CERT_B: &str = "MARKER_env_cert_body";
 const TOKEN: &str = "tok_MARKER_env_stdin_9";
 const BAD_LINE: &str = "sk_live_MARKER_env_bad_line";
 const OTHER: &str = "sk_live_MARKER_env_other_3";
+const INF_TOKEN: &str = "tok_MARKER_infisical_api_5d";
+const INF_CERT: &str = "MARKER_infisical_cert_line";
+const INF_ROTATED: &str = "tok_MARKER_infisical_rotated_8e";
+const INF_BAD: &str = "sk_live_MARKER_infisical_bad_2";
 
-const MARKERS: [&str; 7] = [STRIPE, DATABASE, CERT_A, CERT_B, TOKEN, BAD_LINE, OTHER];
+const MARKERS: [&str; 11] = [
+    STRIPE,
+    DATABASE,
+    CERT_A,
+    CERT_B,
+    TOKEN,
+    BAD_LINE,
+    OTHER,
+    INF_TOKEN,
+    INF_CERT,
+    INF_ROTATED,
+    INF_BAD,
+];
 
 /// No value reached stdout or stderr.
 #[track_caller]
@@ -822,4 +839,467 @@ fn scan_finds_dotenv_files_and_says_what_git_does_with_them() {
         "{}",
         listed.stderr
     );
+}
+
+/// What `infisical export --format json` prints (`json.Marshal` of the
+/// Infisical CLI's `SingleEnvironmentVariable` list) for `(key, value, type,
+/// secretPath)`, with synthetic values only.
+fn infisical_export(secrets: &[(&str, &str, &str, &str)]) -> String {
+    let list: Vec<serde_json::Value> = secrets
+        .iter()
+        .map(|(key, value, kind, path)| {
+            serde_json::json!({
+                "key": key,
+                "workspace": "00000000-0000-4000-8000-00000000f00d",
+                "value": value,
+                "type": kind,
+                "_id": "",
+                "secretPath": path,
+                "tags": null,
+                "comment": "",
+                "Etag": "",
+                "skipMultilineEncoding": false,
+                "secretValueHidden": false,
+            })
+        })
+        .collect();
+    format!("{}\n", serde_json::to_string(&list).expect("json"))
+}
+
+/// No file under `dir` holds a value in the clear.
+#[track_caller]
+fn no_plaintext_under(dir: &Path) {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            let meta = std::fs::symlink_metadata(&path).expect("metadata");
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                let bytes = std::fs::read(&path).expect("read test device file");
+                for marker in MARKERS {
+                    assert!(
+                        !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                        "{} holds a value in the clear",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_infisical_export_imports_from_stdin_whole_or_not_at_all_and_a_retry_is_safe() {
+    let mut server = ServerProcess::start(900);
+    let root = tempfile::tempdir().expect("tempdir");
+    let (device, repo) = setup(&server, root.path());
+    let cert = format!("{CERT_A}\n{INF_CERT}\n");
+    let export = infisical_export(&[
+        ("STRIPE_KEY", STRIPE, "shared", "/"),
+        ("API_TOKEN", INF_TOKEN, "shared", "/"),
+        ("CERT", &cert, "shared", "/"),
+        ("SHARED_FLAG", "on", "shared", "/"),
+    ]);
+    let import = |env: &str, extra: &[&str], stdin: &str| -> Run {
+        let mut args = vec![
+            "env",
+            "import",
+            "-",
+            "--from",
+            "infisical",
+            "--project",
+            "Personal/acme-api",
+            "--env",
+            env,
+        ];
+        args.extend_from_slice(extra);
+        let run = device.unlocked_in(&repo, &args, stdin);
+        no_leak(&run);
+        run
+    };
+    let environments = || -> Vec<(String, bool)> {
+        let listed = device.unlocked_in(&repo, &["env", "ls", "--json"], "").ok();
+        json(&listed.stdout)
+            .as_array()
+            .expect("list")
+            .iter()
+            .map(|e| {
+                (
+                    e["name"].as_str().expect("name").to_owned(),
+                    e["protected"].as_bool().expect("protected"),
+                )
+            })
+            .collect()
+    };
+    let run_out = |env: &str, var: &str, out: &str| -> String {
+        let script = format!("printf %s \"${var}\" > {out}");
+        let ran = device
+            .unlocked_in(
+                &repo,
+                &["run", "--env", env, "--trust", "--", "sh", "-c", &script],
+                "",
+            )
+            .ok();
+        no_leak(&ran);
+        std::fs::read_to_string(repo.join(out)).expect("output")
+    };
+
+    // Even a repository with a klav.toml cannot choose where an export lands.
+    let missing_destination = device
+        .unlocked_in(
+            &repo,
+            &[
+                "env",
+                "import",
+                "-",
+                "--from",
+                "infisical",
+                "--env",
+                "staging",
+                "--yes",
+            ],
+            &export,
+        )
+        .err();
+    no_leak(&missing_destination);
+    assert!(
+        missing_destination
+            .stderr
+            .contains("--project VAULT/PROJECT")
+    );
+
+    // The preview names variables, never values, and writes nothing.
+    let preview = import("staging", &["--dry-run"], &export).ok();
+    assert!(
+        preview
+            .stderr
+            .contains("Receiving Klav project: Personal/acme-api")
+    );
+    assert!(preview.stderr.contains("keep them independent"));
+    assert!(!preview.stderr.contains("proposed as a reference"));
+    assert!(
+        preview.stderr.contains("new      API_TOKEN"),
+        "{}",
+        preview.stderr
+    );
+    assert!(
+        preview
+            .stderr
+            .contains("same value as Personal/acme-api/Stripe › api_key"),
+        "{}",
+        preview.stderr
+    );
+    assert!(preview.stderr.contains("Dry run: nothing was changed."));
+    assert!(environments().is_empty());
+
+    // Only stdin: an export file is never read (nor left behind).
+    let file = device
+        .unlocked_in(
+            &repo,
+            &[
+                "env",
+                "import",
+                "export.json",
+                "--from",
+                "infisical",
+                "--env",
+                "staging",
+            ],
+            "",
+        )
+        .err();
+    assert!(file.stderr.contains("reads stdin only"), "{}", file.stderr);
+
+    // Other formats, and an export that is ambiguous, are refused whole.
+    let dotenv = import("staging", &["--yes"], &format!("API_TOKEN='{INF_BAD}'\n")).err();
+    assert!(
+        dotenv.stderr.contains("not an Infisical JSON export"),
+        "{}",
+        dotenv.stderr
+    );
+    let unmarked = device
+        .unlocked_in(
+            &repo,
+            &["env", "import", "-", "--env", "staging", "--yes"],
+            &export,
+        )
+        .err();
+    no_leak(&unmarked);
+    assert!(
+        unmarked.stderr.contains("pass --from infisical"),
+        "{}",
+        unmarked.stderr
+    );
+    let ambiguous = import(
+        "staging",
+        &["--yes"],
+        &infisical_export(&[
+            ("STAGING-SECRET-1", INF_BAD, "shared", "/"),
+            ("API_TOKEN", INF_BAD, "shared", "/"),
+            ("API_TOKEN", INF_BAD, "personal", "/"),
+            (
+                "DB_URL",
+                "postgres://app:${DB_PASSWORD}@db/app",
+                "shared",
+                "/",
+            ),
+            ("WORKER_KEY", INF_BAD, "shared", "/worker"),
+        ]),
+    )
+    .err();
+    for problem in [
+        "entry 1 (STAGING-SECRET-1): not a variable name",
+        "entry 3 (API_TOKEN): a personal override",
+        "API_TOKEN appears more than once",
+        "entry 4 (DB_URL): its value still holds an Infisical reference",
+        "secrets from 2 folders (/, /worker)",
+    ] {
+        assert!(ambiguous.stderr.contains(problem), "{}", ambiguous.stderr);
+    }
+    let dotenv_overwrite = device
+        .unlocked_in(
+            &repo,
+            &["env", "import", "-", "--env", "staging", "--overwrite"],
+            "A=1\n",
+        )
+        .err();
+    assert!(
+        dotenv_overwrite
+            .stderr
+            .contains("--overwrite goes with --from infisical")
+    );
+    assert!(
+        environments().is_empty(),
+        "a refused import wrote something"
+    );
+
+    // A matching field is only a suggestion. A non-interactive import
+    // cannot tie this environment to another item by accident.
+    let imported = import("staging", &["--yes"], &export).ok();
+    assert!(
+        imported
+            .stderr
+            .contains("Imported 4 variable(s) into “staging” (new environment)."),
+        "{}",
+        imported.stderr
+    );
+    let vars = variables(&device, &repo, "staging");
+    assert_eq!(
+        names(&vars),
+        vec!["STRIPE_KEY", "API_TOKEN", "CERT", "SHARED_FLAG"]
+    );
+    assert_eq!(vars[0]["origin"], "value");
+    assert_eq!(vars[1]["origin"], "value");
+    assert_eq!(run_out("staging", "API_TOKEN", "token.out"), INF_TOKEN);
+    assert_eq!(run_out("staging", "CERT", "cert.out"), cert);
+    assert_eq!(run_out("staging", "STRIPE_KEY", "stripe.out"), STRIPE);
+
+    // The same export again changes nothing.
+    let again = import("staging", &["--yes"], &export).ok();
+    assert!(
+        again.stderr.contains("“staging” already has these values."),
+        "{}",
+        again.stderr
+    );
+
+    // A value that changed in Infisical is never replaced silently: the
+    // import stops before writing, until --overwrite.
+    let rotated = infisical_export(&[
+        ("API_TOKEN", INF_ROTATED, "shared", "/"),
+        ("NEW_FLAG", "1", "shared", "/"),
+    ]);
+    let preview = import("staging", &["--dry-run"], &rotated).ok();
+    assert!(
+        preview.stderr.contains("changes  API_TOKEN"),
+        "{}",
+        preview.stderr
+    );
+    assert!(preview.stderr.contains("unless you pass --overwrite"));
+    let stopped = import("staging", &["--yes"], &rotated).err();
+    assert!(
+        stopped
+            .stderr
+            .contains("“staging” already holds API_TOKEN with another value: nothing was imported"),
+        "{}",
+        stopped.stderr
+    );
+    assert_eq!(names(&variables(&device, &repo, "staging")).len(), 4);
+    assert_eq!(run_out("staging", "API_TOKEN", "token.out"), INF_TOKEN);
+    import("staging", &["--yes", "--overwrite"], &rotated).ok();
+    assert_eq!(
+        names(&variables(&device, &repo, "staging")),
+        vec!["STRIPE_KEY", "API_TOKEN", "CERT", "SHARED_FLAG", "NEW_FLAG"]
+    );
+    assert_eq!(run_out("staging", "API_TOKEN", "token.out"), INF_ROTATED);
+
+    // A failed attempt (the server is down) writes nothing; the retry
+    // completes, and one more run is a no-op: never a second environment.
+    server.stop();
+    let offline = import("ci", &["--yes"], &export).err();
+    assert_ne!(offline.code, 0);
+    server.restart();
+    assert_eq!(environments(), vec![("staging".to_owned(), false)]);
+    import("ci", &["--yes"], &export).ok();
+    let after = import("ci", &["--yes"], &export).ok();
+    assert!(after.stderr.contains("“ci” already has these values."));
+    // --protected turns protection on even when every value is already
+    // there.
+    import("ci", &["--yes", "--protected"], &export).ok();
+    assert_eq!(
+        environments(),
+        vec![("ci".to_owned(), true), ("staging".to_owned(), false)]
+    );
+
+    // Production is protected from the start. Running it unattended fails.
+    let production = import("production", &["--yes"], &export).ok();
+    assert!(
+        production.stderr.contains("“production” is protected"),
+        "{}",
+        production.stderr
+    );
+    assert_eq!(
+        environments(),
+        vec![
+            ("ci".to_owned(), true),
+            ("production".to_owned(), true),
+            ("staging".to_owned(), false),
+        ]
+    );
+    let refused = device.unlocked_in(
+        &repo,
+        &[
+            "run",
+            "--env",
+            "production",
+            "--trust",
+            "--",
+            "sh",
+            "-c",
+            "touch ran",
+        ],
+        "",
+    );
+    assert_eq!(refused.code, 9, "{}", refused.stderr);
+    assert!(!repo.join("ran").exists());
+    no_leak(&refused);
+
+    // Check the device home. The test's disposable repository contains
+    // the outputs we wrote explicitly to verify injection.
+    no_plaintext_under(&device.home);
+    drop(server);
+}
+
+/// `klavd` reviews an import from its cache. A write it never saw, like
+/// one whose reply was lost on the way back, must not turn a retry into a
+/// refusal, and a value replaced since must never read as already there.
+#[test]
+fn an_infisical_import_through_klavd_reviews_what_the_server_holds() {
+    let server = ServerProcess::start(900);
+    let root = tempfile::tempdir().expect("tempdir");
+    let (device, repo) = setup(&server, root.path());
+    let _klavd = common::Klavd::start(&device, root.path());
+    let first = infisical_export(&[
+        ("API_TOKEN", INF_TOKEN, "shared", "/"),
+        ("CERT", INF_CERT, "shared", "/"),
+    ]);
+    let rotated = infisical_export(&[("API_TOKEN", INF_ROTATED, "shared", "/")]);
+    let args = |no_daemon: bool, env: &'static str, extra: &[&'static str]| {
+        let mut args = vec!["--password-stdin"];
+        if no_daemon {
+            args.push("--no-daemon");
+        }
+        args.extend([
+            "env",
+            "import",
+            "-",
+            "--from",
+            "infisical",
+            "--project",
+            "Personal/acme-api",
+            "--env",
+            env,
+            "--yes",
+        ]);
+        args.extend_from_slice(extra);
+        args
+    };
+    // Through `klavd`: the review is a value read, so the gate asks for
+    // the master password on the terminal.
+    let through_klavd = |env: &'static str, extra: &[&'static str], stdin: &str| -> Run {
+        let run = device.in_terminal(
+            Some(&repo),
+            &args(false, env, extra),
+            &format!("{PASSWORD}\n{stdin}"),
+        );
+        no_leak(&run);
+        run
+    };
+    // Behind its back, straight to the server.
+    let behind = |env: &'static str, extra: &[&'static str], stdin: &str| {
+        let run = device.run_in(
+            Some(&repo),
+            &args(true, env, extra),
+            &format!("{PASSWORD}\n{stdin}"),
+        );
+        no_leak(&run);
+        run.ok();
+    };
+
+    let imported = through_klavd("staging", &[], &first);
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+
+    // The import landed and `klavd` never heard: the retry is a no-op.
+    behind("ci", &[], &first);
+    let retry = through_klavd("ci", &[], &first);
+    assert_eq!(retry.code, 0, "{}", retry.stderr);
+    assert!(
+        retry.stderr.contains("same     API_TOKEN")
+            && retry.stderr.contains("“ci” already has these values."),
+        "{}",
+        retry.stderr
+    );
+
+    // A value replaced meanwhile stops the import instead of reading as
+    // already there.
+    behind("staging", &["--overwrite"], &rotated);
+    let stale = through_klavd("staging", &[], &first);
+    assert_ne!(stale.code, 0, "{}", stale.stderr);
+    assert!(
+        stale.stderr.contains("changes  API_TOKEN"),
+        "{}",
+        stale.stderr
+    );
+    assert!(
+        stale
+            .stderr
+            .contains("already holds API_TOKEN with another value: nothing was imported"),
+        "{}",
+        stale.stderr
+    );
+    let ran = device
+        .run_in(
+            Some(&repo),
+            &[
+                "--password-stdin",
+                "--no-daemon",
+                "run",
+                "--env",
+                "staging",
+                "--trust",
+                "--",
+                "sh",
+                "-c",
+                "printf %s \"$API_TOKEN\" > token.out",
+            ],
+            &format!("{PASSWORD}\n"),
+        )
+        .ok();
+    no_leak(&ran);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("token.out")).expect("output"),
+        INF_ROTATED
+    );
+    no_plaintext_under(&device.home);
 }

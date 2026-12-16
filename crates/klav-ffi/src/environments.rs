@@ -188,6 +188,7 @@ impl From<EnvironmentEditInput> for EnvironmentEdit {
         Self {
             create: e.create,
             must_be_new: e.must_be_new,
+            new_variables_only: false,
             protected: e.protected,
             set: e
                 .set

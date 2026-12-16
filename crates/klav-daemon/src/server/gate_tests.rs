@@ -3172,6 +3172,68 @@ async fn with_two_browsers_only_the_one_in_front_gets_values() {
 
 // ------------------------------------------------- protected environments
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_variable_import_cannot_replace_a_name_added_after_review() {
+    use klav_client::environments::{EnvironmentEdit, NewVariable};
+
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    account(&server, &home, "ana@example.com", PERSON).await;
+    let fake = Fake::new(true);
+    let _klavd = daemon(&home, &fake, &[session(40)], false).await;
+    let c = conn(&home).await;
+    call::<DaemonStatus>(&c, unlock(Some(PERSON)))
+        .await
+        .expect("unlock");
+    let projects: Vec<klav_client::ProjectSummary> = call(&c, Request::Projects { vault: None })
+        .await
+        .expect("projects");
+    let p = &projects[0];
+    let project = Some(format!("{}/{}", p.vault, p.name));
+    let review = || Request::EnvironmentImportReview {
+        project: project.clone(),
+        name: "staging".into(),
+        variables: vec![
+            ("SECOND".into(), SecretText::new("new")),
+            ("FIRST".into(), SecretText::new("candidate")),
+        ],
+        password: None,
+    };
+    let before = call::<Value>(&c, review()).await.expect("review");
+    assert_eq!(before[1]["status"], "new");
+    let save = |set| Request::EnvironmentSave {
+        project: project.clone(),
+        name: "staging".into(),
+        edit: EnvironmentEdit {
+            create: true,
+            new_variables_only: true,
+            set,
+            ..EnvironmentEdit::default()
+        },
+        password: None,
+    };
+    let variable = |name: &str, value: &str| NewVariable {
+        name: name.into(),
+        value: Some(SecretText::new(value)),
+        reference: None,
+    };
+    call::<Value>(&c, save(vec![variable("FIRST", "other")]))
+        .await
+        .expect("concurrent write");
+    let stale = save(vec![
+        variable("SECOND", "new"),
+        variable("FIRST", "candidate"),
+    ]);
+    let err = call::<Value>(&c, stale).await.expect_err("stale review");
+    assert!(err.message.contains("FIRST already exists after sync"));
+    let after = call::<Value>(&c, review())
+        .await
+        .expect("review after refusal");
+    assert_eq!(after[0]["status"], "new");
+    assert_eq!(after[1]["status"], "changed");
+}
+
 /// Saves `production` (protected by its name) with a reference to
 /// GitHub's password, through `environment_save` as `klav env set` does.
 async fn protect_github(c: &Conn) {
@@ -3187,6 +3249,7 @@ async fn protect_github(c: &Conn) {
             edit: klav_client::environments::EnvironmentEdit {
                 create: true,
                 must_be_new: true,
+                new_variables_only: false,
                 protected: None,
                 set: vec![klav_client::environments::NewVariable {
                     name: "GITHUB_PASSWORD".into(),
@@ -3346,6 +3409,7 @@ async fn a_variable_shows_only_through_its_environment() {
             edit: klav_client::environments::EnvironmentEdit {
                 create: true,
                 must_be_new: true,
+                new_variables_only: false,
                 protected: None,
                 set: vec![klav_client::environments::NewVariable {
                     name: "GITHUB_PASSWORD".into(),

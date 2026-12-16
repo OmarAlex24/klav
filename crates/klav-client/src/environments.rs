@@ -388,6 +388,10 @@ pub struct EnvironmentEdit {
     pub create: bool,
     /// Must not exist yet (`klav env create`).
     pub must_be_new: bool,
+    /// After sync, reject the entire edit if a proposed name is already in use.
+    /// An older daemon must reject this option rather than lose the precondition.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_variables_only: bool,
     /// Turn `protected` on or off.
     pub protected: Option<bool>,
     /// Variables to add or replace.
@@ -1373,6 +1377,19 @@ impl Unlocked {
         let env = item
             .environment_mut()
             .ok_or_else(|| ClientError::Corrupt("environment without variables".into()))?;
+        // The import preview can be older than the sync above. Test the
+        // original environment before making any edit, including removals.
+        if edit.new_variables_only {
+            for variable in &edit.set {
+                check_variable_name(&variable.name)?;
+                if env.variable(&variable.name).is_some() {
+                    return Err(ClientError::Invalid(format!(
+                        "{} already exists after sync. Review the import again.",
+                        variable.name
+                    )));
+                }
+            }
+        }
         if let Some(protected) = edit.protected {
             env.set_protected(protected);
         }
