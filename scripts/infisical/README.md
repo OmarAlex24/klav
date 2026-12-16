@@ -13,3 +13,15 @@ Review each entry in `deliveries` next to its source environment and path. Keep 
 The script lists only metadata. It does not enumerate secret keys, read their values, run a sync or import anything. Even an empty `holds` list requires review. Check the tasks in `manualReview` independently, including any runtime fetches from CI. Never use the report as write authorization.
 
 Run the tests with `python3 -B -m unittest discover -s scripts/infisical`. See [ADR 0064](../../docs/decisiones/0064-infisical-migration.md) for the exit conditions.
+
+## Rehearse a change locally
+
+```sh
+python3 -B scripts/infisical/rehearse.py "$HOME/infisical-review.json"
+```
+
+This command needs Python with SQLite. It works offline. The report supplies the routing pattern only. Test versions 1 and 2 go into a temporary database, one entry per eligible sync. Each source keeps its own project, environment and folder identity. Paused, held and potentially competing connections stay out, even when the last sync succeeded. An empty selection stops the run. Protect the original report and regenerate it if the connections change.
+
+A new reader checks the initial version. The rehearsal interrupts the largest group before one write and after another commit, replays that source, and checks that each destination received exactly one update. It exercises an unavailable read, starts a fresh reader, restores the first version and starts the reader again. A local override must survive. The final step revokes writes and verifies that no subsequent update commits. The database disappears on exit.
+
+Compare `destinations` and `held` with the review. `replayed` counts destinations reconsidered for a retry. `updates` counts applied changes. `liveWrites` is always zero. The local store checks a generation atomically. A provider must demonstrate its own concurrency control and recovery before a cutover. This exercise does not authorize a writer, connect to an account, check a provider's API, simulate a rotation or prove that a deployed app received a secret.

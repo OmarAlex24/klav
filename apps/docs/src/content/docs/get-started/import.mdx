@@ -121,6 +121,8 @@ The export holds your passwords in plain text. Delete it wherever you saved it, 
 
 For application secrets, start with a list of the systems that depend on them. The [inventory script in the Klav repository](https://github.com/OmarAlex24/klav/tree/main/scripts/infisical) reads Infisical Cloud connection and rotation metadata. Keep the report private. Review paused connections, destinations shared by staging and production, and workflows that fetch values at runtime. The report leaves all connections and credentials in place.
 
+Run `python3 -B scripts/infisical/rehearse.py "$HOME/infisical-review.json"` from the checkout with the path to your report. The rehearsal copies the routing pattern into temporary local storage and uses test versions. A fresh process checks the update and the rollback. The `held` count tells you how many connections stayed out of the rehearsal. Review those first. The test cannot verify platform permissions, rotations or running services.
+
 ## Next
 
 [Add a device](/get-started/add-a-device/).
