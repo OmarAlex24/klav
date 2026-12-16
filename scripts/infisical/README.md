@@ -43,7 +43,7 @@ python3 -B scripts/infisical/inventory.py --org "Example" --vercel-team team_EXA
 python3 -B scripts/infisical/rehearse.py "$HOME/infisical-with-vercel.json"
 ```
 
-Use the second command only after the first succeeds and you have reviewed the new report. With this option, the CLI sends the selected team's project IDs to [Vercel's project list endpoint](https://vercel.com/docs/rest-api/projects/retrieve-a-list-of-projects). The check compares team, project ID and exact name. It never asks for environment variable values. A failed read, incomplete page, or no eligible project ID stops the inventory. Omitting the option keeps the inventory limited to Infisical.
+Use the second command only after the first succeeds and you have reviewed the new report. With this option, the CLI sends the selected team's project IDs to [Vercel's project list endpoint](https://vercel.com/docs/rest-api/projects/retrieve-a-list-of-projects). The check compares team, project ID and exact name. It never asks for environment variable values. A failed read, incomplete page, or no eligible project ID stops the inventory. Omitting the option skips the Vercel lookup.
 
 | Hold | What to review |
 | --- | --- |
@@ -66,3 +66,25 @@ The sync names the script. Its [Cloudflare connection](https://infisical.com/doc
 A matching Worker with a single version receiving all traffic in the latest deployment gets a `workerCheck` record of the IDs in the private report. Only this evidence clears `confirm-worker-account` for a local rehearsal. The check leaves pauses, competing writers and other holds in effect. A missing account match, an unknown selector, no deployments or split traffic keeps the Worker out of the rehearsal.
 
 Review the report before running `rehearse.py`. The record describes one observation. It does not verify the Worker's bindings, test delivery to Cloudflare or authorize a write. Recheck the account and deployment before making a separate decision about a live connection.
+
+
+## Review Northflank consumers
+
+Check the Northflank CLI context on a trusted machine. Find the intended project UID in `northflank list projects --noDefaults --loadAll --output json` and confirm it against the project you manage. Pass the 24-character UID, not the name. Repeat the option for each project. You can combine these checks with the Vercel and Cloudflare checks.
+
+```sh
+python3 -B scripts/infisical/inventory.py --org "Example" --northflank-project "$PROJECT_UID" --out "$HOME/review-northflank.json"
+```
+
+The script checks the UID and project ID before and after reading the [group list](https://northflank.com/docs/v1/api/project/secrets/list-project-secrets), services and jobs. It uses only list commands in an empty directory and ignores inherited API tokens. It never requests the contents of a secret group. A failed list, unexpected pagination, duplicate resource, unknown UID or changed project identity aborts the report.
+
+Each matched route has a private `northflankCheck`. Review the project UID, group ID, scope, priority and each possible consumer's type, ID and UID. `otherGroups` lists additional groups reaching that consumer, including groups outside the migration. Unrestricted groups can reach every visible service and job. A service and job with the same ID remain distinct.
+
+| Hold | What to review |
+| --- | --- |
+| `northflank-project-unconfirmed` | Check the project selection and any extra destination fields. Unselected projects stay out of this run. |
+| `northflank-group-unconfirmed` | Verify the exact secret group ID and type. Never substitute a similarly named group. |
+| `northflank-access-unresolved` | Review tags, stages, unknown selectors and stale resource IDs. Any of these could hide overlapping access across the project. |
+| `northflank-no-consumers` | Check whether the group is still needed. Do not attach a consumer just to clear this hold. |
+
+A matching group never clears another hold. A staging connection in a production project still blocks both routes, even when paused. Recheck the resource owners, local overrides, and actual runtime or build use separately. A list can be limited by the operator's permissions. This check cannot prove which values reached an application or which Northflank account a separate Infisical token can access.

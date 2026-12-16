@@ -187,7 +187,6 @@ def inventory(projects, get):
               "rotations": [], "manualReview": ["runtime-consumers", "CI-identities",
               "service-overrides", "key-parity", "destination-permissions", "rollback"]}
     seen = set()
-    nf = collections.defaultdict(list)
     for project in sorted(projects, key=lambda p: p["id"]):
         pid = identifier(project["id"])
         require(pid not in seen)
@@ -203,16 +202,136 @@ def inventory(projects, get):
                 require(row["id"] not in seen)
                 seen.add(row["id"])
                 result[key].append(row)
-                if row.get("destination") == "northflank" and "projectId" in row["target"]:
-                    nf[row["target"]["projectId"]].append(row)
-    # A staging group in a production project still crosses the project boundary.
-    for group in nf.values():
-        if len({r["source"]["environmentId"] for r in group}) > 1:
-            for r in group:
-                r["holds"].append("shared-northflank-project")
+    shared = shared_northflank_routes(result["deliveries"])
+    for route in result["deliveries"]:
+        if route["id"] in shared:
+            route["holds"].append("shared-northflank-project")
     for key in ["deliveries", "rotations"]:
         result[key].sort(key=lambda r: (r["source"]["project"], r["name"], r["id"]))
     return result
+
+
+NF_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
+NF_UID = re.compile(r"[a-f0-9]{24}")
+
+
+def shared_northflank_routes(routes):
+    """Even paused staging in a production project requires a separate review."""
+    projects = collections.defaultdict(list)
+    for row in routes:
+        if row["destination"] == "northflank" and "projectId" in row["target"]:
+            projects[label(row["target"]["projectId"]).casefold()].append(row)
+    return {r["id"] for group in projects.values()
+            if len({identifier(r["source"]["environmentId"]) for r in group}) > 1
+            for r in group}
+
+
+def northflank_list(kind, project):
+    """Use only the CLI's metadata lists. A single group lookup would return values."""
+    require((kind == "projects" and project is None)
+            or (kind in ("services", "jobs", "secrets") and NF_ID.fullmatch(project)))
+    exe = shutil.which("northflank")
+    require(exe and os.path.isabs(exe))
+    args = [exe, "list", kind, "--noDefaults", "--quiet", "--loadAll", "--output", "json"]
+    if project is not None:
+        args += ["--projectId", project]
+    with tempfile.TemporaryDirectory() as work:
+        result = subprocess.run(args, cwd=work, timeout=45, check=True,
+                                env={k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR") if k in os.environ},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return read_json(result.stdout)
+
+
+def northflank_index(listing, kind, project=None):
+    # --loadAll returns just the requested collection. Reject residual pagination.
+    reply = listing(kind, project)
+    require(set(reply) == {kind} and isinstance(reply[kind], list))
+    found = {}
+    uids = set()
+    for row in reply[kind]:
+        key = row["id"]
+        require(NF_ID.fullmatch(key) and key not in found)
+        if project is not None:
+            require(row["projectId"] == project)
+        if kind != "secrets":
+            require(NF_UID.fullmatch(row["uid"]) and row["uid"] not in uids)
+            uids.add(row["uid"])
+        found[key] = row
+    return found
+
+
+def northflank_members(group, resources):
+    rules = group["restrictions"]
+    restricted = flag(rules["restricted"])
+    require(isinstance(rules["tags"], list) and isinstance(rules["stageIds"], list)
+            and isinstance(rules.get("nfObjects", []), list))
+    if (rules.keys() - {"restricted", "nfObjects", "tags", "tagMatchCondition", "stageIds"}
+            or rules["tags"] or rules["stageIds"] or rules.get("tagMatchCondition", "or") not in ("and", "or")):
+        return None
+    members = set()
+    for obj in rules.get("nfObjects", []):
+        if set(obj) != {"type", "id"}:
+            return None
+        ref = obj["type"], obj["id"]
+        if ref not in resources or ref in members:
+            return None
+        members.add(ref)
+    return members if restricted else set(resources)
+
+
+def northflank_groups(listing, project, uid):
+    resources = {(kind, key): obj["uid"] for kind in ("service", "job")
+                 for key, obj in northflank_index(listing, kind + "s", project).items()}
+    groups = northflank_index(listing, "secrets", project)
+    access = collections.defaultdict(set)
+    for key, group in groups.items():
+        require(type(group["priority"]) is int and 0 <= group["priority"] <= 100)
+        members = northflank_members(group, resources)
+        # An unresolved selector even on an unrelated group could hide overlap.
+        if members is None:
+            return None
+        for ref in members:
+            access[ref].add(key)
+    return {key: dict(projectUid=uid, projectId=project, secretGroupId=key,
+                      restricted=group["restrictions"]["restricted"],
+                      scope=group["secretType"], priority=group["priority"],
+                      consumers=[dict(type=ref[0], id=ref[1], uid=resources[ref],
+                                      otherGroups=sorted(keys - {key}))
+                                 for ref, keys in sorted(access.items()) if key in keys])
+            for key, group in groups.items() if group["type"] == "secret"
+            and group["secretType"] in ("environment", "arguments", "environment-arguments")}
+
+
+def check_northflank(report, pins, listing):
+    """Add evidence and holds. A matching project never clears a prior hold."""
+    require(pins and len(pins) == len(set(pins)) and all(NF_UID.fullmatch(pin) for pin in pins))
+
+    def selected():
+        projects = northflank_index(listing, "projects")
+        result = {key: row["uid"] for key, row in projects.items()
+                  if row["uid"] in pins and row["lifecycleStatus"] == "created"}
+        require(len(result) == len(pins))
+        return result
+
+    projects = selected()
+    routes = [r for r in report["deliveries"] if r["destination"] == "northflank"]
+    require(projects.keys() <= {r["target"].get("projectId") for r in routes})
+    checked = {key: northflank_groups(listing, key, uid) for key, uid in projects.items()}
+    require(projects == selected())
+    for route in routes:
+        require("northflankCheck" not in route)
+        project = route["target"].get("projectId")
+        key = route["target"].get("secretGroupId")
+        if project not in checked or "unknown-destination-fields" in route["holds"]:
+            route["holds"].append("northflank-project-unconfirmed")
+        elif checked[project] is None:
+            route["holds"].append("northflank-access-unresolved")
+        elif key not in checked[project]:
+            route["holds"].append("northflank-group-unconfirmed")
+        else:
+            route["northflankCheck"] = checked[project][key]
+            if not route["northflankCheck"]["consumers"]:
+                route["holds"].append("northflank-no-consumers")
 
 
 def vercel_projects(team, ids):
@@ -375,11 +494,15 @@ def main():
     parser.add_argument("--out", required=True, help="New local report path (private metadata)")
     parser.add_argument("--vercel-team", help="Also check production project IDs against this Vercel team ID")
     parser.add_argument("--cloudflare-account", help="Confirm Worker deployments in this Cloudflare account ID")
+    parser.add_argument("--northflank-project", action="append", metavar="UID",
+                        help="Check secret groups and possible consumers in this Northflank project (repeatable)")
     args = parser.parse_args()
     try:
         report = discover(args.org, args.cloudflare_account)
         if args.vercel_team is not None:
             check_vercel(report, args.vercel_team, vercel_projects)
+        if args.northflank_project:
+            check_northflank(report, args.northflank_project, northflank_list)
         data = json.dumps(report, indent=2, ensure_ascii=True) + "\n"
         with open(args.out, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
             file.write(data)
@@ -389,6 +512,9 @@ def main():
         if args.cloudflare_account is not None:
             workers = [r for r in report["deliveries"] if r["destination"] == "cloudflare-workers"]
             print(f"Cloudflare: {sum(map(worker_confirmed, workers))} of {len(workers)} Workers confirmed.")
+        if args.northflank_project:
+            routes = [r for r in report["deliveries"] if r["destination"] == "northflank"]
+            print(f"Northflank: {sum(bool(r['holds']) for r in routes)} of {len(routes)} routes have holds.")
         print(f"{len(report['projects'])} projects, {len(report['deliveries'])} syncs, "
               f"{len(report['rotations'])} rotations. Review only. No changes applied.")
     except FileExistsError:
