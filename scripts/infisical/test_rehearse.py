@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from rehearse import (Conflict, LocalDestination, Unconfirmed, check_consumer,
-                      deliver, groups, main, rehearse, delayed_arrival)
+                      deliver, groups, main, online, rehearse, delayed_arrival)
 from dispatch import provision, reserve
 from test_inventory import item, run, uid
 
@@ -32,7 +32,7 @@ class RehearsalTests(unittest.TestCase):
         result = rehearse(run(routes), self.db, self.path)
         self.assertEqual(result, {"mode": "isolated", "sources": 1, "destinations": 3,
             "held": 1, "largestFanout": 3, "replayed": 3, "updates": 3, "rollbacks": 3,
-            "revoked": 3, "consumerStarts": 3, "liveWrites": 0, "indeterminateBlocked": 3})
+            "revoked": 3, "consumerStarts": 4, "offlinePreserved": 3, "liveWrites": 0, "indeterminateBlocked": 3})
         self.assertEqual(self.db.execute("SELECT count(*) FROM changes").fetchone(), (6,))
         self.assertIsNone(self.db.execute("SELECT * FROM deployed WHERE target=?",
                                           (uid(10),)).fetchone())
@@ -121,11 +121,57 @@ class RehearsalTests(unittest.TestCase):
         self.assertNotIn(str(path), str(error.exception))
         self.assertEqual(out.getvalue(), "")
 
+    def test_absence_timeout_and_old_answers_leave_the_verified_version_in_place(self):
+        provision(self.db, ["a"], expires=10)
+        seen = []
+        def disconnected(challenge):
+            self.assertFalse(self.db.in_transaction)
+            seen.append(challenge)
+            raise TimeoutError
+
+        with contextlib.closing(sqlite3.connect(self.path)) as standby:
+            for confirm in [None, disconnected, lambda _: seen[0], lambda _: None,
+                            lambda c: c._replace(target="b"),
+                            lambda c: c._replace(generation=1),
+                            lambda c: c._replace(version=1)]:
+                self.assertFalse(reserve(standby, "a", 0, 2, confirm=confirm, clock=lambda: 2))
+                self.assertEqual(self.db.execute("SELECT * FROM indeterminate").fetchall(), [])
+                self.assertEqual(self.db.execute("SELECT * FROM unconditional").fetchall(),
+                                 [("a", 1)])
+        # Reconnecting alone has no side effect. A fresh decision is required.
+        self.assertTrue(reserve(self.db, "a", 0, 2, confirm=lambda c: c, clock=lambda: 3))
+        self.assertFalse(reserve(self.db, "a", 1, 1, confirm=lambda c: c, clock=lambda: 4))
+
+    def test_no_prompt_for_blocked_expired_or_unapproved_changes(self):
+        provision(self.db, ["a", "b"], expires=10)
+        confirm = Mock(side_effect=online)
+        self.assertFalse(reserve(self.db, "a", 0, 1, confirm=confirm, clock=lambda: 2))
+        self.assertFalse(reserve(self.db, "b", 0, 2, confirm=confirm, clock=lambda: 10))
+        self.assertTrue(reserve(self.db, "a", 0, 2, confirm=confirm, clock=lambda: 3))
+        self.assertFalse(reserve(self.db, "a", 1, 1, confirm=confirm, clock=lambda: 4))
+        confirm.assert_called_once()
+
+    def test_expiry_and_withdrawal_during_confirmation_stop_the_send(self):
+        provision(self.db, ["a", "b"], expires=10)
+        ticks = [2]
+        def elapsed(challenge):
+            ticks[0] = 10
+            return challenge
+
+        def withdraw(challenge):
+            with contextlib.closing(sqlite3.connect(self.path, timeout=0)) as device, device:
+                device.execute("UPDATE approvals SET active=0 WHERE target='b'")
+            return challenge
+
+        self.assertFalse(reserve(self.db, "a", 0, 2, confirm=elapsed, clock=lambda: ticks[0]))
+        self.assertFalse(reserve(self.db, "b", 0, 2, confirm=withdraw, clock=lambda: 3))
+        self.assertEqual(self.db.execute("SELECT * FROM indeterminate").fetchall(), [])
+
     def test_late_unconditional_write_stays_blocked_across_restart(self):
         self.assertEqual(delayed_arrival(self.db, self.path, ["a", "b"]), 2)
         with contextlib.closing(sqlite3.connect(self.path)) as standby:
-            self.assertFalse(reserve(standby, "a", 0, 2, now=3))
-            self.assertFalse(reserve(standby, "b", 1, 1, now=3))
+            self.assertFalse(reserve(standby, "a", 0, 2, confirm=online, clock=lambda: 3))
+            self.assertFalse(reserve(standby, "b", 1, 1, confirm=online, clock=lambda: 3))
 
     def test_conditional_replay_never_sends_to_an_unconditional_store(self):
         store = Mock(conditional=False)
@@ -140,17 +186,16 @@ class RehearsalTests(unittest.TestCase):
         def compete(_):
             with contextlib.closing(sqlite3.connect(self.path)) as db:
                 start.wait()
-                return reserve(db, "a", 0, 2, now=1)
+                return reserve(db, "a", 0, 2, confirm=online, clock=lambda: 1)
         with ThreadPoolExecutor(max_workers=2) as workers:
             self.assertEqual(sorted(workers.map(compete, range(2))), [False, True])
 
     def test_expiry_revocation_and_exact_scope_checked_before_dispatch(self):
         provision(self.db, ["a", "b", "expired"], expires=3)
-        for args in [("a", 1, 2, 1), ("a", 0, 1, 1), ("a", 0, 3, 1),
-                     ("c", 0, 2, 1)]:
-            self.assertFalse(reserve(self.db, *args))
-        self.assertTrue(reserve(self.db, "a", 0, 2, now=2))
+        for args in [("a", 1, 2), ("a", 0, 1), ("a", 0, 3), ("c", 0, 2)]:
+            self.assertFalse(reserve(self.db, *args, confirm=online, clock=lambda: 1))
+        self.assertTrue(reserve(self.db, "a", 0, 2, confirm=online, clock=lambda: 2))
         with self.db:
             self.db.execute("UPDATE approvals SET active=0 WHERE target='b'")
-        self.assertFalse(reserve(self.db, "b", 0, 2, now=2))
-        self.assertFalse(reserve(self.db, "expired", 0, 2, now=3))
+        self.assertFalse(reserve(self.db, "b", 0, 2, confirm=online, clock=lambda: 2))
+        self.assertFalse(reserve(self.db, "expired", 0, 2, confirm=online, clock=lambda: 3))
