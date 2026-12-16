@@ -330,6 +330,8 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published private(set) var secretRequests: [SecretRequestItem] = []
     /// What the person changed on each pending task card, by task ID.
     @Published private(set) var taskEdits: [String: TaskEdits] = [:]
+    /// The task decisions under way, by task ID. The poll waits for them.
+    @Published private(set) var taskDecisions: [String: TaskDecision] = [:]
     @Published private(set) var toast: Toast?
     @Published var section: Section = .vault(.all)
     @Published var selectedItem: String?
@@ -552,8 +554,17 @@ final class MacModel: ObservableObject, RequestsModel {
     /// start after it so the sidebar and the vault list paint first.
     private(set) var vaultListRead: Task<Bool, Never>?
     /// The requests' read in flight: the prefetch waits for it, as it reads
-    /// the account's agents.
+    /// the account's agents. Never two at once (`loadRequests`).
     private(set) var requestsRead: Task<Void, Never>?
+    /// Another read was asked for while one was in flight: it starts once
+    /// that one ends.
+    private var requestsAgain = false
+    /// Moves when the requests are cleared (locked, another account): a
+    /// read or a decision answered after that shows nothing.
+    private var requestsEpoch = 0
+    /// Moves with each task decided here: a list of tasks read before it
+    /// is not shown.
+    private var decisionsLanded = 0
 
     let engine: MacEngine
     /// Signs in or creates the account in this process (ADR 0027 §3).
@@ -871,7 +882,11 @@ final class MacModel: ObservableObject, RequestsModel {
         // Before the requests, which go to the server: the sidebar and the
         // vault list wait on this one.
         loadVaultSnapshot()
-        if phase == .unlocked, !info.accountDeleted, Date().timeIntervalSince(lastRequests) >= 10 {
+        // 10 s after the last read ended, and not while a task decision
+        // waits for klavd: on a slow server, reads that pile up there keep
+        // the decision from ever getting its turn.
+        if phase == .unlocked, !info.accountDeleted, requestsRead == nil, taskDecisions.isEmpty,
+           Date().timeIntervalSince(lastRequests) >= 10 {
             loadRequests()
         }
         // After the vault's list and the requests: what the Agents and
@@ -892,6 +907,7 @@ final class MacModel: ObservableObject, RequestsModel {
     }
 
     private func clearRequests() {
+        requestsEpoch += 1
         approvals = []
         registrations = []
         knownAgents = [:]
@@ -1033,15 +1049,38 @@ final class MacModel: ObservableObject, RequestsModel {
 
     func loadRequests() {
         lastRequests = Date()
-        let listRead = vaultListRead
+        // One read at a time: one asked for meanwhile comes after it, once.
+        guard requestsRead == nil else {
+            requestsAgain = true
+            return
+        }
+        let listRead = vaultListRead, epoch = requestsEpoch, landed = decisionsLanded
         requestsRead = Task {
+            defer {
+                requestsRead = nil
+                lastRequests = Date()
+                if requestsAgain {
+                    requestsAgain = false
+                    if phase == .unlocked { loadRequests() }
+                }
+            }
             // The vault's own list first: it is local, these are not.
             _ = await listRead?.value
             do {
-                let (approvals, agents, tasks, secretReqs) = try await run { engine in
-                    let sr = (try? engine.secretRequests()) ?? []
-                    return (try engine.approvals(), try engine.agents(), try engine.tasks(), sr)
-                }
+                // One listing at a time, and no more once a task decision
+                // is under way: klavd lets each listing in ahead of a
+                // decision that waits for its turn. The read after the
+                // decision lists them all again.
+                guard taskDecisions.isEmpty else { return }
+                let secretReqs = (try? await run { try $0.secretRequests() }) ?? []
+                guard taskDecisions.isEmpty else { return }
+                let approvals = try await run { try $0.approvals() }
+                guard taskDecisions.isEmpty else { return }
+                let agents = try await run { try $0.agents() }
+                guard taskDecisions.isEmpty else { return }
+                let tasks = try await run { try $0.tasks() }
+                // Locked or another account meanwhile: none of it shows.
+                guard epoch == requestsEpoch else { return }
                 self.approvals = approvals
                 // The account's credential proxy is never approved with
                 // whole projects (klavd refuses it, ADR 0036 §2), and Klav
@@ -1051,10 +1090,14 @@ final class MacModel: ObservableObject, RequestsModel {
                 registrations = Self.registrations(in: agents)
                 knownAgents = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 noteAgents(agents)
-                self.tasks = tasks
+                // Read before a task decided here: the read that follows
+                // that decision shows the tasks.
+                if landed == decisionsLanded {
+                    self.tasks = tasks
+                    let live = Set(tasks.map(\.id))
+                    taskEdits = taskEdits.filter { live.contains($0.key) }
+                }
                 self.secretRequests = secretReqs.filter { $0.status == "pending" }
-                let live = Set(tasks.map(\.id))
-                taskEdits = taskEdits.filter { live.contains($0.key) }
                 notifyNew()
             } catch KlavError.Locked {
                 refresh()
@@ -1595,26 +1638,50 @@ final class MacModel: ObservableObject, RequestsModel {
     }
 
     /// Approves a task with what the person left checked, or denies it.
+    /// `klavd` asks for Touch ID and talks to the server in one call, so
+    /// the card says it waits for both; where Touch ID can't confirm, the
+    /// master password's sheet takes over and the card waits for it.
     func decideTask(_ card: TaskItem, approve: Bool) async throws {
         let id = card.id, agent = card.agent, digest = card.requestDigest
+        // One decision per task at a time, whatever the card shows.
+        guard taskDecisions[id] == nil else { return }
         let edits = taskEdits[id] ?? TaskEdits()
-        let gone: @MainActor () -> Void = { [weak self] in
-            self?.taskEdits[id] = nil
-            self?.tasks.removeAll { $0.id == id }
-            self?.show(Toast(text: approve ? String(localized: "Task approved. \(agent) can start.") : String(localized: "Task denied.")))
-        }
-        if !approve {
-            _ = try await run { try $0.decideTask(id: id, approve: false, choice: nil, requestDigest: digest) }
-            gone()
-            changed()
-            return
-        }
-        guard edits.anyChecked(card) else { throw RequestError.nothingChecked }
-        let choice = edits.choice(for: card)
-        try await withPresence(String(localized: "Approve \(agent)’s task")) { engine, password in
-            _ = try engine.decideTaskWithPassword(id: id, approve: true, choice: choice, requestDigest: digest,
+        if approve, !edits.anyChecked(card) { throw RequestError.nothingChecked }
+        let choice = approve ? edits.choice(for: card) : nil
+        let epoch = requestsEpoch
+        let step: TaskDecision.Step = !approve ? .sending : touchIDReady ? .confirmingAndSending : .checking
+        taskDecisions[id] = TaskDecision(approve: approve, step: step)
+        defer { taskDecisions[id] = nil }
+        let send: @Sendable (MacEngine, String?) throws -> TaskDecision.Outcome = { engine, password in
+            try TaskDecision.settle(id) {
+                try engine.decideTaskWithPassword(id: id, approve: approve, choice: choice, requestDigest: digest,
                                                   password: password)
-        } done: { gone() }
+            } tasks: {
+                try engine.tasks()
+            }
+        }
+        let outcome: TaskDecision.Outcome
+        do {
+            outcome = approve
+                ? try await presenceResult(String(localized: "Approve \(agent)’s task"), send)
+                : try await run { try send($0, nil) }
+        } catch {
+            // Locked or another account meanwhile: nothing of it shows.
+            guard epoch == requestsEpoch else { return }
+            // The master password's sheet went without an answer.
+            if error is CancellationError { return }
+            throw error
+        }
+        guard epoch == requestsEpoch else { return }
+        // A list read before this answer must not bring the card back.
+        decisionsLanded += 1
+        taskEdits[id] = nil
+        tasks.removeAll { $0.id == id }
+        if case .running(let task) = outcome { tasks.append(task) }
+        show(Toast(text: TaskDecision.said(outcome, approve: approve, agent: agent)))
+        // `presenceResult` read everything again already; the requests'
+        // read it started began before this answer.
+        if approve { loadRequests() } else { changed() }
     }
 
     /// «End task»: nothing asked, like denying.

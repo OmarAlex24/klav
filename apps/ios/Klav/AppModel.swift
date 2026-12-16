@@ -153,6 +153,14 @@ final class AppModel: ObservableObject {
     @Published private(set) var secretRequests: [SecretRequestItem] = []
     /// What the person changed on each pending task card, by task ID.
     @Published private(set) var taskEdits: [String: TaskEdits] = [:]
+    /// The task decisions under way, by task ID: Face ID, then the server.
+    @Published private(set) var taskDecisions: [String: TaskDecision] = [:]
+    /// Moves when the requests are forgotten (locked, signed out): a
+    /// decision answered after that shows nothing.
+    private var requestsEpoch = 0
+    /// Moves with each task decided here: a list of tasks read before it
+    /// is not shown.
+    private var decisionsLanded = 0
     /// The account's agents by ID (names for the sites they added, pairing
     /// words for the cards).
     @Published private(set) var knownAgents: [String: AgentItem] = [:]
@@ -567,6 +575,7 @@ final class AppModel: ObservableObject {
     /// Drops the agents' requests, the tasks and what the person changed
     /// on them.
     private func forgetRequests() {
+        requestsEpoch += 1
         approvals = []
         registrations = []
         tasks = []
@@ -909,9 +918,10 @@ final class AppModel: ObservableObject {
         await loadRevocations()
         // Apart: a server without tasks must not hide the approvals.
         do {
+            let landed = decisionsLanded
             let list = try await service.run { core, _ in try core.tasks() }
             guard phase == .unlocked else { return }
-            showTasks(list)
+            if landed == decisionsLanded { showTasks(list) }
         } catch KlavError.Locked {
             lock()
             return
@@ -1073,27 +1083,57 @@ final class AppModel: ObservableObject {
     /// or denies it (nothing asked).
     func decideTask(_ card: TaskItem, approve: Bool) async throws {
         guard let service else { return }
-        let edits = taskEdits[card.id] ?? TaskEdits()
-        let choice: TaskChoiceInput?
+        try await decideTask(card, approve: approve, confirm: confirmPresence) { id, approve, choice, digest in
+            try await service.run { core, _ in
+                try TaskDecision.settle(id) {
+                    try core.decideTask(id: id, approve: approve, choice: choice, requestDigest: digest)
+                } tasks: {
+                    try core.tasks()
+                }
+            }
+        }
+    }
+
+    /// Sends a task decision: ID, approve, the person's choice, digest.
+    typealias SendTaskDecision = @MainActor (String, Bool, TaskChoiceInput?, String) async throws -> TaskDecision.Outcome
+
+    /// `decideTask` with its Face ID and its call to the core, which the
+    /// tests replace. The card says which of the two it waits for, and
+    /// nothing is sent for a card the lock or a sign-out took away.
+    func decideTask(_ card: TaskItem, approve: Bool, confirm: @MainActor (String) async -> Bool,
+                    send: SendTaskDecision) async throws {
+        let id = card.id
+        // One decision per task at a time, whatever the card shows.
+        guard taskDecisions[id] == nil else { return }
+        let edits = taskEdits[id] ?? TaskEdits()
+        if approve, !edits.anyChecked(card) { throw RequestError.nothingChecked }
+        let epoch = requestsEpoch
+        taskDecisions[id] = TaskDecision(approve: approve, step: approve ? .confirming : .sending)
+        defer { taskDecisions[id] = nil }
         if approve {
-            guard edits.anyChecked(card) else { throw RequestError.nothingChecked }
-            guard await confirmPresence(String(localized: "Approve \(card.agent)’s task")) else {
+            guard await confirm(String(localized: "Approve \(card.agent)’s task")) else {
                 throw RequestError.notConfirmed
             }
-            choice = edits.choice(for: card)
-        } else {
-            choice = nil
+            guard epoch == requestsEpoch else { return }
+            taskDecisions[id]?.step = .sending
         }
-        let id = card.id
-        let digest = card.requestDigest
-        let decided = try await service.run { core, _ in
-            try core.decideTask(id: id, approve: approve, choice: choice, requestDigest: digest)
+        let outcome: TaskDecision.Outcome
+        do {
+            outcome = try await send(id, approve, approve ? edits.choice(for: card) : nil, card.requestDigest)
+        } catch {
+            // Locked or signed out meanwhile: nothing of it shows.
+            guard epoch == requestsEpoch else { return }
+            throw error
         }
+        guard epoch == requestsEpoch else { return }
+        // A list read before this answer must not bring the card back.
+        decisionsLanded += 1
         taskEdits[id] = nil
         tasks.removeAll { $0.id == id }
-        if decided.status == "approved" { tasks.append(decided) }
-        show(Toast(text: approve ? String(localized: "Task approved. \(card.agent) can start.") : String(localized: "Task denied.")))
-        await loadRequests()
+        if case .running(let task) = outcome { tasks.append(task) }
+        show(Toast(text: TaskDecision.said(outcome, approve: approve, agent: card.agent)))
+        // Read again without anyone waiting on it.
+        Task { await loadRequests() }
     }
 
     /// «Add to the task» (after Face ID): the next revision of the running

@@ -4796,6 +4796,17 @@
         }
       }
     },
+    "Approving…": {
+      "comment": "A task card's Approve button while its decision is on its way to the server",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobando…"
+          }
+        }
+      }
+    },
     "Arguments aren’t shown yet. Klav checks only that they’re the ones you approve.": {
       "comment": "MCP approval card, until sealed arguments exist",
       "localizations": {
@@ -7895,6 +7906,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Denegar"
+          }
+        }
+      }
+    },
+    "Denying…": {
+      "comment": "A task card's Deny button while its decision is on its way to the server",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denegando…"
           }
         }
       }
@@ -11607,6 +11629,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klav no pudo quitar estos archivos; bórralos para cortar la extensión de desarrollo: %@"
+          }
+        }
+      }
+    },
+    "Klav couldn’t tell whether your decision reached the server. If the task is still waiting once you’re back online, decide again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav no pudo confirmar si tu decisión llegó al servidor. Si la tarea sigue pendiente cuando recuperes la conexión, vuelve a decidir."
           }
         }
       }
@@ -25476,6 +25508,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esperando a Face ID…"
+          }
+        }
+      }
+    },
+    "Waiting for Touch ID and the server…": {
+      "comment": "The Mac's task card while klavd asks for Touch ID and talks to the server in one call",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esperando a Touch ID y al servidor…"
           }
         }
       }

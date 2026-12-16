@@ -703,7 +703,8 @@ struct PasswordSheet: View {
             try await prompt.retry(typed)
             dismiss()
         } catch {
-            problem = describe(error)
+            // A task decision whose answer was lost says so in its words.
+            problem = describeRequest(error)
         }
     }
 }

@@ -77,8 +77,100 @@ struct TaskEdits: Equatable {
     }
 }
 
+/// A decision on a pending task card under way on this device. Kept in the
+/// model by task, like `TaskEdits`: the card stays disabled until the
+/// answer comes back, also when the list is read again or the card is
+/// drawn anew, and a second Approve sends nothing.
+struct TaskDecision: Equatable {
+    enum Step: Equatable {
+        /// Face ID is up: the iPhone asks before it sends.
+        case confirming
+        /// On its way to the server: approved after Face ID, or denied.
+        case sending
+        /// `klavd` asks for Touch ID and sends in one call, and doesn't
+        /// say which of the two it is doing.
+        case confirmingAndSending
+        /// A Mac where Touch ID can't confirm: `klavd` says whether it
+        /// needs the master password.
+        case checking
+    }
+
+    let approve: Bool
+    var step: Step
+
+    /// What a decision came to: the task running, or no longer waiting
+    /// (denied, ended or expired). `waiting` only describes a list.
+    enum Outcome: Equatable {
+        case running(TaskItem)
+        case gone
+        case waiting
+    }
+
+    static func outcome(of id: String, in list: [TaskItem]) -> Outcome {
+        guard let task = list.first(where: { $0.id == id }) else { return .gone }
+        switch task.status {
+        case "pending": return .waiting
+        case "approved": return .running(task)
+        default: return .gone
+        }
+    }
+
+    /// Sends a decision, off the main thread. An answer lost on the way
+    /// (`Network`) may come after the server took it, so the list is read
+    /// again: the task running or gone, it went through (or another device
+    /// decided it); still waiting, the error stands; the list unreadable,
+    /// nobody can say. Any other error is a refusal, as it is.
+    static func settle(_ id: String, send: () throws -> TaskItem,
+                       tasks: () throws -> [TaskItem]) throws -> Outcome {
+        do {
+            let decided = try send()
+            return decided.status == "approved" ? .running(decided) : .gone
+        } catch let error as KlavError {
+            guard case .Network = error else { throw error }
+            let list: [TaskItem]
+            do {
+                list = try tasks()
+            } catch {
+                throw RequestError.decisionUnknown
+            }
+            let outcome = outcome(of: id, in: list)
+            if outcome == .waiting { throw error }
+            return outcome
+        }
+    }
+
+    /// What the toast says once a decision of this device came to
+    /// `outcome`: what the person asked for, or that the request is no
+    /// longer pending when the list says otherwise.
+    static func said(_ outcome: Outcome, approve: Bool, agent: String) -> String {
+        switch (outcome, approve) {
+        case (.running, true): return String(localized: "Task approved. \(agent) can start.")
+        case (.gone, false): return String(localized: "Task denied.")
+        default: return String(localized: "That request is no longer pending.")
+        }
+    }
+}
+
 /// The words of a task card.
 enum TaskWords {
+    /// What the pressed button says while its decision is under way;
+    /// `presence` is "Waiting for Face ID…".
+    static func progress(_ decision: TaskDecision, presence: String) -> String {
+        switch decision.step {
+        case .confirming: return presence
+        case .sending:
+            return decision.approve
+                ? String(localized: "Approving…",
+                         comment: "A task card's Approve button while its decision is on its way to the server")
+                : String(localized: "Denying…",
+                         comment: "A task card's Deny button while its decision is on its way to the server")
+        case .confirmingAndSending:
+            return String(localized: "Waiting for Touch ID and the server…",
+                          comment: "The Mac's task card while klavd asks for Touch ID and talks to the server in one call")
+        case .checking: return String(localized: "Checking…")
+        }
+    }
+
     /// Shorter durations the person can pick (never longer than asked, and
     /// at least 5 minutes, like `--for`).
     static let steps: [UInt64] = [15 * 60, 30 * 60, 3600, 2 * 3600, 4 * 3600, 8 * 3600]

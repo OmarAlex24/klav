@@ -75,6 +75,9 @@ enum RequestError: Error {
     /// A SQL card that can't be approved that way (ADR 0052 §9.6): too
     /// large, tampered, or a lease on `admin` or `unknown`.
     case notApprovable
+    /// A decision's answer was lost on the way, and the server couldn't be
+    /// asked whether it went through.
+    case decisionUnknown
 }
 
 /// What an agent wants to do, as the extension's popup says it.
@@ -129,6 +132,8 @@ extension RequestError {
         case .nothingChecked: return String(localized: "Check at least one permission, or deny the task")
         case .securityCard: return McpWords.securityText
         case .notApprovable: return String(localized: "This statement can’t be approved that way. Nothing was approved.")
+        case .decisionUnknown:
+            return String(localized: "Klav couldn’t tell whether your decision reached the server. If the task is still waiting once you’re back online, decide again.")
         }
     }
 }

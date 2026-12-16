@@ -151,7 +151,9 @@ struct HomeView: View {
         // Without APNs (or with notifications off) the requests still show up.
         .task(id: model.inForeground) {
             while model.inForeground, !Task.isCancelled {
-                await model.loadRequests()
+                // Not while a task decision is under way: its call goes
+                // first, and the list is read again once it is in.
+                if model.taskDecisions.isEmpty { await model.loadRequests() }
                 try? await Task.sleep(for: .seconds(8))
             }
         }

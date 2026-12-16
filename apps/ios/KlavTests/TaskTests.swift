@@ -155,4 +155,171 @@ extension KlavTests {
             }
         }
     }
+
+    // MARK: Deciding over a slow network
+
+    /// Lets the model's tasks run until `done` holds (or gives up).
+    @MainActor
+    private func until(_ done: () -> Bool) async {
+        var tries = 0
+        while !done(), tries < 1_000 {
+            tries += 1
+            await Task.yield()
+        }
+    }
+
+    /// A model with `card` pending, as a read of the server left it.
+    @MainActor
+    private func modelWithCard() -> AppModel {
+        let model = AppModel()
+        model.showTasks([card], now: 0)
+        return model
+    }
+
+    /// Face ID, then the server: the card says which one it waits for, so
+    /// it never says Face ID while the server takes 40 s. A second press
+    /// sends nothing.
+    @MainActor
+    func testATaskCardSaysWhetherItWaitsForFaceIDOrTheServer() async throws {
+        let model = modelWithCard()
+        let slow = SlowDecision()
+        let deciding = Task { try await model.decideTask(card, approve: true, confirm: slow.confirm, send: slow.send) }
+        await until { slow.faceID != nil }
+        var decision = try XCTUnwrap(model.taskDecisions["t1"])
+        XCTAssertEqual(decision.step, .confirming)
+        XCTAssertEqual(TaskWords.progress(decision, presence: model.waitingForPresence), "Waiting for Face ID…")
+
+        slow.faceID?.resume(returning: true)
+        await until { slow.server != nil }
+        decision = try XCTUnwrap(model.taskDecisions["t1"])
+        XCTAssertEqual(decision.step, .sending)
+        XCTAssertEqual(TaskWords.progress(decision, presence: model.waitingForPresence), "Approving…")
+        try await model.decideTask(card, approve: true, confirm: slow.confirm, send: slow.send)
+        try await model.decideTask(card, approve: false, confirm: slow.confirm, send: slow.send)
+        XCTAssertEqual(slow.asked, 1, "Face ID asked once")
+        XCTAssertEqual(slow.sent, 1, "sent once")
+
+        var running = card
+        running.status = "approved"
+        running.expiresAt = 3_600_000
+        slow.server?.resume(returning: .running(running))
+        try await deciding.value
+        XCTAssertNil(model.taskDecisions["t1"])
+        XCTAssertEqual(model.tasks, [running])
+        XCTAssertEqual(model.toast?.text, "Task approved. facturas can start.")
+    }
+
+    /// Denying asks nothing: the card says it is on its way.
+    @MainActor
+    func testDenyingSaysItIsOnItsWay() async throws {
+        let model = modelWithCard()
+        let slow = SlowDecision()
+        let deciding = Task { try await model.decideTask(card, approve: false, confirm: slow.confirm, send: slow.send) }
+        await until { slow.server != nil }
+        XCTAssertEqual(slow.asked, 0)
+        let decision = try XCTUnwrap(model.taskDecisions["t1"])
+        XCTAssertEqual(TaskWords.progress(decision, presence: model.waitingForPresence), "Denying…")
+        slow.server?.resume(returning: .gone)
+        try await deciding.value
+        XCTAssertTrue(model.tasks.isEmpty)
+        XCTAssertEqual(model.toast?.text, "Task denied.")
+    }
+
+    /// Locked while Face ID was up: nothing is sent for a card the lock
+    /// took away.
+    @MainActor
+    func testALockDuringFaceIDSendsNothing() async throws {
+        let model = modelWithCard()
+        let slow = SlowDecision()
+        let deciding = Task { try await model.decideTask(card, approve: true, confirm: slow.confirm, send: slow.send) }
+        await until { slow.faceID != nil }
+        model.lock(byHand: true)
+        slow.faceID?.resume(returning: true)
+        try await deciding.value
+        XCTAssertEqual(slow.sent, 0)
+        XCTAssertNil(model.taskDecisions["t1"])
+    }
+
+    /// Locked while the server answers: the late answer shows nothing.
+    @MainActor
+    func testALockWhileSendingShowsNothing() async throws {
+        let model = modelWithCard()
+        let slow = SlowDecision()
+        let deciding = Task { try await model.decideTask(card, approve: false, confirm: slow.confirm, send: slow.send) }
+        await until { slow.server != nil }
+        model.lock(byHand: true)
+        slow.server?.resume(returning: .gone)
+        try await deciding.value
+        XCTAssertTrue(model.tasks.isEmpty)
+        XCTAssertNil(model.toast)
+    }
+
+    /// An answer lost on the way is checked against the list: running or
+    /// gone, it went through; still waiting, the network error stands;
+    /// with no list, nobody can tell. A refusal is never read as success.
+    func testALostAnswerIsCheckedAgainstTheList() throws {
+        var running = card
+        running.status = "approved"
+        var waiting = card
+        waiting.status = "pending"
+        let lost: () throws -> TaskItem = { throw KlavError.Network(message: "timed out") }
+        XCTAssertEqual(try TaskDecision.settle("t1", send: lost, tasks: { [running] }), .running(running))
+        XCTAssertEqual(try TaskDecision.settle("t1", send: lost, tasks: { [] }), .gone)
+        XCTAssertThrowsError(try TaskDecision.settle("t1", send: lost, tasks: { [waiting] })) { error in
+            guard case KlavError.Network = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertThrowsError(try TaskDecision.settle("t1", send: lost, tasks: { throw KlavError.Network(message: "offline") })) {
+            guard case RequestError.decisionUnknown = $0 else { return XCTFail("\($0)") }
+        }
+        var listed = false
+        XCTAssertThrowsError(try TaskDecision.settle("t1", send: { throw KlavError.Denied(message: "no") },
+                                                     tasks: { listed = true; return [running] }))
+        XCTAssertFalse(listed, "a refusal is not checked against the list")
+        XCTAssertEqual(TaskDecision.said(.running(running), approve: false, agent: "facturas"),
+                       "That request is no longer pending.")
+        XCTAssertEqual(TaskDecision.said(.gone, approve: true, agent: "facturas"), "That request is no longer pending.")
+    }
+
+    func testDecisionWordsInSpanish() {
+        XCTAssertEqual(spanish("Approving…"), "Aprobando…")
+        XCTAssertEqual(spanish("Denying…"), "Denegando…")
+        XCTAssertEqual(spanish("Waiting for Face ID…"), "Esperando a Face ID…")
+        XCTAssertEqual(spanish("Klav couldn’t tell whether your decision reached the server. If the task is still waiting once you’re back online, decide again."),
+                       "Klav no pudo confirmar si tu decisión llegó al servidor. Si la tarea sigue pendiente cuando recuperes la conexión, vuelve a decidir.")
+    }
+
+    /// The pressed button speaks its progress to VoiceOver too.
+    @MainActor
+    func testVoiceOverHearsWhatTheDecisionWaitsFor() async throws {
+        let model = modelWithCard()
+        let slow = SlowDecision()
+        let deciding = Task { try await model.decideTask(card, approve: true, confirm: slow.confirm, send: slow.send) }
+        await until { slow.faceID != nil }
+        slow.faceID?.resume(returning: true)
+        await until { slow.server != nil }
+        let labels = try await hosted(PendingTaskCard<AppModel>(card: card).environmentObject(model)).map(\.label)
+        XCTAssertTrue(labels.contains("Approving…"), "\(labels)")
+        XCTAssertTrue(labels.contains("Deny"), "\(labels)")
+        slow.server?.resume(returning: .gone)
+        try await deciding.value
+    }
+}
+
+/// Face ID and the server for a task decision, each answered by the test.
+@MainActor
+private final class SlowDecision {
+    var faceID: CheckedContinuation<Bool, Never>?
+    var server: CheckedContinuation<TaskDecision.Outcome, Error>?
+    private(set) var asked = 0
+    private(set) var sent = 0
+
+    func confirm(_ reason: String) async -> Bool {
+        asked += 1
+        return await withCheckedContinuation { faceID = $0 }
+    }
+
+    func send(_ id: String, _ approve: Bool, _ choice: TaskChoiceInput?, _ digest: String) async throws -> TaskDecision.Outcome {
+        sent += 1
+        return try await withCheckedThrowingContinuation { server = $0 }
+    }
 }
