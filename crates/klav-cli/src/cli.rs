@@ -2192,20 +2192,36 @@ pub(crate) enum EnvCommand {
         #[arg(long, short = 'y')]
         yes: bool,
     },
-    /// Import a `.env` file (or `klav.toml`'s flat `[env]`, as references)
-    /// into an environment, without printing any value.
+    /// Import a `.env` file (or `klav.toml`'s flat `[env]`, as references,
+    /// or an Infisical export on stdin) into an environment, without
+    /// printing any value.
     Import {
-        /// `.env` file, `klav.toml`, or `-` for stdin.
+        /// `.env` file, `klav.toml`, or `-` for stdin (the only input of
+        /// `--from infisical`).
         file: String,
         /// The environment to import into (created if missing).
         #[arg(long = "env", value_name = "NAME")]
         env: String,
+        /// Receiving project. Required for Infisical even inside a linked repository.
         #[arg(long)]
         project: Option<String>,
+        /// Use a .env by default. For Infisical, pipe a single folder with
+        /// `infisical export --format json --include-imports=false --secret-overriding=false --expand=false`.
+        #[arg(long, value_enum, default_value_t = EnvImportFormat::Dotenv)]
+        from: EnvImportFormat,
+        /// Turn `protected` on with the same change (an import never turns
+        /// it off).
+        #[arg(long)]
+        protected: bool,
+        /// With `--from infisical`: replace variables the environment
+        /// already holds with another value. Without it, such an import
+        /// stops before it writes anything.
+        #[arg(long)]
+        overwrite: bool,
         /// Show the review and change nothing.
         #[arg(long)]
         dry_run: bool,
-        /// Accept every proposal and do not ask (the file is not deleted).
+        /// Import without prompting. Infisical matches stay independent.
         #[arg(long, short = 'y')]
         yes: bool,
         #[command(flatten)]
@@ -2243,6 +2259,15 @@ pub(crate) enum EnvCommand {
         #[command(flatten)]
         json: JsonFlag,
     },
+}
+
+/// What `klav env import` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum EnvImportFormat {
+    /// A `.env` file (or a `klav.toml`, by its name).
+    Dotenv,
+    /// The JSON of `infisical export --format json`, from stdin only.
+    Infisical,
 }
 
 /// `90`, `30s`, `10m`, `1h`, `1d`.

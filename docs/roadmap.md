@@ -278,7 +278,7 @@ Omar lo aceptó el 2026-11-05. Depende del ADR 0028 para el servidor del modo A 
 ### Migración de Infisical (ADR [0064](decisiones/0064-infisical-migration.md))
 
 - [x] Inventario local de sincronizaciones y rotaciones, con detección de entregas pausadas y de destinos compartidos entre entornos.
-- [ ] Importación de valores por el dispositivo de confianza con revisión del destino y sin archivos en claro.
+- [x] Importación de valores por el dispositivo de confianza con revisión del destino y sin archivos en claro.
 - [x] Ensayo local de entrega, reintento, revocación y recuperación con versiones de prueba en SQLite. Falta comprobar cada conector en su plataforma.
 - [ ] Conectores de Northflank, Railway, Vercel, GitHub y Cloudflare Workers con permisos por destino y ejecución sin la Mac.
 - [ ] Identidades de GitHub Actions para PR y despliegue por separado, con la decisión que reserva el ADR 0038 §3.7.

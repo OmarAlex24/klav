@@ -577,6 +577,7 @@ klav env set production --protected false           # bajar la protección pide 
 klav env rm staging OLD_VAR                         # sin variables: el entorno a la papelera
 klav env import .env --env development              # revisa, nunca imprime un valor
 klav env import klav.toml --env development         # migra el [env] plano por referencia
+infisical export --env dev --format json --include-imports=false --secret-overriding=false --expand=false | klav env import - --from infisical --project Personal/acme-api --env development --dry-run
 klav env link Trabajo/acme-api                      # enlaza este repositorio al proyecto
 klav env scan                                       # busca .env y dice qué hace git con ellos
 ```
@@ -624,7 +625,41 @@ klav env scan                                       # busca .env y dice qué hac
   solo lo desenlaza, no lo borra de forma segura ni de la historia. Un
   error de sintaxis nombra la línea y el motivo, nunca el valor. Si el
   archivo se llama `klav.toml`, migra su `[env]` plano a un entorno por
-  referencia y ofrece reescribir el archivo con `default_env`.
+  referencia y ofrece reescribir el archivo con `default_env`. Con
+  `--protected`, la importación protege además el entorno en el mismo
+  cambio; ninguna importación quita la protección.
+- **`import - --from infisical`** recibe por la entrada estándar el arreglo
+  JSON de `infisical export --format json`. Elige el proyecto de origen,
+  el entorno y una sola carpeta con `--path`. Usa `--include-imports=false`,
+  `--secret-overriding=false` y `--expand=false`. Revisa por separado las
+  carpetas vinculadas, los valores personales y las referencias. Selecciona
+  siempre el proyecto de Klav con `--project`, incluso con un `klav.toml`.
+  Mantén cada origen en un entorno de Klav distinto. Las etiquetas y los
+  comentarios se omiten.
+
+  La revisión con `--dry-run` muestra los nombres, los cambios previstos y
+  las posibles coincidencias con campos existentes. Ningún mensaje muestra
+  el valor. Antes de revisar, Klav sincroniza con el servidor, también a
+  través de `klavd`, para que la revisión no dependa de una copia local
+  anterior a una escritura cuya respuesta se perdió. Sin conexión, se
+  detiene antes de revisar. La exportación va directamente por la tubería y
+  Klav rechaza una ruta a un archivo. La operación se detiene antes de
+  guardar si falta el proyecto o la carpeta, hay más de uno, la exportación
+  está vacía, hay más de 512 variables, un nombre se repite o incumple
+  `[A-Za-z_][A-Za-z0-9_]{0,127}`, o queda una referencia `${…}` por
+  resolver. Solo acepta secretos compartidos que indiquen expresamente que
+  el valor está visible en la exportación.
+
+  Para aplicar, repite el comando con `--yes` en lugar de `--dry-run`.
+  La segunda exportación puede haber cambiado. Las coincidencias se guardan
+  como valores independientes. Para vincularlas usa `klav env set` con una
+  referencia revisada. Se conservan las variables ausentes de la exportación
+  y se omiten las que siguen iguales. Reemplazar valores distintos requiere
+  `--overwrite`. Sin esa opción, si una variable nueva aparece en el destino
+  al sincronizar, se detiene toda la operación. Vuelve a revisar y reintenta.
+  Actualiza también `klavd` para que entienda esta condición.
+  Los entornos `production` y `prod` se crean protegidos. Añade
+  `--protected` para proteger otros en el mismo cambio.
 - **`link`/`unlink`** guardan `host/owner/repo` en los metadatos cifrados
   del proyecto. Sin `--remote`, usan `origin` o el remoto que elegiste
   antes para ese repositorio (`repo-remotes.json`). `link` ofrece escribir

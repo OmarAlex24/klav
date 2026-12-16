@@ -47,7 +47,9 @@ toml = "1"
 toml_edit = { version = "=0.25.17", default-features = false, features = ["parse", "display"] }
 jsonc-parser = { version = "=0.34.0", default-features = false, features = ["cst"] }
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "process", "rt-multi-thread", "signal", "time"] }
-zeroize = "1.9"
+# `serde`: the values of an Infisical export are read straight into wiped
+# buffers. No new crate: `klav-import` already turns it on.
+zeroize = { version = "1.9", features = ["serde"] }
 qrcode = { version = "0.14", optional = true }
 
 [dev-dependencies]

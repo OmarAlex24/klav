@@ -13,10 +13,11 @@ use klav_client::ops::SecretText;
 use klav_core::model::expiry_from_ttl;
 use zeroize::Zeroizing;
 
-use crate::cli::EnvCommand;
+use crate::cli::{EnvCommand, EnvImportFormat};
 use crate::context::Ctx;
 use crate::dotenv;
 use crate::error::{CliError, CliResult, usage};
+use crate::infisical;
 use crate::output;
 use crate::project;
 
@@ -205,6 +206,9 @@ pub(crate) async fn env_cmd(ctx: &mut Ctx, cmd: EnvCommand) -> CliResult<()> {
             file,
             env,
             project,
+            from,
+            protected,
+            overwrite,
             dry_run,
             yes,
             json,
@@ -214,7 +218,14 @@ pub(crate) async fn env_cmd(ctx: &mut Ctx, cmd: EnvCommand) -> CliResult<()> {
                 &ImportArgs {
                     file,
                     env,
-                    project: project.or_else(toml_project),
+                    // A checkout cannot choose the recipient of an external export.
+                    project: match from {
+                        EnvImportFormat::Dotenv => project.or_else(toml_project),
+                        EnvImportFormat::Infisical => project,
+                    },
+                    from,
+                    protected,
+                    overwrite,
                     dry_run,
                     yes,
                     json: json.json,
@@ -427,9 +438,20 @@ struct ImportArgs {
     file: String,
     env: String,
     project: Option<String>,
+    from: EnvImportFormat,
+    /// Turn `protected` on with the import.
+    protected: bool,
+    /// Replace variables that hold another value (`--from infisical`).
+    overwrite: bool,
     dry_run: bool,
     yes: bool,
     json: bool,
+}
+
+/// Whether text handed in as a `.env` is JSON: an Infisical export piped
+/// without `--from infisical`. A `.env` line never starts with `[` or `{`.
+fn looks_like_json(text: &str) -> bool {
+    matches!(text.trim_start().as_bytes().first(), Some(b'[' | b'{'))
 }
 
 /// Whether `path` is a `klav.toml` (by name: never by trying to parse a
@@ -455,7 +477,35 @@ fn read_secret_file(path: &Path) -> CliResult<Zeroizing<String>> {
 }
 
 async fn import(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
-    if is_klav_toml(&args.file) {
+    klav_core::model::environment::validate_environment_name(&args.env).map_err(|_| {
+        usage(format!(
+            "invalid environment name {:?}: use [a-z0-9][a-z0-9_-]{{0,63}}",
+            args.env
+        ))
+    })?;
+    match args.from {
+        // Read from a pipe only: the export never becomes a file to delete.
+        EnvImportFormat::Infisical if args.file != "-" => {
+            return Err(usage(format!(
+                "--from infisical reads stdin only, so no export file is left on disk: `{} | \
+                 klav env import - --from infisical --project VAULT/PROJECT --env {}`",
+                infisical::EXPORT_COMMAND,
+                args.env
+            )));
+        }
+        EnvImportFormat::Infisical
+            if args.project.as_deref().is_none_or(|p| p.trim().is_empty()) =>
+        {
+            return Err(usage(
+                "choose the receiving Klav project with --project VAULT/PROJECT before importing an Infisical export",
+            ));
+        }
+        EnvImportFormat::Dotenv if args.overwrite => {
+            return Err(usage("--overwrite goes with --from infisical"));
+        }
+        _ => {}
+    }
+    if args.from == EnvImportFormat::Dotenv && is_klav_toml(&args.file) {
         return import_klav_toml(ctx, args).await;
     }
     let (label, text) = if args.file == "-" {
@@ -464,15 +514,29 @@ async fn import(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
         let path = PathBuf::from(&args.file);
         (path.display().to_string(), read_secret_file(&path)?)
     };
-    let mut repeated = Vec::new();
-    let variables = dotenv::parse(&text, &mut repeated)
-        .map_err(|e| CliError::Other(format!("{label}: {e}")))?;
+    let variables = match args.from {
+        EnvImportFormat::Dotenv => {
+            if looks_like_json(&text) {
+                return Err(CliError::Other(format!(
+                    "{label}: this is JSON, not a .env: for an Infisical export, pass --from \
+                     infisical"
+                )));
+            }
+            let mut repeated = Vec::new();
+            let variables = dotenv::parse(&text, &mut repeated)
+                .map_err(|e| CliError::Other(format!("{label}: {e}")))?;
+            for name in &repeated {
+                output::warn(&format!(
+                    "{label}: {name} appears more than once; the later value is used"
+                ));
+            }
+            variables
+        }
+        EnvImportFormat::Infisical => {
+            infisical::parse(&text).map_err(|e| CliError::Other(format!("{label}: {e}")))?
+        }
+    };
     drop(text);
-    for name in &repeated {
-        output::warn(&format!(
-            "{label}: {name} appears more than once; the later value is used"
-        ));
-    }
     if variables.is_empty() {
         return Err(CliError::Other(format!("{label}: no variables")));
     }
@@ -480,26 +544,65 @@ async fn import(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
         .iter()
         .map(|v| (v.name.clone(), SecretText::new(v.value.as_str())))
         .collect();
+    if args.from == EnvImportFormat::Infisical {
+        // `klavd` reviews from its cache, which can predate a write whose
+        // reply was lost: a retry would then see its own variables as new,
+        // or call a value "same" that the server has replaced. Read the
+        // server first; offline, stop before the review.
+        ctx.backend().await?.sync().await?;
+    }
     let review = ctx
         .backend()
         .await?
         .import_review(args.project.as_deref(), &args.env, &pairs)
         .await?;
-    let protected_env = ctx
+    if !review
+        .iter()
+        .map(|r| &r.name)
+        .eq(variables.iter().map(|v| &v.name))
+    {
+        return Err(CliError::Other(
+            "The review did not match the input. Nothing was imported.".into(),
+        ));
+    }
+    let protected_before = ctx
         .backend()
         .await?
         .environments(args.project.as_deref())
-        .await
-        .ok()
-        .and_then(|l| l.into_iter().find(|e| e.name == args.env))
+        .await?
+        .into_iter()
+        .find(|e| e.name == args.env)
         .map_or(
             klav_core::model::environment::is_production_name(&args.env),
             |e| e.protected,
         );
+    let protected_env = protected_before || args.protected;
     if args.json {
         output::json(&review)?;
     } else {
-        print_review(&review, &args.env, protected_env);
+        print_review(&review, args, protected_env);
+    }
+    // With `--from infisical`, a variable the environment already holds
+    // with another value is only replaced with `--overwrite`.
+    let changed: Vec<&str> = review
+        .iter()
+        .filter(|r| r.status == ImportStatus::Changed)
+        .map(|r| r.name.as_str())
+        .collect();
+    if args.from == EnvImportFormat::Infisical && !args.overwrite && !changed.is_empty() {
+        let held = format!(
+            "“{}” already holds {} with another value",
+            args.env,
+            changed.join(", ")
+        );
+        if !args.dry_run {
+            return Err(CliError::Other(format!(
+                "{held}: nothing was imported. Check them, then pass --overwrite to replace them"
+            )));
+        }
+        output::warn(&format!(
+            "{held}: the import stops there unless you pass --overwrite"
+        ));
     }
     if args.dry_run {
         output::info("Dry run: nothing was changed.");
@@ -509,7 +612,8 @@ async fn import(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
         .iter()
         .filter(|r| r.status != ImportStatus::Same)
         .count();
-    if changes == 0 {
+    let turn_on = args.protected && !protected_before;
+    if changes == 0 && !turn_on {
         output::info(&format!("“{}” already has these values.", args.env));
         return Ok(());
     }
@@ -517,11 +621,14 @@ async fn import(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
         .iter()
         .filter(|r| r.status != ImportStatus::Same && r.matches.is_some())
         .count();
-    let mut as_references = true;
+    // A shared value (e.g. "on") can match a field in an unrelated project.
+    // Treat a match as a suggestion, never as permission to link imports.
+    let mut as_references = args.from == EnvImportFormat::Dotenv;
     if !args.yes {
         match ctx.input.question(&format!(
-            "Import {changes} variable(s) into “{}”? [y/N] ",
-            args.env
+            "Import {changes} variable(s) into “{}”{}? [y/N] ",
+            args.env,
+            if turn_on { " and protect it" } else { "" }
         ))? {
             Some(a) if is_yes(&a) => {}
             Some(_) => return Err(usage("cancelled")),
@@ -531,7 +638,7 @@ async fn import(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
                 ));
             }
         }
-        if matches > 0 {
+        if matches > 0 && args.from == EnvImportFormat::Dotenv {
             as_references = match ctx.input.question(&format!(
                 "Store the {matches} value(s) that match an existing field as references to it \
                  instead of copies? [Y/n] "
@@ -563,19 +670,28 @@ async fn import(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
     drop(variables);
     let edit = EnvironmentEdit {
         create: true,
+        new_variables_only: args.from == EnvImportFormat::Infisical && !args.overwrite,
+        protected: args.protected.then_some(true),
         set,
         ..EnvironmentEdit::default()
     };
     let saved = save(ctx, args.project.clone(), &args.env, &edit).await?;
-    output::info(&format!(
-        "Imported {changes} variable(s) into “{}”{}.",
-        args.env,
-        if saved.created {
-            " (new environment)"
-        } else {
-            ""
-        }
-    ));
+    if changes == 0 {
+        output::info(&format!(
+            "“{}” is now protected; its values were already there.",
+            args.env
+        ));
+    } else {
+        output::info(&format!(
+            "Imported {changes} variable(s) into “{}”{}.",
+            args.env,
+            if saved.created {
+                " (new environment)"
+            } else {
+                ""
+            }
+        ));
+    }
     report(&saved);
     if args.file != "-" {
         offer_delete(ctx, Path::new(&args.file), args.yes)?;
@@ -583,8 +699,20 @@ async fn import(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
     Ok(())
 }
 
-fn print_review(review: &[ImportReview], env: &str, protected: bool) {
+fn print_review(review: &[ImportReview], args: &ImportArgs, protected: bool) {
+    let env = &args.env;
+    if args.from == EnvImportFormat::Infisical
+        && let Some(project) = &args.project
+    {
+        output::info(&format!("Receiving Klav project: {project}"));
+    }
     output::info(&format!("Review for “{env}” (no value is shown):"));
+    if protected {
+        output::info(&format!(
+            "  “{env}” is protected: running it, and showing or copying its values, asks for \
+             your presence every time, and agents need an approval for each use"
+        ));
+    }
     for r in review {
         let status = match r.status {
             ImportStatus::New => "new",
@@ -595,6 +723,13 @@ fn print_review(review: &[ImportReview], env: &str, protected: bool) {
         if let Some(m) = &r.matches
             && r.status != ImportStatus::Same
         {
+            if args.from == EnvImportFormat::Infisical {
+                output::info(&format!(
+                    "           same value as {}. Klav will keep them independent.",
+                    m.name
+                ));
+                continue;
+            }
             output::info(&format!(
                 "           same value as {}: proposed as a reference instead of a copy{}",
                 m.name,
@@ -680,6 +815,7 @@ async fn import_klav_toml(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
     }
     let edit = EnvironmentEdit {
         create: true,
+        protected: args.protected.then_some(true),
         set: config
             .env
             .iter()
@@ -1043,6 +1179,9 @@ async fn scan(ctx: &mut Ctx, dir: Option<PathBuf>, json: bool) -> CliResult<()> 
                 file: f.path.clone(),
                 env: answer,
                 project: toml_project(),
+                from: EnvImportFormat::Dotenv,
+                protected: false,
+                overwrite: false,
                 dry_run: false,
                 yes: false,
                 json: false,

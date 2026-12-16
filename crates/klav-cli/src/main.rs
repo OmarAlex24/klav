@@ -13,6 +13,7 @@ mod commands;
 mod context;
 mod dotenv;
 mod error;
+mod infisical;
 mod input;
 mod mcp;
 mod output;
