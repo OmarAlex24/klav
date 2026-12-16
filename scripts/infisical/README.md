@@ -14,6 +14,12 @@ The script lists only metadata. It does not enumerate secret keys, read their va
 
 Run the tests with `python3 -B -m unittest discover -s scripts/infisical`. See [ADR 0064](../../docs/decisiones/0064-infisical-migration.md) for the exit conditions.
 
+## Review the destination scope
+
+Generate a fresh version 2 report with the same provider checks each time. Version 1 could drop branch selectors, so the rehearsal refuses it. Changing the version number cannot recover the missing information.
+
+A production source requires a production project target on Vercel, even without a team lookup. On Railway the environment must be named `prod` or `production` (case insensitive). Confirm its ID independently. Any extra destination field outside the supported set puts the route on hold. Review the original configuration with the operator. The report omits the field name and value. Vercel's optional `sensitive` flag is a boolean and stays separate from project identity. Two routes differing only in this flag still compete for the same destination.
+
 ## Rehearse a change locally
 
 ```sh
@@ -55,6 +61,6 @@ python3 -B scripts/infisical/inventory.py --org "Example" --cloudflare-account "
 
 The sync names the script. Its [Cloudflare connection](https://infisical.com/docs/integrations/app-connections/cloudflare) supplies the account. The check reads that connection's sanitized metadata, checks its ID, organization and project scope, and compares the account to the ID you supplied. Only a match can trigger a [Wrangler deployment lookup](https://developers.cloudflare.com/workers/wrangler/commands/workers/#deployments-list) by exact script name in that account. The CLI runs in an empty directory without inherited API tokens or endpoint overrides. It needs permission to list deployments. A failed lookup or inconsistent response stops this inventory before it writes a report.
 
-A matching Worker with a single version receiving all traffic in the latest deployment gets a `workerCheck` record of the IDs in the private report. Only this evidence clears `confirm-worker-account` for a local rehearsal. The check leaves pauses, competing writers and other holds in effect. A missing account match, an unknown selector, no deployments or split traffic keeps the Worker out of the rehearsal. Older reports keep their previous behavior.
+A matching Worker with a single version receiving all traffic in the latest deployment gets a `workerCheck` record of the IDs in the private report. Only this evidence clears `confirm-worker-account` for a local rehearsal. The check leaves pauses, competing writers and other holds in effect. A missing account match, an unknown selector, no deployments or split traffic keeps the Worker out of the rehearsal.
 
 Review the report before running `rehearse.py`. The record describes one observation. It does not verify the Worker's bindings, test delivery to Cloudflare or authorize a write. Recheck the account and deployment before making a separate decision about a live connection.

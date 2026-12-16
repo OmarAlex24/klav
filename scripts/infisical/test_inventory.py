@@ -27,8 +27,8 @@ def item(n=6, env=0):
             "environment": project()["environments"][env], "connectionId": uid(8),
             "name": "route", "isAutoSyncEnabled": True, "syncStatus": "succeeded",
             "destination": "northflank", "syncOptions": {"disableSecretDeletion": True},
-            "destinationConfig": {"projectId": "example", "secretGroupId": "group",
-                                  "unknown": "OMIT"}, "lastSyncMessage": "OMIT",
+            "destinationConfig": {"projectId": "example", "secretGroupId": "group"},
+            "lastSyncMessage": "OMIT",
             "description": "OMIT"}
 
 
@@ -70,7 +70,10 @@ class InventoryTests(unittest.TestCase):
         rotation = item(9) | dict(type="open-router-api-key", rotationStatus="success",
             nextRotationAt="2027-01-01T04:00:00Z", isAutoRotationEnabled=True,
             parameters={"adminKey": "OMIT"}, secretsMapping={"arbitrary": "OMIT"})
-        result = run([item()], [rotation])
+        entry = item()
+        entry["destinationConfig"]["unknown"] = "OMIT"
+        result = run([entry], [rotation])
+        self.assertIn("unknown-destination-fields", result["deliveries"][0]["holds"])
         self.assertNotIn("OMIT", json.dumps(result))
         self.assertEqual(result["rotations"][0]["nextRotationAt"], "2027-01-01T04:00:00+00:00")
 

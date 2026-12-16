@@ -15,6 +15,7 @@ import uuid
 
 HOST = "app.infisical.com"
 MAX_REPLY = 8 * 1024 * 1024
+REPORT_VERSION = 2
 WORKER_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 CLOUDFLARE_ACCOUNT = re.compile(r"[a-f0-9]{32}")
 # These fields identify the destination on a review screen. Never serialize
@@ -106,11 +107,29 @@ def base(project, item, enabled):
             "automatic": flag(item[enabled]), "holds": [] if item[enabled] else ["paused"]}
 
 
+def scope_hold(provider, target):
+    """Apply the same boundary when reading a snapshot as when taking one."""
+    if provider not in SCOPE:
+        return "unsupported-destination"
+    if target.keys() - set(SCOPE[provider]):
+        return "unknown-destination-fields"
+    if provider == "github" and (target.get("scope"), target.get("secretType")) != ("repository", "actions"):
+        return "check-github-scope"
+    if provider == "vercel" and (target.get("scope"), target.get("env")) != ("project", "production"):
+        return "vercel-scope-unconfirmed"
+    if provider == "railway" and target.get("environmentName", "").casefold() not in ("prod", "production"):
+        return "check-railway-environment"
+    if provider == "cloudflare-workers" and not WORKER_NAME.fullmatch(target.get("scriptId", "")):
+        return "check-worker-scope"
+    return None
+
+
 def delivery(project, item):
     row = base(project, item, "isAutoSyncEnabled")
     holds = row["holds"]
     provider = label(item["destination"])
     cfg = item["destinationConfig"]
+    require(isinstance(cfg, dict))
     scope = {}
     for key in SCOPE.get(provider, ()):
         val = cfg.get(key)
@@ -118,14 +137,17 @@ def delivery(project, item):
             holds.append("missing-" + key)
         else:
             scope[key] = label(val)
-    if provider not in SCOPE:
-        holds.append("unsupported-destination")
-    if provider == "github" and (scope.get("scope"), scope.get("secretType")) != ("repository", "actions"):
-        holds.append("check-github-scope")
+    extra = cfg.keys() - set(SCOPE.get(provider, ()))
+    if provider == "vercel" and "sensitive" in extra:
+        row["sensitive"] = flag(cfg["sensitive"])
+        extra.remove("sensitive")
+    if extra and provider in SCOPE:
+        holds.append("unknown-destination-fields")
+    reason = scope_hold(provider, scope)
+    if reason:
+        holds.append(reason)
     if provider == "cloudflare-workers":
         holds.append("confirm-worker-account")
-        if set(cfg) != {"scriptId"} or not WORKER_NAME.fullmatch(scope.get("scriptId", "")):
-            holds.append("check-worker-scope")
     if item["syncStatus"] != "succeeded":
         holds.append("last-delivery-unconfirmed")
     opts = item["syncOptions"]
@@ -161,7 +183,7 @@ def inventory(projects, get):
     require(isinstance(projects, list) and projects)
     orgs = {identifier(p["orgId"]) for p in projects}
     require(len(orgs) == 1)
-    result = {"version": 1, "organizationId": orgs.pop(), "projects": [], "deliveries": [],
+    result = {"version": REPORT_VERSION, "organizationId": orgs.pop(), "projects": [], "deliveries": [],
               "rotations": [], "manualReview": ["runtime-consumers", "CI-identities",
               "service-overrides", "key-parity", "destination-permissions", "rollback"]}
     seen = set()
@@ -215,8 +237,9 @@ def check_vercel(report, team, get):
         if route["destination"] != "vercel":
             continue
         target = route["target"]
-        if (target.get("teamId") != team or target.get("scope") != "project"
-                or target.get("env") != "production" or not target.get("appName")
+        if "unknown-destination-fields" in route["holds"] or "vercel-scope-unconfirmed" in route["holds"]:
+            continue
+        if (target.get("teamId") != team or not target.get("appName")
                 or not re.fullmatch(r"prj_[a-zA-Z0-9]{1,64}", target.get("app", ""))):
             route["holds"].append("vercel-scope-unconfirmed")
             continue
@@ -304,7 +327,7 @@ def check_workers(report, account, lookup, deployments):
         holds = route["holds"]
         require("confirm-worker-account" in holds and "workerCheck" not in route)
         script = route["target"].get("scriptId", "")
-        if "check-worker-scope" in holds:
+        if "check-worker-scope" in holds or "unknown-destination-fields" in holds:
             continue
         require(WORKER_NAME.fullmatch(script))
         cid = identifier(route["connectionId"])
