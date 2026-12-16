@@ -3794,7 +3794,8 @@ async fn handle(
     let Some(slot) = checked.map(|c| c.slot).or_else(|| state.current()) else {
         return Err(locked());
     };
-    if concurrent_read(&request) {
+    let poll = network_poll(&request);
+    if poll || other_shared_read(&request) {
         return state
             .unless_locked(slot.generation, async {
                 let split_warnings = if needs_split_sync(&request) {
@@ -3802,7 +3803,11 @@ async fn handle(
                 } else {
                     None
                 };
-                let session = slot.session.read().await;
+                let session = if poll {
+                    slot.session.read_for_poll().await
+                } else {
+                    slot.session.read().await
+                };
                 let warnings = if let Some(warnings) = split_warnings {
                     if let Some(error) = &session.sync_error {
                         return Err(error.clone());
@@ -4554,10 +4559,7 @@ async fn pg_profile(u: &mut Unlocked, view: &klav_client::agents::ApprovalView) 
         .map(|p| p.name.clone())
 }
 
-/// Reads that never mutate the vault or ask for presence. These run under
-/// the session's shared hold, so a slow network answer of one of them never
-/// queues the vault's local reads behind it. Anything that can prompt or
-/// write keeps the exclusive hold below.
+/// Polls that need a fresh copy before taking the shared hold.
 fn needs_split_sync(request: &Request) -> bool {
     matches!(
         request,
@@ -4574,7 +4576,8 @@ fn needs_split_sync(request: &Request) -> bool {
     )
 }
 
-fn concurrent_read(request: &Request) -> bool {
+/// Keep local reads independent of the queue for writers and network polls.
+fn other_shared_read(request: &Request) -> bool {
     matches!(
         request,
         Request::Vaults
@@ -4594,8 +4597,16 @@ fn concurrent_read(request: &Request) -> bool {
             | Request::AuditStatus
             | Request::GeneratorHistory
             | Request::PasswordHistory { .. }
-            | Request::Agents
             | Request::AgentLabels
+    )
+}
+
+/// Repeated refreshes of Requests, Agents and Sentinel can overlap on a
+/// slow link. Once a decision is queued, later polls must let it run first.
+fn network_poll(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Agents
             | Request::Approvals { .. }
             | Request::Devices
             | Request::Tasks { .. }
@@ -4619,9 +4630,7 @@ fn concurrent_read(request: &Request) -> bool {
     )
 }
 
-/// The shared-hold half of [`dispatch`] for [`concurrent_read`]. Every
-/// method here takes `&Unlocked`; a network round trip may wait, but the
-/// exclusive session hold does not wait with it.
+/// The shared-hold half of [`dispatch`]. Every method takes `&Unlocked`.
 async fn dispatch_read(session: &Session, request: Request, warnings: Vec<String>) -> Reply {
     let u = &session.unlocked;
     let e = |e: ClientError| error_body(&e);
@@ -4738,7 +4747,7 @@ async fn dispatch_read(session: &Session, request: Request, warnings: Vec<String
             klav_client::sandboxes::CheckedList::from(u.sandbox_list_checked().await.map_err(e)?),
             warnings,
         ),
-        _ => unreachable!("concurrent_read and dispatch_read disagree"),
+        _ => unreachable!("shared read classification and dispatch_read disagree"),
     }
 }
 

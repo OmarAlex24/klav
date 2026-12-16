@@ -9,6 +9,8 @@ This page explains what happens when an agent asks for something its policy mark
 
 ## An approval
 
+On Mac, a slow connection can delay a decision while Klav finishes a request already in progress. Once your decision is queued, later background refreshes of Requests wait their turn. You can still browse the local vault while the earlier refresh finishes.
+
 When the policy says `ask`, the request waits. On the command line the agent gets exit code 4, with the commands to approve and to wait:
 
 ```sh

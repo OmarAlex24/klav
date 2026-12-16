@@ -8,7 +8,8 @@
 //! and only try the inner lock once no reader holds it. That is what keeps
 //! a waiting writer from turning the inner lock's writer-preferring queue
 //! into a barrier for later readers. No `unsafe`; the waking below uses
-//! only `tokio::sync::Notify`.
+//! only `tokio::sync::Notify`. Network polls join the writers' queue just
+//! for admission, so they can overlap without starving a pending decision.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -126,6 +127,13 @@ impl<T> RwMutex<T> {
         }
     }
 
+    /// Wait behind earlier writers, then release the queue as soon as we
+    /// have the shared hold. No queue guard lives across network I/O.
+    pub(crate) async fn read_for_poll(&self) -> ReadGuard<'_, T> {
+        let _turn = self.writers.lock().await;
+        self.read().await
+    }
+
     /// The exclusive hold, owned for tests that move it into a task.
     #[cfg(test)]
     pub(crate) async fn lock_owned(self: Arc<Self>) -> OwnedWriteGuard<T> {
@@ -166,5 +174,42 @@ impl<T> Deref for OwnedWriteGuard<T> {
 impl<T> DerefMut for OwnedWriteGuard<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.guard
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Poll once, without giving up a pending waiter's position in the queue.
+    async fn ready<F: Future>(f: std::pin::Pin<&mut F>) -> Option<F::Output> {
+        tokio::select! {
+            biased;
+            value = f => Some(value),
+            () = std::future::ready(()) => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn overlapping_polls_yield_to_a_decision_then_see_its_result() {
+        let session = RwMutex::new(false);
+        let first = session.read_for_poll().await;
+        let mut second = std::pin::pin!(session.read_for_poll());
+        let second = ready(second.as_mut()).await.expect("polls can overlap");
+        let mut decision = std::pin::pin!(session.lock());
+        assert!(ready(decision.as_mut()).await.is_none());
+        let mut next = std::pin::pin!(session.read_for_poll());
+        assert!(ready(next.as_mut()).await.is_none());
+        assert!(!*session.try_read().expect("local reads still work"));
+        drop(first);
+        assert!(ready(decision.as_mut()).await.is_none());
+        drop(second);
+        assert!(ready(next.as_mut()).await.is_none());
+        let mut write = ready(decision.as_mut())
+            .await
+            .expect("decision gets a turn");
+        *write = true;
+        drop(write);
+        assert!(*ready(next.as_mut()).await.expect("poll resumes"));
     }
 }
