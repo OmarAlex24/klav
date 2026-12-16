@@ -279,6 +279,7 @@ Omar lo aceptó el 2026-11-05. Depende del ADR 0028 para el servidor del modo A 
 
 - [x] Inventario local de sincronizaciones y rotaciones, con detección de entregas pausadas y de destinos compartidos entre entornos.
 - [x] Contraste opcional de los proyectos de Vercel por equipo, ID y nombre antes del ensayo, aunque la última sincronización figure como correcta.
+- [x] Comprobación de los grupos de Northflank por proyecto, con sus posibles servicios y tareas, grupos superpuestos y bloqueos por alcance ambiguo.
 - [x] Comprobación opcional de la cuenta de cada conexión de Cloudflare y del despliegue de su Worker antes del ensayo local.
 - [x] Bloquear destinos con campos desconocidos, conexiones de producción hacia Preview y ensayos con informes que podían perder el selector de rama.
 - [x] Importación de valores por el dispositivo de confianza con revisión del destino y sin archivos en claro.

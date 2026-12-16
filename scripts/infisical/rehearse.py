@@ -11,7 +11,7 @@ from pathlib import Path
 
 from dispatch import provision, reserve
 from inventory import (MAX_REPLY, REPORT_VERSION, SCOPE, flag, identifier, label,
-                       read_json, require, scope_hold, worker_confirmed)
+                       read_json, require, scope_hold, shared_northflank_routes, worker_confirmed)
 
 # Only synthetic versions ever enter the destination. Real values and provider
 # URLs are intentionally absent from both the input contract and the transport.
@@ -133,7 +133,7 @@ def groups(report):
            for p in report["projects"]}
     require(ids and len(ids) == len(report["projects"]))
     by_source = collections.defaultdict(list)
-    held = set()
+    held = {identifier(key) for key in shared_northflank_routes(report["deliveries"])}
     seen = set()
     # Never model two different writers as independent if they could refer
     # to the same remote target. This is conservative across connections.
