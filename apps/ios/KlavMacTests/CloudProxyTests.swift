@@ -195,6 +195,8 @@ extension CloudProxyTests {
         XCTAssertNotNil(read(at: now + 300_001))
         XCTAssertNotNil(read(at: now + 1_200_000))
         XCTAssertNil(read(at: now + 1_200_001))
+        info.entitled = nil
+        XCTAssertNil(read())
         info.entitled = false
         XCTAssertNil(read())
         info.entitled = true

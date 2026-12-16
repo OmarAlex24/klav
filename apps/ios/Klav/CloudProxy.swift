@@ -53,7 +53,7 @@ struct CloudProxySection: View {
                     .font(.ui(13, relativeTo: .footnote)).foregroundStyle(Palette.gris)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if info.state == .verified, info.entitled, !info.needsAttention {
+            if info.state == .verified, !info.needsAttention {
                 TimelineView(.periodic(from: .now, by: 15)) { tick in
                     let meter = CloudTraffic(info, agent: info.agentId, fresh: problem == nil,
                                              now: Int64(tick.date.timeIntervalSince1970 * 1000))

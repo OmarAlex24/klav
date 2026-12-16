@@ -8,7 +8,7 @@ struct CloudTraffic {
     let level: Level
 
     init?(_ info: HostedProxyInfo, agent: String?, fresh: Bool, now: Int64) {
-        guard fresh, info.state == .verified, info.entitled, !info.needsAttention,
+        guard fresh, info.state == .verified, info.entitled == true, !info.needsAttention,
               let agent, !agent.isEmpty, info.agentId == agent, let report = info.traffic,
               report.reportedAtMs > 0, report.reportedAtMs <= now,
               now - report.reportedAtMs <= 1_200_000, report.resetsAtMs > now,
