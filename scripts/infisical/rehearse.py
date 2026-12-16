@@ -9,7 +9,8 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from inventory import MAX_REPLY, SCOPE, flag, identifier, label, read_json, require, worker_confirmed
+from inventory import (MAX_REPLY, REPORT_VERSION, SCOPE, flag, identifier, label,
+                       read_json, require, scope_hold, worker_confirmed)
 
 # Only synthetic versions ever enter the destination. Real values and provider
 # URLs are intentionally absent from both the input contract and the transport.
@@ -94,7 +95,7 @@ def deliver(store, target, expected, version):
 
 
 def groups(report):
-    require(report["version"] == 1 and type(report["version"]) is int)
+    require(type(report["version"]) is int and report["version"] == REPORT_VERSION)
     org = identifier(report["organizationId"])
     ids = {identifier(p["id"]): {label(e) for e in p["environments"]}
            for p in report["projects"]}
@@ -120,10 +121,8 @@ def groups(report):
             key = tuple(label(scope[k]).casefold() for k in SCOPE[provider]
                         if k in scope and not k.endswith("Name"))
             writers[(provider, key)].append(target)
-        if (not flag(route["automatic"]) or route["holds"] or provider not in SCOPE
+        if (not flag(route["automatic"]) or route["holds"] or scope_hold(provider, scope)
                 or (provider == "cloudflare-workers" and not worker_confirmed(route))
-                or (provider == "github" and (scope.get("scope"), scope.get("secretType"))
-                    != ("repository", "actions"))
                 or src["environment"].casefold() not in ("prod", "production")
                 or not all(scope.get(k) for k in SCOPE[provider])):
             held.add(target)
@@ -220,7 +219,7 @@ def main():
         print(json.dumps(result))
     except (Conflict, Unconfirmed, sqlite3.Error, TypeError, AttributeError, OSError,
             KeyError, RecursionError, ValueError, subprocess.SubprocessError):
-        sys.exit("Rehearsal could not finish. Check the inventory and review held connections.")
+        sys.exit("Rehearsal could not finish. Regenerate the inventory and review held connections.")
 
 
 if __name__ == "__main__":
