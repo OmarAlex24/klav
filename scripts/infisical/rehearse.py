@@ -9,6 +9,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
+from dispatch import provision, reserve
 from inventory import (MAX_REPLY, REPORT_VERSION, SCOPE, flag, identifier, label,
                        read_json, require, scope_hold, worker_confirmed)
 
@@ -27,6 +28,8 @@ class Unconfirmed(Exception):
 
 class LocalDestination:
     """One isolated database per rehearsal. Simulate both sides of a lost reply."""
+
+    conditional = True
 
     def __init__(self, db):
         self.db = db
@@ -75,7 +78,9 @@ class LocalDestination:
 
 
 def deliver(store, target, expected, version):
-    """Never retry an unknown result. Read back before a new attempt."""
+    """Reconcile only when the destination enforces a generation at write time."""
+    if getattr(store, "conditional", False) is not True:
+        raise Unconfirmed
     goal = (expected[0] + 1, version)
     initial = store.read(target)
     if initial == goal:
@@ -92,6 +97,33 @@ def deliver(store, target, expected, version):
     if current == expected:
         return "unchanged"
     raise Conflict
+
+
+def delayed_arrival(db, path, targets):
+    """Model a second provider which never checks the expected generation."""
+    provision(db, targets, expires=10)
+    for target in targets:
+        require(reserve(db, target, 0, SECOND, now=1))
+    # The reply was lost. A fresh worker can still read the old version.
+    with closing(sqlite3.connect(path)) as standby:
+        def observed(target):
+            return standby.execute("SELECT version FROM unconditional WHERE target=?",
+                                   (target,)).fetchone()[0]
+
+        for target in targets:
+            require(observed(target) == FIRST)
+            require(not reserve(standby, target, 0, SECOND, now=2))
+            require(not reserve(standby, target, 1, FIRST, now=2))
+
+        # The original requests arrive after the read. This target ignores
+        # generations. Seeing the new value alone cannot resolve the incident.
+        with db:
+            db.execute("UPDATE unconditional SET version=(SELECT version FROM indeterminate "
+                       "WHERE target=unconditional.target)")
+        for target in targets:
+            require(observed(target) == SECOND)
+            require(not reserve(standby, target, 1, FIRST, now=3))
+    return len(targets)
 
 
 def groups(report):
@@ -199,10 +231,12 @@ def rehearse(report, db, path):
     require(all(store.read(t) is None for t in held))
     writes, = db.execute("SELECT count(*) FROM changes").fetchone()
     require(writes == 2 * len(targets))
+    blocked = delayed_arrival(db, path, targets)
     return {"mode": "isolated", "sources": len(by_source), "destinations": len(targets),
             "held": len(held), "largestFanout": len(largest), "replayed": len(largest),
             "updates": len(targets), "rollbacks": len(targets), "revoked": len(targets),
-            "consumerStarts": 3, "liveWrites": 0}
+            "consumerStarts": 3, "liveWrites": 0,
+            "indeterminateBlocked": blocked}
 
 
 def main():
