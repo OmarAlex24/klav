@@ -1351,6 +1351,8 @@ The app has no "Active sandboxes" screen yet; `KlavCore` already has the list an
 
 ## 14. Klav Cloud's proxy (ADR 0051, layer 5)
 
+For a verified hosted agent, **Daily cloud traffic** shows the account's aggregate transfer in the current 24-hour window (ADR 0063). The Mac and iPhone share the warning at 80%, the local reset time and the explicit unlimited state. **Check again** reuses the hosted proxy check. The timer only ages the report. An expired window, a failed check or a report older than 20 minutes hides the figures.
+
 **Settings › Credential proxy** (`Klav/CloudProxy.swift`, words in `Shared/App/CloudProxyWords.swift`, shared with the Mac) shows Klav Cloud's hosted proxy when there is something to say about it. The app checks nothing itself: `KlavCore.hosted_proxy()` returns `klav-client`'s answer, which verifies the enclave's attestation and the signed manifest in `klav-core` (`nitro-attestation`) each time it is read.
 
 - **In use and attested:** the version and commit it runs, and "Stop using it".

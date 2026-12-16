@@ -186,13 +186,18 @@ extension CloudProxyTests {
         }
         XCTAssertNil(read())
         info.traffic = HostedTrafficInfo(usedBytes: 0, limitBytes: nil,
-                                        resetsAtMs: now + 600_000, reportedAtMs: now)
+                                        resetsAtMs: now + 1_500_000, reportedAtMs: now)
         XCTAssertNotNil(read())
         XCTAssertNil(read(agent: "b"))
         XCTAssertNil(read(agent: nil))
         XCTAssertNil(read(fresh: false))
         XCTAssertNil(read(at: now - 1))
-        XCTAssertNil(read(at: now + 300_001))
+        XCTAssertNotNil(read(at: now + 300_001))
+        XCTAssertNotNil(read(at: now + 1_200_000))
+        XCTAssertNil(read(at: now + 1_200_001))
+        info.entitled = false
+        XCTAssertNil(read())
+        info.entitled = true
         info.traffic?.resetsAtMs = now + 1
         XCTAssertNil(read(at: now + 1))
         info.traffic?.resetsAtMs = .max

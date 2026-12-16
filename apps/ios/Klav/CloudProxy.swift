@@ -12,6 +12,7 @@ struct CloudProxySection: View {
     @State private var notes: [String] = []
     @State private var problem: String?
     @State private var busy = false
+    @State private var checking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -52,6 +53,25 @@ struct CloudProxySection: View {
                     .font(.ui(13, relativeTo: .footnote)).foregroundStyle(Palette.gris)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if info.state == .verified, info.entitled, !info.needsAttention {
+                TimelineView(.periodic(from: .now, by: 15)) { tick in
+                    let meter = CloudTraffic(info, agent: info.agentId, fresh: problem == nil,
+                                             now: Int64(tick.date.timeIntervalSince1970 * 1000))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Daily cloud traffic").font(.ui(14, .medium, relativeTo: .subheadline))
+                        CloudTrafficReading(meter: meter)
+                        Button { Task { await load() } } label: {
+                            if checking { Text("Checking…") } else { Text("Check again") }
+                        }
+                        .buttonStyle(SecondaryButtonStyle(compact: true))
+                        .disabled(busy || checking)
+                    }
+                    .font(.ui(14, relativeTo: .footnote))
+                    .foregroundStyle(Palette.tinta)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 6)
+            }
             if info.state == .verified, let seq = info.manifestSeq {
                 Text(verbatim: "deploy/nitro/manifests/\(seq).json")
                     .font(.mono(12)).foregroundStyle(Palette.gris).textSelection(.enabled)
@@ -80,31 +100,39 @@ struct CloudProxySection: View {
                     .buttonStyle(SecondaryButtonStyle())
             }
         }
-        .disabled(busy)
+        .disabled(busy || checking)
     }
 
     private func load() async {
-        guard let service = model.service else { return }
+        guard !checking, !busy, let service = model.service, model.phase == .unlocked else { return }
+        checking = true
+        defer { checking = false }
         do {
-            info = try await service.run { core, _ in try core.hostedProxy() }
+            let current = try await service.run { core, _ in try core.hostedProxy() }
+            guard !Task.isCancelled, model.service === service, model.phase == .unlocked else { return }
+            info = current
             problem = nil
         } catch {
+            guard !Task.isCancelled, model.service === service, model.phase == .unlocked else { return }
             problem = describe(error)
         }
     }
 
     private func act(_ action: HostedProxyAction) {
-        problem = nil
+        guard !checking, !busy, let service = model.service else { return }
+        busy = true
         Task {
-            guard let service = model.service else { return }
-            guard await model.confirmPresence(CloudProxyWords.reasonFor(action)) else { return }
-            busy = true
             defer { busy = false }
+            guard await model.confirmPresence(CloudProxyWords.reasonFor(action)),
+                  model.service === service, model.phase == .unlocked else { return }
+            problem = nil
             do {
                 let outcome = try await service.run { core, _ in try core.hostedProxyAct(action: action) }
+                guard model.service === service, model.phase == .unlocked else { return }
                 info = outcome.info
                 notes = outcome.notes.map { AgentText.line($0, max: 300) }
             } catch {
+                guard model.service === service, model.phase == .unlocked else { return }
                 problem = describe(error)
             }
         }
