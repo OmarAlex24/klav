@@ -99,11 +99,24 @@ def deliver(store, target, expected, version):
     raise Conflict
 
 
+def online(challenge):
+    """A trusted fixture answering only this attempt."""
+    return challenge
+
+
 def delayed_arrival(db, path, targets):
     """Model a second provider which never checks the expected generation."""
     provision(db, targets, expires=10)
+    # There is a valid approval but no trusted device can confirm it now.
+    # Even a restarted consumer must see the last verified version.
     for target in targets:
-        require(reserve(db, target, 0, SECOND, now=1))
+        require(not reserve(db, target, 0, SECOND, confirm=None, clock=lambda: 0))
+    require(db.execute("SELECT count(*) FROM indeterminate").fetchone() == (0,))
+    check_consumer(path, (0, FIRST), len(targets), unconditional=True)
+
+    # A separate explicit attempt with a fresh confirmation.
+    for target in targets:
+        require(reserve(db, target, 0, SECOND, confirm=online, clock=lambda: 1))
     # The reply was lost. A fresh worker can still read the old version.
     with closing(sqlite3.connect(path)) as standby:
         def observed(target):
@@ -112,8 +125,8 @@ def delayed_arrival(db, path, targets):
 
         for target in targets:
             require(observed(target) == FIRST)
-            require(not reserve(standby, target, 0, SECOND, now=2))
-            require(not reserve(standby, target, 1, FIRST, now=2))
+            require(not reserve(standby, target, 0, SECOND, confirm=online, clock=lambda: 2))
+            require(not reserve(standby, target, 1, FIRST, confirm=online, clock=lambda: 2))
 
         # The original requests arrive after the read. This target ignores
         # generations. Seeing the new value alone cannot resolve the incident.
@@ -122,7 +135,7 @@ def delayed_arrival(db, path, targets):
                        "WHERE target=unconditional.target)")
         for target in targets:
             require(observed(target) == SECOND)
-            require(not reserve(standby, target, 1, FIRST, now=3))
+            require(not reserve(standby, target, 1, FIRST, confirm=online, clock=lambda: 3))
     return len(targets)
 
 
@@ -168,19 +181,24 @@ def groups(report):
     return {key: value for key, value in active.items() if value}, held
 
 
-def check_consumer(path, expected, count):
+def check_consumer(path, expected, count, *, unconditional=False):
     # Start a new process without inherited credentials or provider clients.
     # It sees only the synthetic table through a read-only database connection.
     probe = """
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1], uri=True) as db:
-    total, matching = db.execute(
-        "SELECT count(*),sum(generation=? AND version=? AND local_override='preserve') "
-        "FROM deployed", tuple(map(int, sys.argv[2:4]))).fetchone()
+    if sys.argv[5] == "unconditional":
+        total, matching = db.execute(
+            "SELECT count(*),sum(version=?) FROM unconditional", (int(sys.argv[3]),)).fetchone()
+    else:
+        total, matching = db.execute(
+            "SELECT count(*),sum(generation=? AND version=? AND local_override='preserve') "
+            "FROM deployed", tuple(map(int, sys.argv[2:4]))).fetchone()
 sys.exit(0 if total == matching == int(sys.argv[4]) else 1)
 """
     subprocess.run([sys.executable, "-I", "-S", "-c", probe, path.as_uri() + "?mode=ro",
-                    *map(str, expected), str(count)], env={}, timeout=10, check=True,
+                    *map(str, expected), str(count), "unconditional" if unconditional else "conditional"],
+                   env={}, timeout=10, check=True,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -235,7 +253,7 @@ def rehearse(report, db, path):
     return {"mode": "isolated", "sources": len(by_source), "destinations": len(targets),
             "held": len(held), "largestFanout": len(largest), "replayed": len(largest),
             "updates": len(targets), "rollbacks": len(targets), "revoked": len(targets),
-            "consumerStarts": 3, "liveWrites": 0,
+            "consumerStarts": 4, "liveWrites": 0, "offlinePreserved": len(targets),
             "indeterminateBlocked": blocked}
 
 

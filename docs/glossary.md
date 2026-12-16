@@ -41,6 +41,7 @@ When the UI and the code disagree, prose follows the UI and identifiers are quot
 | palabras de la cuenta | account words | UI "Account words" |
 | las 6 palabras / palabras de emparejamiento | the six words / pairing words | code `pairing_words`, `pairing_code` |
 | dispositivo | device | UI |
+| dispositivo de confianza | trusted device | An enrolled device that can confirm a specific delivery attempt (ADR 0065, proposed). |
 | añadir un dispositivo (con un QR) | add a device (with a QR code) | ADR 0029 |
 | Iniciar sesión con otro dispositivo | Sign in with another device | UI, ADR 0029 §9: the new device's side (mode A shows its code, "Scan a code" or "Paste a code" is mode B) |
 | No soy yo | Not me | UI, ADR 0029 §2: on the new device, drops the received package and its Secret Key |

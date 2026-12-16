@@ -285,6 +285,7 @@ Omar lo aceptó el 2026-11-05. Depende del ADR 0028 para el servidor del modo A 
 - [x] Importación de valores por el dispositivo de confianza con revisión del destino y sin archivos en claro.
 - [x] Ensayo local de entrega, reintento, revocación y recuperación con versiones de prueba en SQLite. Falta comprobar cada conector en su plataforma.
 - [x] Ensayo local de una escritura tardía sin control de versión y de dos emisores en competencia. El [diseño de entrega sin Mac](decisiones/0065-hosted-environment-delivery.md) sigue en revisión.
+- [x] Comprobar en el ensayo local que, si ningún dispositivo de confianza confirma el intento, un consumidor nuevo sigue leyendo la última versión verificada. El protocolo de confirmación sigue pendiente.
 - [ ] Conectores de Northflank, Railway, Vercel, GitHub y Cloudflare Workers con permisos por destino y ejecución sin la Mac.
 - [ ] Identidades de GitHub Actions para PR y despliegue por separado, con la decisión que reserva el ADR 0038 §3.7.
 - [ ] Rotaciones de R2 y OpenRouter con comprobación de los consumidores y recuperación.
