@@ -153,6 +153,14 @@ final class AppModel: ObservableObject {
     @Published private(set) var secretRequests: [SecretRequestItem] = []
     /// What the person changed on each pending task card, by task ID.
     @Published private(set) var taskEdits: [String: TaskEdits] = [:]
+    /// The task decisions under way, by task ID: Face ID, then the server.
+    @Published private(set) var taskDecisions: [String: TaskDecision] = [:]
+    /// Moves when the requests are forgotten (locked, signed out): a
+    /// decision answered after that shows nothing.
+    private var requestsEpoch = 0
+    /// Moves with each task decided here: a list of tasks read before it
+    /// is not shown.
+    private var decisionsLanded = 0
     /// The account's agents by ID (names for the sites they added, pairing
     /// words for the cards).
     @Published private(set) var knownAgents: [String: AgentItem] = [:]
@@ -567,6 +575,8 @@ final class AppModel: ObservableObject {
     /// Drops the agents' requests, the tasks and what the person changed
     /// on them.
     private func forgetRequests() {
+        requestsEpoch += 1
+        taskDecisions = [:]
         approvals = []
         registrations = []
         tasks = []
@@ -875,6 +885,7 @@ final class AppModel: ObservableObject {
     /// the last list.
     func loadRequests() async {
         guard let service, phase == .unlocked, !readOnly else { return }
+        let epoch = requestsEpoch
         var loaded = true
         var listed: [DevAgentInfo]?
         do {
@@ -882,10 +893,11 @@ final class AppModel: ObservableObject {
                 (try core.approvals(), try core.devAgents())
             }
             // Locked while the server answered: show nothing of it.
-            guard phase == .unlocked else { return }
+            guard epoch == requestsEpoch, phase == .unlocked else { return }
             received(approvals: pending, agents: agents.map(\.agent))
             listed = agents
         } catch KlavError.Locked {
+            guard epoch == requestsEpoch else { return }
             lock()
             return
         } catch {
@@ -896,9 +908,10 @@ final class AppModel: ObservableObject {
         // when the server didn't answer, so an ended pause leaves the screen.
         do {
             let paused = try await service.run { core, _ in try core.agentsPaused() }
-            guard phase == .unlocked else { return }
+            guard epoch == requestsEpoch, phase == .unlocked else { return }
             if let listed { received(agents: listed, pauses: paused) } else { keep(paused) }
         } catch KlavError.Locked {
+            guard epoch == requestsEpoch else { return }
             lock()
             return
         } catch {
@@ -906,13 +919,17 @@ final class AppModel: ObservableObject {
         }
         // This iPhone's own record: also offline, and it may resume a key
         // change after the unlock.
+        guard epoch == requestsEpoch else { return }
         await loadRevocations()
+        guard epoch == requestsEpoch, taskDecisions.isEmpty else { return }
         // Apart: a server without tasks must not hide the approvals.
         do {
+            let landed = decisionsLanded
             let list = try await service.run { core, _ in try core.tasks() }
-            guard phase == .unlocked else { return }
-            showTasks(list)
+            guard epoch == requestsEpoch, phase == .unlocked else { return }
+            if landed == decisionsLanded { showTasks(list) }
         } catch KlavError.Locked {
+            guard epoch == requestsEpoch else { return }
             lock()
             return
         } catch {
@@ -922,16 +939,18 @@ final class AppModel: ObservableObject {
         // Secret requests (ADR 0046): separate so older servers do not hide approvals/tasks.
         do {
             let list = try await service.run { core, _ in try core.secretRequests() }
-            guard phase == .unlocked else { return }
+            guard epoch == requestsEpoch, phase == .unlocked else { return }
             let now = Int64(Date().timeIntervalSince1970 * 1000)
             let pending = list.filter { $0.status == "pending" && $0.expiresAt > now }
             if pending != secretRequests { secretRequests = pending }
         } catch KlavError.Locked {
+            guard epoch == requestsEpoch else { return }
             lock()
             return
         } catch {
             appLog.error("secret requests: \(describe(error), privacy: .private)")
         }
+        guard epoch == requestsEpoch else { return }
         if loaded { settleRoute() }
     }
 
@@ -1073,27 +1092,56 @@ final class AppModel: ObservableObject {
     /// or denies it (nothing asked).
     func decideTask(_ card: TaskItem, approve: Bool) async throws {
         guard let service else { return }
-        let edits = taskEdits[card.id] ?? TaskEdits()
-        let choice: TaskChoiceInput?
-        if approve {
-            guard edits.anyChecked(card) else { throw RequestError.nothingChecked }
-            guard await confirmPresence(String(localized: "Approve \(card.agent)’s task")) else {
-                throw RequestError.notConfirmed
+        try await decideTask(card, approve: approve, confirm: confirmPresence) { id, approve, choice, digest in
+            try await service.run { core, _ in
+                try TaskDecision.settle(id) {
+                    try core.decideTask(id: id, approve: approve, choice: choice, requestDigest: digest)
+                } tasks: {
+                    try core.tasks()
+                }
             }
-            choice = edits.choice(for: card)
-        } else {
-            choice = nil
         }
+    }
+
+    /// Sends a task decision: ID, approve, the person's choice, digest.
+    typealias SendTaskDecision = @MainActor (String, Bool, TaskChoiceInput?, String) async throws -> TaskDecision.Outcome
+
+    /// `decideTask` with its Face ID and its call to the core, which the
+    /// tests replace. The card says which of the two it waits for, and
+    /// nothing is sent for a card the lock or a sign-out took away.
+    func decideTask(_ card: TaskItem, approve: Bool, confirm: @MainActor (String) async -> Bool,
+                    send: SendTaskDecision) async throws {
         let id = card.id
-        let digest = card.requestDigest
-        let decided = try await service.run { core, _ in
-            try core.decideTask(id: id, approve: approve, choice: choice, requestDigest: digest)
+        // One decision per task at a time, whatever the card shows.
+        guard taskDecisions[id] == nil else { return }
+        let edits = taskEdits[id] ?? TaskEdits()
+        if approve, !edits.anyChecked(card) { throw RequestError.nothingChecked }
+        let epoch = requestsEpoch
+        taskDecisions[id] = TaskDecision(approve: approve, step: approve ? .confirming : .sending)
+        defer { if epoch == requestsEpoch { taskDecisions[id] = nil } }
+        if approve {
+            let confirmed = await confirm(String(localized: "Approve \(card.agent)’s task"))
+            guard epoch == requestsEpoch else { return }
+            guard confirmed else { throw RequestError.notConfirmed }
+            taskDecisions[id]?.step = .sending
         }
+        let outcome: TaskDecision.Outcome
+        do {
+            outcome = try await send(id, approve, approve ? edits.choice(for: card) : nil, card.requestDigest)
+        } catch {
+            // Locked or signed out meanwhile: nothing of it shows.
+            guard epoch == requestsEpoch else { return }
+            throw error
+        }
+        guard epoch == requestsEpoch else { return }
+        // A list read before this answer must not bring the card back.
+        decisionsLanded += 1
         taskEdits[id] = nil
         tasks.removeAll { $0.id == id }
-        if decided.status == "approved" { tasks.append(decided) }
-        show(Toast(text: approve ? String(localized: "Task approved. \(card.agent) can start.") : String(localized: "Task denied.")))
-        await loadRequests()
+        if case .running(let task) = outcome { tasks.append(task) }
+        show(Toast(text: TaskDecision.said(outcome, approve: approve, agent: card.agent)))
+        // Read again without anyone waiting on it.
+        Task { await loadRequests() }
     }
 
     /// «Add to the task» (after Face ID): the next revision of the running

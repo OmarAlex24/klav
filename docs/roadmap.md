@@ -238,6 +238,7 @@ Omar lo aceptó el 2026-11-05, con Sparkle para las actualizaciones. Es el sexto
 - [x] `Shared/` para macOS: las vistas comunes de iOS y el protocolo del motor, sin cambios visibles en iOS
 - [x] `KlavFFI` con la rebanada `aarch64-apple-darwin`, `DaemonEngine` sobre `klav-daemon::client` (con la prueba contra un `klavd` real), el registro (`KlavCore::sign_up`) y `DeviceKind::Macos`
 - [x] App con barra de menús y ventana: desbloqueo con Touch ID por `klavd`, bóveda, ficha, aprobaciones, tareas, agentes y salud; [`docs/macos.md`](macos.md)
+- [x] Al decidir una tarea, el iPhone distingue Face ID del envío y el Mac evita acumular lecturas. Si se pierde la respuesta, ambas apps comprueban el estado de la tarea antes de avisar.
 - [x] Con una conexión lenta, las consultas periódicas de Solicitudes, Agentes y Sentinel respetan el turno de una decisión pendiente en `klavd`. Las lecturas locales de la bóveda siguen disponibles mientras termina la consulta anterior.
 - [x] Instalación desde la app: `klavd` como LaunchAgent (`SMAppService`), la CLI en el PATH, los *hosts* de los navegadores (con Dia y la detección de otras instalaciones), la extensión y desinstalar
 - [x] DMG firmado con Developer ID, notarizado y grapado (`scripts/macos/build-app.sh`), dentro del presupuesto de tamaño, y las actualizaciones con Sparkle (firma EdDSA y Team ID)

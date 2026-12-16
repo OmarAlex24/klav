@@ -6,6 +6,8 @@ import SwiftUI
 protocol RequestsModel: ObservableObject {
     /// What the person changed on each pending task card, by task ID.
     var taskEdits: [String: TaskEdits] { get }
+    /// The task decisions under way on this device, by task ID.
+    var taskDecisions: [String: TaskDecision] { get }
     /// "Waiting for Face ID…" or "Waiting for Touch ID…".
     var waitingForPresence: String { get }
     func decide(_ approval: ApprovalItem, approve: Bool, leaseMinutes: UInt32) async throws
@@ -743,11 +745,11 @@ struct PendingTaskCard<Model: RequestsModel>: View {
     let card: TaskItem
     var highlighted = false
 
-    @State private var busy = false
     @State private var problem: String?
 
     var body: some View {
         let edits = model.taskEdits[card.id] ?? TaskEdits()
+        let decision = model.taskDecisions[card.id]
         AgentCard(highlighted: highlighted) {
             AgentMark(text: "\(card.agent) asks for a task")
                 .accessibilityAddTraits(.isHeader)
@@ -790,16 +792,22 @@ struct PendingTaskCard<Model: RequestsModel>: View {
 
             if let problem { Notice(text: problem).padding(.top, 4) }
             Flow(spacing: 8) {
-                Button(busy ? model.waitingForPresence : String(localized: "Approve")) { decide(approve: true) }
+                Button(label(String(localized: "Approve"), approve: true, decision)) { decide(approve: true) }
                     .buttonStyle(PrimaryButtonStyle(compact: true))
-                Button("Deny") { decide(approve: false) }
+                Button(label(String(localized: "Deny"), approve: false, decision)) { decide(approve: false) }
                     .buttonStyle(SecondaryButtonStyle(compact: true))
             }
             .padding(.top, 6)
         }
-        .disabled(busy)
+        .disabled(decision != nil)
         // A box ticked again answers "check at least one permission".
         .onChange(of: model.taskEdits[card.id]) { _, _ in problem = nil }
+    }
+
+    /// The pressed button says what its decision is waiting for.
+    private func label(_ idle: String, approve: Bool, _ decision: TaskDecision?) -> String {
+        guard let decision, decision.approve == approve else { return idle }
+        return TaskWords.progress(decision, presence: model.waitingForPresence)
     }
 
     private func decide(approve: Bool) {
@@ -808,14 +816,12 @@ struct PendingTaskCard<Model: RequestsModel>: View {
             problem = RequestError.nothingChecked.userMessage
             return
         }
-        busy = true
         Task {
             do {
                 try await model.decideTask(card, approve: approve)
             } catch {
                 problem = describeRequest(error)
             }
-            busy = false
         }
     }
 }
