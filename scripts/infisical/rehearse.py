@@ -9,7 +9,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from inventory import MAX_REPLY, SCOPE, flag, identifier, label, read_json, require
+from inventory import MAX_REPLY, SCOPE, flag, identifier, label, read_json, require, worker_confirmed
 
 # Only synthetic versions ever enter the destination. Real values and provider
 # URLs are intentionally absent from both the input contract and the transport.
@@ -121,7 +121,7 @@ def groups(report):
                         if k in scope and not k.endswith("Name"))
             writers[(provider, key)].append(target)
         if (not flag(route["automatic"]) or route["holds"] or provider not in SCOPE
-                or provider == "cloudflare-workers"
+                or (provider == "cloudflare-workers" and not worker_confirmed(route))
                 or (provider == "github" and (scope.get("scope"), scope.get("secretType"))
                     != ("repository", "actions"))
                 or src["environment"].casefold() not in ("prod", "production")

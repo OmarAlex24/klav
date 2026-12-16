@@ -44,3 +44,17 @@ Use the second command only after the first succeeds and you have reviewed the n
 | `vercel-scope-unconfirmed` | Review a different team, unsupported scope, missing identifier or environment other than production separately. |
 
 These checks only add holds. A matching project still needs review of access, actual consumers, overrides and recovery. Never substitute a project by name.
+
+## Confirm Cloudflare Workers before rehearsing
+
+Use a trusted Wrangler installation with a current interactive login. Confirm the expected account ID independently. Pass it as 32 lowercase hexadecimal characters. You can combine this option with `--vercel-team`.
+
+```sh
+python3 -B scripts/infisical/inventory.py --org "Example" --cloudflare-account "$ACCOUNT_ID" --out "$HOME/infisical-workers.json"
+```
+
+The sync names the script. Its [Cloudflare connection](https://infisical.com/docs/integrations/app-connections/cloudflare) supplies the account. The check reads that connection's sanitized metadata, checks its ID, organization and project scope, and compares the account to the ID you supplied. Only a match can trigger a [Wrangler deployment lookup](https://developers.cloudflare.com/workers/wrangler/commands/workers/#deployments-list) by exact script name in that account. The CLI runs in an empty directory without inherited API tokens or endpoint overrides. It needs permission to list deployments. A failed lookup or inconsistent response stops this inventory before it writes a report.
+
+A matching Worker with a single version receiving all traffic in the latest deployment gets a `workerCheck` record of the IDs in the private report. Only this evidence clears `confirm-worker-account` for a local rehearsal. The check leaves pauses, competing writers and other holds in effect. A missing account match, an unknown selector, no deployments or split traffic keeps the Worker out of the rehearsal. Older reports keep their previous behavior.
+
+Review the report before running `rehearse.py`. The record describes one observation. It does not verify the Worker's bindings, test delivery to Cloudflare or authorize a write. Recheck the account and deployment before making a separate decision about a live connection.
