@@ -4,8 +4,8 @@
 
 mod common;
 
-use std::net::TcpListener;
 use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
 
 use common::ServerProcess;
 use klav_client::agents::AgentView;
@@ -91,9 +91,9 @@ async fn unlock(home: &Home) -> (DaemonStatus, Vec<String>) {
         .expect("unlock")
 }
 
-/// Replaces the server with one that accepts connections and never
-/// answers.
-fn hang(server: &mut ServerProcess) {
+/// Keep the connections in the listen queue without replying. The test
+/// can accept them to observe when each request reaches the network.
+async fn hang(server: &mut ServerProcess) -> TcpListener {
     let port: u16 = server
         .url
         .rsplit(':')
@@ -101,13 +101,9 @@ fn hang(server: &mut ServerProcess) {
         .and_then(|p| p.parse().ok())
         .expect("port");
     server.stop();
-    let listener = TcpListener::bind(("127.0.0.1", port)).expect("same port");
-    std::thread::spawn(move || {
-        let mut held = Vec::new();
-        for stream in listener.incoming() {
-            held.push(stream);
-        }
-    });
+    TcpListener::bind(("127.0.0.1", port))
+        .await
+        .expect("same port")
 }
 
 async fn quick<T>(f: impl std::future::Future<Output = T>) -> T {
@@ -126,7 +122,7 @@ async fn status_and_lock_do_not_wait_for_a_server_that_hangs() {
     let (status, _) = unlock(&home).await;
     assert!(status.unlocked);
 
-    hang(&mut server);
+    let _listener = hang(&mut server).await;
 
     let stuck_home = home.clone();
     let stuck = tokio::spawn(async move {
@@ -237,7 +233,7 @@ async fn a_network_read_stuck_on_the_network_holds_up_no_local_reads() {
     let (status, _) = unlock(&home).await;
     assert!(status.unlocked);
 
-    hang(&mut server);
+    let _listener = hang(&mut server).await;
     let stuck_home = home.clone();
     let stuck = tokio::spawn(async move {
         client(&stuck_home)
@@ -287,7 +283,7 @@ async fn a_writer_waiting_behind_a_network_read_holds_up_no_local_reads() {
     let (status, _) = unlock(&home).await;
     assert!(status.unlocked);
 
-    hang(&mut server);
+    let listener = hang(&mut server).await;
     let stuck_home = home.clone();
     let stuck = tokio::spawn(async move {
         client(&stuck_home)
@@ -295,22 +291,42 @@ async fn a_writer_waiting_behind_a_network_read_holds_up_no_local_reads() {
             .call::<Vec<AgentView>>(Request::Agents)
             .await
     });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (_first, _) = quick(listener.accept()).await.expect("first network read");
     assert!(!stuck.is_finished(), "the agents read waits on the server");
 
-    // A writer queues behind the shared network read. It must not become a
-    // barrier for later shared reads, even though it arrived first.
+    // A writer queues behind the shared network read. Local reads bypass
+    // it, but another poll of Requests must not extend its wait.
     let writer_home = home.clone();
     let writer = tokio::spawn(async move {
         client(&writer_home)
             .await
-            .call::<SyncReport>(Request::Sync)
+            .call::<serde_json::Value>(Request::DecideTask {
+                task: "0a0b0c".into(),
+                approve: true,
+                digest: "00".repeat(32),
+                choice: Default::default(),
+                password: None,
+            })
             .await
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
         !writer.is_finished(),
         "the writer waits for the network read"
+    );
+
+    let poll_home = home.clone();
+    let poll = tokio::spawn(async move {
+        client(&poll_home)
+            .await
+            .call::<serde_json::Value>(Request::SecretRequests { all: false })
+            .await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), listener.accept())
+            .await
+            .is_err(),
+        "a new poll reached the server ahead of a waiting writer"
     );
 
     for _ in 0..3 {
@@ -342,6 +358,8 @@ async fn a_writer_waiting_behind_a_network_read_holds_up_no_local_reads() {
     assert_eq!(err.code, ErrorCode::Locked);
     let err = quick(writer).await.expect("join").expect_err("cancelled");
     assert_eq!(err.code, ErrorCode::Locked);
+    let err = quick(poll).await.expect("join").expect_err("cancelled");
+    assert_eq!(err.code, ErrorCode::Locked);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -354,7 +372,7 @@ async fn a_background_sync_stuck_on_the_network_holds_up_nothing_and_locking_sto
     let (status, _) = unlock(&home).await;
     assert!(status.unlocked && !status.syncing);
 
-    hang(&mut server);
+    let _listener = hang(&mut server).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     // The copy is stale: the read answers from it and starts a sync in the
     // background (ADR 0026), which then waits on the server.
