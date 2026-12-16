@@ -279,6 +279,7 @@ Omar lo aceptó el 2026-11-05. Depende del ADR 0028 para el servidor del modo A 
 
 - [x] Inventario local de sincronizaciones y rotaciones, con detección de entregas pausadas y de destinos compartidos entre entornos.
 - [x] Contraste opcional de los proyectos de Vercel por equipo, ID y nombre antes del ensayo, aunque la última sincronización figure como correcta.
+- [x] Comprobación opcional de la cuenta de cada conexión de Cloudflare y del despliegue de su Worker antes del ensayo local.
 - [x] Importación de valores por el dispositivo de confianza con revisión del destino y sin archivos en claro.
 - [x] Ensayo local de entrega, reintento, revocación y recuperación con versiones de prueba en SQLite. Falta comprobar cada conector en su plataforma.
 - [ ] Conectores de Northflank, Railway, Vercel, GitHub y Cloudflare Workers con permisos por destino y ejecución sin la Mac.

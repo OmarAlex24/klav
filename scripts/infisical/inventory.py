@@ -15,6 +15,8 @@ import uuid
 
 HOST = "app.infisical.com"
 MAX_REPLY = 8 * 1024 * 1024
+WORKER_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+CLOUDFLARE_ACCOUNT = re.compile(r"[a-f0-9]{32}")
 # These fields identify the destination on a review screen. Never serialize
 # arbitrary provider configuration, descriptions, job output or error messages.
 SCOPE = {
@@ -58,10 +60,18 @@ def flag(value):
 
 
 def fetch(token, resource, project):
+    return get_metadata(token, resource + "?projectId=" + identifier(project))
+
+
+def worker_connection(token, connection_id):
+    return get_metadata(token, "v1/app-connections/cloudflare/" + identifier(connection_id))
+
+
+def get_metadata(token, resource):
     connection = http.client.HTTPSConnection(HOST, timeout=20)
     try:
         # Pinned origin, no redirects, inherited proxy or caller-provided URL.
-        connection.request("GET", "/api/" + resource + "?projectId=" + identifier(project),
+        connection.request("GET", "/api/" + resource,
                            headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
         response = connection.getresponse()
         require(response.status == 200)
@@ -114,6 +124,8 @@ def delivery(project, item):
         holds.append("check-github-scope")
     if provider == "cloudflare-workers":
         holds.append("confirm-worker-account")
+        if set(cfg) != {"scriptId"} or not WORKER_NAME.fullmatch(scope.get("scriptId", "")):
+            holds.append("check-worker-scope")
     if item["syncStatus"] != "succeeded":
         holds.append("last-delivery-unconfirmed")
     opts = item["syncOptions"]
@@ -232,7 +244,89 @@ def check_vercel(report, team, get):
                     route["holds"].append("vercel-project-renamed")
 
 
-def discover(org):
+def worker_deployments(account, script):
+    """Use the operator's Wrangler login in an empty directory, never an inherited API token."""
+    require(CLOUDFLARE_ACCOUNT.fullmatch(account) and WORKER_NAME.fullmatch(script))
+    exe = shutil.which("wrangler")
+    require(exe and os.path.isabs(exe))
+    with tempfile.TemporaryDirectory() as work:
+        env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR") if key in os.environ}
+        env.update(CI="true", WRANGLER_SEND_METRICS="false", WRANGLER_LOG_PATH=work,
+                   CLOUDFLARE_ACCOUNT_ID=account)
+        result = subprocess.run([exe, "deployments", "list", "--name", script, "--json"],
+                                cwd=work, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=45, check=True)
+        return read_json(result.stdout)
+
+
+def latest_worker_deployment(reply):
+    require(isinstance(reply, list))
+    by_time = {}
+    seen = set()
+    for row in reply:
+        key = identifier(row["id"])
+        stamp = datetime.datetime.fromisoformat(label(row["created_on"]).replace("Z", "+00:00"))
+        require(stamp.tzinfo is not None and stamp not in by_time and key not in seen)
+        seen.add(key)
+        by_time[stamp] = key, row["versions"]
+    if not by_time:
+        return None
+    key, versions = by_time[max(by_time)]
+    require(isinstance(versions, list))
+    if len(versions) != 1 or versions[0]["percentage"] != 100:
+        return None
+    return key, identifier(versions[0]["version_id"])
+
+
+def worker_confirmed(route):
+    """Old reports and a cleared hold alone cannot enable a Worker rehearsal."""
+    record = route.get("workerCheck")
+    try:
+        return (isinstance(record, dict)
+                and bool(CLOUDFLARE_ACCOUNT.fullmatch(record["accountId"]))
+                and record["scriptId"] == route["target"]["scriptId"]
+                and bool(WORKER_NAME.fullmatch(record["scriptId"]))
+                and identifier(record["connectionId"]) == identifier(route["connectionId"])
+                and identifier(record["deploymentId"]) == record["deploymentId"]
+                and identifier(record["versionId"]) == record["versionId"])
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def check_workers(report, account, lookup, deployments):
+    """Confirm the sync's own connection and a deployment in the specified account."""
+    require(CLOUDFLARE_ACCOUNT.fullmatch(account))
+    routes = [r for r in report["deliveries"] if r["destination"] == "cloudflare-workers"]
+    require(routes)
+    connections = {}
+    for route in routes:
+        holds = route["holds"]
+        require("confirm-worker-account" in holds and "workerCheck" not in route)
+        script = route["target"].get("scriptId", "")
+        if "check-worker-scope" in holds:
+            continue
+        require(WORKER_NAME.fullmatch(script))
+        cid = identifier(route["connectionId"])
+        if cid not in connections:
+            meta = lookup(cid)["appConnection"]
+            require(identifier(meta["id"]) == cid and identifier(meta["orgId"]) == report["organizationId"]
+                    and meta["app"] == "cloudflare" and meta["method"] == "api-token"
+                    and set(meta["credentials"]) == {"accountId"})
+            connections[cid] = meta["projectId"], label(meta["credentials"]["accountId"])
+        project, owner = connections[cid]
+        require(project is None or identifier(project) == route["source"]["projectId"])
+        if owner != account:
+            continue
+        active = latest_worker_deployment(deployments(account, script))
+        if active is None:
+            continue
+        route["workerCheck"] = dict(accountId=account, scriptId=script, connectionId=cid,
+                                    deploymentId=active[0], versionId=active[1])
+        holds.remove("confirm-worker-account")
+
+
+def discover(org, cloudflare_account=None):
     exe = shutil.which("infisical")
     require(exe and os.path.isabs(exe))
     with tempfile.TemporaryDirectory() as work:
@@ -245,7 +339,11 @@ def discover(org):
         projects = read_json(cli("sm", "projects", "list", "-o", "json"))
         token = cli("user", "get", "token", "--plain").decode("ascii").strip()
         require(token and not any(c.isspace() for c in token))
-        return inventory(projects, lambda resource, pid: fetch(token, resource, pid))
+        report = inventory(projects, lambda resource, pid: fetch(token, resource, pid))
+        if cloudflare_account is not None:
+            check_workers(report, cloudflare_account, lambda cid: worker_connection(token, cid),
+                          worker_deployments)
+        return report
 
 
 def main():
@@ -253,9 +351,10 @@ def main():
     parser.add_argument("--org", required=True, help="Infisical Cloud organization name or ID")
     parser.add_argument("--out", required=True, help="New local report path (private metadata)")
     parser.add_argument("--vercel-team", help="Also check production project IDs against this Vercel team ID")
+    parser.add_argument("--cloudflare-account", help="Confirm Worker deployments in this Cloudflare account ID")
     args = parser.parse_args()
     try:
-        report = discover(args.org)
+        report = discover(args.org, args.cloudflare_account)
         if args.vercel_team is not None:
             check_vercel(report, args.vercel_team, vercel_projects)
         data = json.dumps(report, indent=2, ensure_ascii=True) + "\n"
@@ -264,6 +363,9 @@ def main():
         if args.vercel_team is not None:
             routes = [r for r in report["deliveries"] if r["destination"] == "vercel"]
             print(f"Vercel: {sum(bool(r['holds']) for r in routes)} of {len(routes)} routes have holds.")
+        if args.cloudflare_account is not None:
+            workers = [r for r in report["deliveries"] if r["destination"] == "cloudflare-workers"]
+            print(f"Cloudflare: {sum(map(worker_confirmed, workers))} of {len(workers)} Workers confirmed.")
         print(f"{len(report['projects'])} projects, {len(report['deliveries'])} syncs, "
               f"{len(report['rotations'])} rotations. Review only. No changes applied.")
     except FileExistsError:
