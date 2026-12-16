@@ -170,12 +170,42 @@ pub struct HostedRegistrationProof {
 /// §3.5): in [`AgentMe::hosted_proxy`] for the hosted proxy's own agents,
 /// and the answer of `GET /v1/account/hosted-proxy`. An older server
 /// never sends it and answers that route `404`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedProxyStatus {
     /// The operator turned the hosted proxy on for this account
     /// (`klav-server hosted-proxy enable`). While it is `false` the hosted
     /// proxy serves nothing for the account.
     pub entitled: bool,
+    /// Only in `GET /v1/agent/me`, to a hosted agent of an entitled account
+    /// the operator set a daily traffic limit for (ADR 0063 §2). Absent, and
+    /// anything that isn't exactly a limit (read on its own, so it never
+    /// makes the rest unreadable), the enclave enforces its default.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::hosted_traffic::lenient_limit"
+    )]
+    pub daily_traffic: Option<crate::hosted_traffic::HostedTrafficLimit>,
+    /// Only in `GET /v1/account/hosted-proxy`: the last usage report of
+    /// each active hosted agent of the session's account (ADR 0063 §4).
+    /// Advisory. An entry that doesn't parse is dropped.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::hosted_traffic::lenient_usages"
+    )]
+    pub traffic: Vec<crate::hosted_traffic::HostedTrafficUsage>,
+}
+
+impl HostedProxyStatus {
+    /// `{entitled}` alone, as every answer before ADR 0063.
+    #[must_use]
+    pub fn entitled(entitled: bool) -> Self {
+        Self {
+            entitled,
+            ..Self::default()
+        }
+    }
 }
 
 /// Response to [`RegisterAgent`]: the same for every e-mail, so the
@@ -3988,10 +4018,111 @@ mod tests {
         let mut with = me;
         with["hosted_proxy"] = serde_json::json!({ "entitled": true, "plan": "beta" });
         let parsed: AgentMe = serde_json::from_value(with).expect("unknown keys inside are fine");
+        assert_eq!(parsed.hosted_proxy, Some(HostedProxyStatus::entitled(true)));
+    }
+
+    /// ADR 0063 §2: the daily limit is read on its own. Anything that isn't
+    /// exactly a limit reads as absent (the enclave's default), never as
+    /// unlimited, and never makes the rest of `me` unreadable.
+    #[test]
+    fn a_daily_traffic_limit_is_read_on_its_own_and_never_widens() {
+        use crate::hosted_traffic::HostedTrafficLimit;
+        let me = |daily: serde_json::Value| {
+            serde_json::json!({
+                "id": AgentId::generate(),
+                "name": "proxy",
+                "status": "active",
+                "account_id": AccountId::generate(),
+                "account_public_identity": Blob::new(vec![1; 66]),
+                "gone_issuers": [AgentId::generate()],
+                "hosted_proxy": { "entitled": true, "daily_traffic": daily },
+            })
+        };
+        let read = |daily: serde_json::Value| {
+            let parsed: AgentMe = serde_json::from_value(me(daily)).expect("me still reads");
+            assert_eq!(parsed.gone_issuers.len(), 1, "the rest of me is intact");
+            let hosted = parsed.hosted_proxy.expect("hosted_proxy");
+            assert!(hosted.entitled);
+            hosted.daily_traffic
+        };
         assert_eq!(
-            parsed.hosted_proxy,
-            Some(HostedProxyStatus { entitled: true })
+            read(serde_json::json!({"unlimited": true})),
+            Some(HostedTrafficLimit::Unlimited)
         );
+        assert_eq!(
+            read(serde_json::json!({"limit_bytes": 21_474_836_480_u64})),
+            Some(HostedTrafficLimit::Bytes(21_474_836_480))
+        );
+        for unreadable in [
+            serde_json::json!(null),
+            serde_json::json!("unlimited"),
+            serde_json::json!(true),
+            serde_json::json!(0),
+            serde_json::json!([]),
+            serde_json::json!({}),
+            serde_json::json!({"unlimited": false}),
+            serde_json::json!({"unlimited": "yes"}),
+            serde_json::json!({"limit_bytes": 0}),
+            serde_json::json!({"limit_bytes": -5}),
+            serde_json::json!({"limit_bytes": 1e30}),
+            serde_json::json!({"limit_bytes": 10, "unlimited": true}),
+            serde_json::json!({"limit_bytes": 10, "scope": "all"}),
+        ] {
+            assert_eq!(read(unreadable.clone()), None, "{unreadable}");
+        }
+        // Absent: nothing is written back, so every other answer stays byte
+        // for byte.
+        let plain = HostedProxyStatus::entitled(true);
+        assert_eq!(
+            serde_json::to_value(&plain).expect("json"),
+            serde_json::json!({"entitled": true})
+        );
+    }
+
+    /// ADR 0063 §4: a device always reads `entitled`; a usage entry that
+    /// doesn't parse is dropped, the others are kept.
+    #[test]
+    fn a_device_reads_entitlement_whatever_the_usage_entries() {
+        use crate::hosted_traffic::HostedTrafficUsage;
+        let good = HostedTrafficUsage {
+            account_id: AccountId::generate(),
+            proxy_id: AgentId::generate(),
+            used_bytes: 3,
+            limit_bytes: None,
+            unlimited: true,
+            resets_at_ms: 2,
+            reported_at_ms: 1,
+        };
+        let status = HostedProxyStatus {
+            entitled: true,
+            daily_traffic: None,
+            traffic: vec![good.clone()],
+        };
+        let wire = serde_json::to_value(&status).expect("json");
+        assert_eq!(
+            serde_json::from_value::<HostedProxyStatus>(wire.clone()).expect("reads"),
+            status
+        );
+        let mut mixed = wire;
+        mixed["traffic"] = serde_json::json!([
+            {"account_id": "not-an-id"},
+            serde_json::to_value(&good).expect("json"),
+            7,
+        ]);
+        let read: HostedProxyStatus = serde_json::from_value(mixed).expect("reads");
+        assert_eq!(read.traffic, vec![good]);
+        for not_a_list in [
+            serde_json::json!(null),
+            serde_json::json!({}),
+            serde_json::json!("x"),
+        ] {
+            let read: HostedProxyStatus = serde_json::from_value(
+                serde_json::json!({"entitled": true, "traffic": not_a_list}),
+            )
+            .expect("reads");
+            assert!(read.entitled);
+            assert!(read.traffic.is_empty());
+        }
     }
 
     /// The `v: 2` payload of `docs/vectores/item-grant.json`.

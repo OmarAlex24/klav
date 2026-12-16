@@ -155,6 +155,7 @@ struct SandboxesPane: View {
             // No Sentinel yet: how to set it up, with an agent's help.
             SentinelAgentPromptCard(openSetup: { model.section = .proxies })
         } else {
+            CloudTrafficRow().padding(.bottom, 12)
             // Which issuers may hand their sandboxes a github.com profile.
             FieldBlock { GitHubAccessRow(inSection: .sandboxes) }.padding(.bottom, 12)
         }

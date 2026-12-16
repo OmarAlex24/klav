@@ -1,11 +1,14 @@
 //! Server configuration: an optional TOML file plus `KLAV_*` environment
 //! overrides. Every field has a safe default for self-hosting with SQLite.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use klav_core::crypto::hosted::HostedServicePublic;
+use klav_core::ids::AccountId;
 use klav_proto::RegistrationMode;
+use klav_proto::hosted_traffic::HostedTrafficLimit;
 use secrecy::SecretString;
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
@@ -29,6 +32,15 @@ pub enum ConfigError {
     Env {
         /// Variable name.
         name: &'static str,
+    },
+    /// An environment variable has an invalid value, and why (never its
+    /// text).
+    #[error("invalid value for {name}: {reason}")]
+    EnvReason {
+        /// Variable name.
+        name: &'static str,
+        /// What is wrong, by position.
+        reason: String,
     },
     /// A value is out of range.
     #[error("invalid configuration: {0}")]
@@ -258,6 +270,10 @@ pub struct HostedProxyConfig {
     /// The Ed25519 public key of the enclave's service key, as 64 hex
     /// digits (`KLAV_HOSTED_PROXY_SERVICE_KEY`). Not a secret.
     pub service_key: Option<String>,
+    /// Daily traffic limits by account (`[hosted_proxy.daily_traffic]`,
+    /// `KLAV_HOSTED_PROXY_DAILY_TRAFFIC`; ADR 0063 §1). An account without
+    /// an entry gets the enclave's default.
+    pub daily_traffic: DailyTraffic,
 }
 
 impl HostedProxyConfig {
@@ -267,6 +283,131 @@ impl HostedProxyConfig {
         self.service_key
             .as_deref()
             .and_then(|k| HostedServicePublic::from_hex(k).ok())
+    }
+}
+
+/// The operator's daily traffic limits of Klav Cloud Sentinel, keyed by
+/// account ID only (ADR 0063 §1). Private to the operator: `Debug` shows
+/// only how many there are, and nothing writes them anywhere. Each value is
+/// `unlimited` or a whole number of bytes greater than zero; anything else,
+/// or one account named twice, stops the server at start-up.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct DailyTraffic(BTreeMap<AccountId, HostedTrafficLimit>);
+
+impl DailyTraffic {
+    /// The limit the operator set for `account`, if any.
+    #[must_use]
+    pub fn get(&self, account: AccountId) -> Option<HostedTrafficLimit> {
+        self.0.get(&account).copied()
+    }
+
+    /// Every override, by account ID.
+    pub fn iter(&self) -> impl Iterator<Item = (AccountId, HostedTrafficLimit)> + '_ {
+        self.0.iter().map(|(a, l)| (*a, *l))
+    }
+
+    /// How many accounts have one.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether no account has one.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `KLAV_HOSTED_PROXY_DAILY_TRAFFIC`: `<account id>=<limit>` entries
+    /// separated by commas, spaces around them ignored. Empty (or only
+    /// spaces) is no override. The error names an entry by its position,
+    /// never by its text.
+    ///
+    /// # Errors
+    ///
+    /// An empty entry, one without `=`, an ID that isn't an account ID, a
+    /// limit [`parse_daily_limit`] refuses, or an account named twice.
+    pub fn parse_list(text: &str) -> Result<Self, String> {
+        let mut out = Self::default();
+        if text.trim().is_empty() {
+            return Ok(out);
+        }
+        for (i, entry) in text.split(',').enumerate() {
+            let n = i + 1;
+            let (id, limit) = entry
+                .trim()
+                .split_once('=')
+                .ok_or_else(|| format!("entry {n} is not <account id>=<limit>"))?;
+            let limit = parse_daily_limit(limit.trim()).map_err(|e| format!("entry {n}: {e}"))?;
+            out.insert(id.trim(), limit)
+                .map_err(|e| format!("entry {n}: {e}"))?;
+        }
+        Ok(out)
+    }
+
+    fn insert(&mut self, id: &str, limit: HostedTrafficLimit) -> Result<(), String> {
+        let account: AccountId = id
+            .parse()
+            .map_err(|_| "the key is not an account ID (8-4-4-4-12 hex digits)".to_owned())?;
+        if self.0.insert(account, limit).is_some() {
+            return Err("this account is named more than once".into());
+        }
+        Ok(())
+    }
+}
+
+/// One limit as the operator writes it: the literal `unlimited`, or a whole
+/// number of bytes (decimal digits only) from 1 to `i64::MAX`. No `0`,
+/// which means "no limit" for other `klav-server` settings, no units and
+/// no sign.
+///
+/// # Errors
+///
+/// Anything else.
+fn parse_daily_limit(text: &str) -> Result<HostedTrafficLimit, String> {
+    const WHAT: &str = "the limit must be `unlimited` or a whole number of bytes from 1 to \
+                        9223372036854775807";
+    if text == "unlimited" {
+        return Ok(HostedTrafficLimit::Unlimited);
+    }
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(WHAT.into());
+    }
+    text.parse::<u64>()
+        .ok()
+        .and_then(HostedTrafficLimit::bytes)
+        .ok_or_else(|| WHAT.into())
+}
+
+impl std::fmt::Debug for DailyTraffic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DailyTraffic({} override(s))", self.0.len())
+    }
+}
+
+impl<'de> Deserialize<'de> for DailyTraffic {
+    /// `[hosted_proxy.daily_traffic]`: `"<account id>" = "unlimited"` or
+    /// `"<account id>" = <bytes>`.
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let table = BTreeMap::<String, toml::Value>::deserialize(d)?;
+        let mut out = Self::default();
+        for (n, (id, value)) in table.into_iter().enumerate() {
+            let n = n + 1;
+            let limit = match value {
+                toml::Value::String(text) => parse_daily_limit(&text),
+                toml::Value::Integer(bytes) => u64::try_from(bytes)
+                    .ok()
+                    .and_then(HostedTrafficLimit::bytes)
+                    .ok_or_else(|| "a number of bytes must be at least 1".to_owned()),
+                _ => Err("the limit must be \"unlimited\" or a number of bytes".to_owned()),
+            }
+            .map_err(|e| D::Error::custom(format!("hosted_proxy.daily_traffic, entry {n}: {e}")))?;
+            out.insert(&id, limit).map_err(|e| {
+                D::Error::custom(format!("hosted_proxy.daily_traffic, entry {n}: {e}"))
+            })?;
+        }
+        Ok(out)
     }
 }
 
@@ -483,6 +624,16 @@ impl Config {
                     // Empty means "unset", so a template can leave it blank.
                     self.hosted_proxy.service_key =
                         Some(value.trim().to_owned()).filter(|v| !v.is_empty());
+                }
+                "KLAV_HOSTED_PROXY_DAILY_TRAFFIC" => {
+                    // Replaces the file's map; empty means no override.
+                    self.hosted_proxy.daily_traffic =
+                        DailyTraffic::parse_list(&value).map_err(|reason| {
+                            ConfigError::EnvReason {
+                                name: "KLAV_HOSTED_PROXY_DAILY_TRAFFIC",
+                                reason,
+                            }
+                        })?;
                 }
                 "KLAV_LOG_FORMAT" => {
                     self.log.format = match value.as_str() {
@@ -701,6 +852,7 @@ impl std::fmt::Debug for Config {
             .field("rate_limit", &self.rate_limit)
             .field("push", &self.push)
             .field("invites", &self.invites)
+            .field("hosted_proxy", &self.hosted_proxy)
             .field("insecure_accept_weak_kdf", &self.insecure_accept_weak_kdf)
             .finish()
     }
@@ -747,6 +899,139 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
+    }
+
+    /// ADR 0063 §1: overrides are keyed by account ID, `unlimited` is
+    /// explicit, and a malformed map stops the server instead of widening
+    /// anything.
+    #[test]
+    fn daily_traffic_overrides_are_explicit_and_strict() {
+        let a = AccountId::generate();
+        let b = AccountId::generate();
+        let other = AccountId::generate();
+        // Unset, and blank, is no override.
+        for blank in [None, Some(""), Some("  ")] {
+            let vars =
+                blank.map_or_else(Vec::new, |v| env(&[("KLAV_HOSTED_PROXY_DAILY_TRAFFIC", v)]));
+            assert!(
+                Config::load(None, vars)
+                    .unwrap()
+                    .hosted_proxy
+                    .daily_traffic
+                    .is_empty()
+            );
+        }
+        let text = format!(" {a}=unlimited , {b}=21474836480 ");
+        let c = Config::load(None, env(&[("KLAV_HOSTED_PROXY_DAILY_TRAFFIC", &text)])).unwrap();
+        let daily = &c.hosted_proxy.daily_traffic;
+        assert_eq!(daily.get(a), Some(HostedTrafficLimit::Unlimited));
+        assert_eq!(
+            daily.get(b),
+            Some(HostedTrafficLimit::Bytes(21_474_836_480))
+        );
+        assert_eq!(
+            daily.get(other),
+            None,
+            "no override leaks to another account"
+        );
+        assert_eq!(daily.len(), 2);
+        // Never printed: only how many.
+        let shown = format!("{c:?}");
+        assert!(shown.contains("DailyTraffic(2 override(s))"), "{shown}");
+        assert!(!shown.contains(&a.to_string()) && !shown.contains(&b.to_string()));
+        // Upper-case hex is the same account: named twice.
+        let upper = a.to_string().to_ascii_uppercase();
+        for bad in [
+            format!("{a}=0"),
+            format!("{a}="),
+            format!("{a}=-1"),
+            format!("{a}=+5"),
+            format!("{a}=10GiB"),
+            format!("{a}=1.5"),
+            format!("{a}=Unlimited"),
+            format!("{a}=9223372036854775808"),
+            format!("{a}=unlimited,"),
+            format!("{a}=unlimited,,{b}=5"),
+            format!("{a}"),
+            "not-an-id=unlimited".to_owned(),
+            format!("{a}=unlimited,{upper}=5"),
+            format!("{a}=5,{a}=unlimited"),
+        ] {
+            let err = Config::load(None, env(&[("KLAV_HOSTED_PROXY_DAILY_TRAFFIC", &bad)]))
+                .expect_err(&bad)
+                .to_string();
+            assert!(err.contains("KLAV_HOSTED_PROXY_DAILY_TRAFFIC"), "{err}");
+            assert!(
+                !err.contains(&a.to_string()),
+                "the error never echoes an ID: {err}"
+            );
+        }
+        // Spaces around an entry, its ID and its limit are trimmed; the
+        // limit itself must be the exact word.
+        assert!(
+            Config::load(
+                None,
+                env(&[(
+                    "KLAV_HOSTED_PROXY_DAILY_TRAFFIC",
+                    &format!("{a} = unlimited")
+                )])
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn daily_traffic_overrides_read_from_the_file_and_the_variable_replaces_them() {
+        let a = AccountId::generate();
+        let b = AccountId::generate();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("klav.toml");
+        std::fs::write(
+            &path,
+            format!("[hosted_proxy.daily_traffic]\n\"{a}\" = \"unlimited\"\n\"{b}\" = 1024\n"),
+        )
+        .unwrap();
+        let c = Config::load(Some(&path), env(&[])).unwrap();
+        assert_eq!(
+            c.hosted_proxy.daily_traffic.get(a),
+            Some(HostedTrafficLimit::Unlimited)
+        );
+        assert_eq!(
+            c.hosted_proxy.daily_traffic.get(b),
+            Some(HostedTrafficLimit::Bytes(1024))
+        );
+        // The variable replaces the whole map, and empty clears it.
+        let c = Config::load(
+            Some(&path),
+            env(&[("KLAV_HOSTED_PROXY_DAILY_TRAFFIC", &format!("{b}=5"))]),
+        )
+        .unwrap();
+        assert_eq!(c.hosted_proxy.daily_traffic.get(a), None);
+        assert_eq!(
+            c.hosted_proxy.daily_traffic.get(b),
+            Some(HostedTrafficLimit::Bytes(5))
+        );
+        let c = Config::load(Some(&path), env(&[("KLAV_HOSTED_PROXY_DAILY_TRAFFIC", "")])).unwrap();
+        assert!(c.hosted_proxy.daily_traffic.is_empty());
+        for bad in [
+            format!("\"{a}\" = 0"),
+            format!("\"{a}\" = -1"),
+            format!("\"{a}\" = \"0\""),
+            format!("\"{a}\" = true"),
+            format!("\"{a}\" = 1.5"),
+            format!("\"{a}\" = \"UNLIMITED\""),
+            "\"nobody\" = \"unlimited\"".to_owned(),
+            format!(
+                "\"{a}\" = 5\n\"{}\" = 6",
+                a.to_string().to_ascii_uppercase()
+            ),
+        ] {
+            std::fs::write(&path, format!("[hosted_proxy.daily_traffic]\n{bad}\n")).unwrap();
+            let err = Config::load(Some(&path), env(&[]))
+                .expect_err(&bad)
+                .to_string();
+            assert!(err.contains("daily_traffic"), "{bad}: {err}");
+        }
     }
 
     #[test]
