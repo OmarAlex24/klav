@@ -1,15 +1,18 @@
 """A local fake, including lost acknowledgements, cold starts and rollbacks."""
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import io
 import sqlite3
 import subprocess
 import tempfile
+from threading import Barrier
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from rehearse import (Conflict, LocalDestination, Unconfirmed, check_consumer,
-                      deliver, groups, main, rehearse)
+                      deliver, groups, main, rehearse, delayed_arrival)
+from dispatch import provision, reserve
 from test_inventory import item, run, uid
 
 
@@ -29,7 +32,7 @@ class RehearsalTests(unittest.TestCase):
         result = rehearse(run(routes), self.db, self.path)
         self.assertEqual(result, {"mode": "isolated", "sources": 1, "destinations": 3,
             "held": 1, "largestFanout": 3, "replayed": 3, "updates": 3, "rollbacks": 3,
-            "revoked": 3, "consumerStarts": 3, "liveWrites": 0})
+            "revoked": 3, "consumerStarts": 3, "liveWrites": 0, "indeterminateBlocked": 3})
         self.assertEqual(self.db.execute("SELECT count(*) FROM changes").fetchone(), (6,))
         self.assertIsNone(self.db.execute("SELECT * FROM deployed WHERE target=?",
                                           (uid(10),)).fetchone())
@@ -117,3 +120,37 @@ class RehearsalTests(unittest.TestCase):
         self.assertNotIn("DO-NOT-PRINT", str(error.exception))
         self.assertNotIn(str(path), str(error.exception))
         self.assertEqual(out.getvalue(), "")
+
+    def test_late_unconditional_write_stays_blocked_across_restart(self):
+        self.assertEqual(delayed_arrival(self.db, self.path, ["a", "b"]), 2)
+        with contextlib.closing(sqlite3.connect(self.path)) as standby:
+            self.assertFalse(reserve(standby, "a", 0, 2, now=3))
+            self.assertFalse(reserve(standby, "b", 1, 1, now=3))
+
+    def test_conditional_replay_never_sends_to_an_unconditional_store(self):
+        store = Mock(conditional=False)
+        store.read.return_value = (0, 1)
+        with self.assertRaises(Unconfirmed):
+            deliver(store, "a", (0, 1), 2)
+        store.publish.assert_not_called()
+
+    def test_only_one_writer_can_dispatch_even_with_an_active_standby(self):
+        provision(self.db, ["a"], expires=10)
+        start = Barrier(2, timeout=5)
+        def compete(_):
+            with contextlib.closing(sqlite3.connect(self.path)) as db:
+                start.wait()
+                return reserve(db, "a", 0, 2, now=1)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            self.assertEqual(sorted(workers.map(compete, range(2))), [False, True])
+
+    def test_expiry_revocation_and_exact_scope_checked_before_dispatch(self):
+        provision(self.db, ["a", "b", "expired"], expires=3)
+        for args in [("a", 1, 2, 1), ("a", 0, 1, 1), ("a", 0, 3, 1),
+                     ("c", 0, 2, 1)]:
+            self.assertFalse(reserve(self.db, *args))
+        self.assertTrue(reserve(self.db, "a", 0, 2, now=2))
+        with self.db:
+            self.db.execute("UPDATE approvals SET active=0 WHERE target='b'")
+        self.assertFalse(reserve(self.db, "b", 0, 2, now=2))
+        self.assertFalse(reserve(self.db, "expired", 0, 2, now=3))
