@@ -93,6 +93,7 @@ Item kinds: login, card, identity, SSH key, file, one-time code, secure note, AP
 
 Bitwarden (JSON without a password, with passkeys; CSV), 1Password (`.1pux`; CSV), Google Authenticator (photos of its export QR codes, or the `otpauth-migration://` links), and the CSV of Chrome, Edge, Brave, Firefox and Safari. A repeated login is merged, not duplicated, and a replaced password goes to the item's history. Authy has no export; the docs explain how to move each code by hand.
 
+- **Source checkout:** the operator can [inventory Infisical Cloud connections](../scripts/infisical/README.md) before moving an environment (ADR 0064). The inventory reads metadata only.
 - **CLI:** `klav import <file>…`, with `--dry-run` and `--json`. [cli.md](cli.md#importar)
 - **Extension:** "Where are you coming from?" [extension.md §12](extension.md#12-import)
 - **iOS app:** the same, with the camera or Photos for the QR codes. [ios.md §8](ios.md#8-import)

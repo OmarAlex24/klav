@@ -81,3 +81,4 @@ Plantilla:
 | [0061](0061-early-sse-response.md) | Detección del cierre de un flujo SSE mientras la petición ocupa memoria | propuesto |
 | [0062](0062-mac-get-started.md) | Primeros pasos en la app de Mac para contraseñas, servidores MCP y sandboxes | propuesto |
 | [0063](0063-hosted-traffic-policy.md) | Límites diarios de tráfico por cuenta en Klav Cloud Sentinel, puestos por quien opera el servidor (`unlimited` explícito o un número de bytes; 10 GiB si no hay nada o no se lee), y el uso del día visible para la persona: informe agregado sin contenido del enclave, atado a la cuenta y al agente que lo firman, solo informativo. Enmienda ADR 0051 §3.3 y ADR 0058 §4 | propuesto; construido en Rust (servidor, proto, enclave, cliente, `klavd`, FFI, CLI) |
+| [0064](0064-infisical-migration.md) | Migrar entornos desde Infisical, identificar consumidores y ensayar entregas aisladas | por etapas, sin corte en producción |
