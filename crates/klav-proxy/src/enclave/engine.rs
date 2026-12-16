@@ -508,6 +508,7 @@ impl Enclave {
         };
         let quotas = Arc::clone(&account.quotas);
         let bridge_quotas = Arc::clone(&account.quotas);
+        let policy_quotas = Arc::clone(&account.quotas);
         let state = ProxyState::new(session, self.config.upstream.clone(), local_port)
             .with_tunnel_client(self.config.tunnels.clone())
             // The account's tunnels at once, and their bytes, both ways,
@@ -517,7 +518,13 @@ impl Enclave {
             // Its private bridges at once, and every byte through them
             // (ADR 0058 §4).
             .with_bridge_cap(limits.bridges)
-            .with_bridge_bytes(Arc::new(move |n| bridge_quotas.count_egress(n)));
+            .with_bridge_bytes(Arc::new(move |n| bridge_quotas.count_egress(n)))
+            // The operator's daily limit for exactly this account, read with
+            // every refresh, and once before it serves (ADR 0063 §2).
+            // Absent or unreadable is the default: never wider.
+            .with_hosted_status(Arc::new(move |status| {
+                policy_quotas.set_daily_traffic(status.and_then(|s| s.daily_traffic));
+            }));
         let state = match heartbeats {
             Some(heartbeats) => state.with_heartbeats(heartbeats),
             None => state,
@@ -592,9 +599,13 @@ impl Enclave {
             .abort_handle(),
         );
         let s = Arc::clone(&state);
+        let traffic_quotas = Arc::clone(&account.quotas);
+        let (account_id, agent_id) = (e.account_id, e.agent_id);
         tasks.push(
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(crate::proxy::GRANT_REFRESH);
+                // The account's usage, from this task only (ADR 0063 §4).
+                let mut traffic = super::traffic::Reporter::default();
                 tick.tick().await;
                 loop {
                     tick.tick().await;
@@ -604,6 +615,9 @@ impl Enclave {
                             "could not refresh an account's grant"
                         );
                     }
+                    traffic
+                        .tick(&s, &traffic_quotas, account_id, agent_id, Instant::now())
+                        .await;
                 }
             })
             .abort_handle(),
@@ -954,6 +968,32 @@ impl Enclave {
         self.account(account)
             .map(|a| a.quotas.egress_today())
             .unwrap_or(0)
+    }
+
+    /// The daily traffic limit in force for `account` (ADR 0063 §2).
+    #[cfg(all(test, feature = "enclave-testkit"))]
+    pub(crate) fn daily_traffic(
+        &self,
+        account: AccountId,
+    ) -> Option<klav_proto::hosted_traffic::HostedTrafficLimit> {
+        self.account(account).map(|a| a.quotas.daily_traffic())
+    }
+
+    /// Sends `account`'s usage report now, as its refresh task does when
+    /// one is due (ADR 0063 §4).
+    #[cfg(all(test, feature = "enclave-testkit"))]
+    pub(crate) async fn report_traffic(self: &Arc<Self>, account: AccountId) -> Result<(), String> {
+        let a = self.account(account).ok_or("no such account")?;
+        let serving = self.serving(&a).await?;
+        let snap = a.quotas.traffic(Instant::now());
+        super::traffic::send(
+            &serving.state,
+            a.enrollment.account_id,
+            a.enrollment.agent_id,
+            &snap,
+        )
+        .await;
+        Ok(())
     }
 }
 

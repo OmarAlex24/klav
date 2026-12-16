@@ -1195,6 +1195,18 @@ async fn fill(server: &TestServer, creds: &Credentials) -> (Session, TestVault) 
     .execute(&db)
     .await
     .expect("database");
+    // Klav Cloud Sentinel's last usage report (ADR 0063, migration 0036).
+    sqlx::query(
+        "INSERT INTO hosted_traffic_reports (proxy_id, account_id, used_bytes, limit_bytes, \
+         unlimited, resets_at, reported_at) VALUES ($1, $2, 1, NULL, 1, $3, $4)",
+    )
+    .bind(&proxy)
+    .bind(&account)
+    .bind(now + 60_000)
+    .bind(now)
+    .execute(&db)
+    .await
+    .expect("database");
     // Secret request (ADR 0046, migration 0020).
     let secret_request_id = klav_core::ids::SecretRequestId::generate().to_string();
     sqlx::query(

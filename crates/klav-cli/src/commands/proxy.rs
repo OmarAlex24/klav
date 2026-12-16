@@ -6,7 +6,9 @@
 
 use std::io::{BufRead, IsTerminal, Write};
 
-use klav_client::hosted_proxy::{CloudAction, CloudOutcome, HostedProxyView, HostedState};
+use klav_client::hosted_proxy::{
+    CloudAction, CloudOutcome, HostedProxyView, HostedState, HostedTrafficView, TrafficWarning,
+};
 use klav_client::issuers::{IssuerChangeView, IssuerReport, IssuerSpec};
 use klav_client::item_grants::ItemGrantReport;
 use klav_client::proxy_admin::{
@@ -395,6 +397,7 @@ fn print_hosted(hosted: Option<&HostedProxyView>) {
         if let Some(channel) = &h.channel {
             output::line(&format!("Channel: tls://{channel}:443"));
         }
+        print_traffic(h.traffic.as_ref());
         return;
     }
     output::warn(&h.message);
@@ -406,6 +409,82 @@ fn print_hosted(hosted: Option<&HostedProxyView>) {
             "Klav won't share new credentials with it. Stop using it with `klav proxy cloud stop` (that changes the keys of what it held; then rotate those tokens at each provider).",
         ),
         HostedState::Unreachable | HostedState::Unsupported | HostedState::Verified => {}
+    }
+    print_traffic(h.traffic.as_ref());
+}
+
+/// The account's daily traffic through Klav Cloud's proxy, and its warning
+/// from 80 % of a finite limit (ADR 0063 §5). Nothing when unknown.
+fn print_traffic(traffic: Option<&HostedTrafficView>) {
+    let Some(t) = traffic else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let (line, warning) = traffic_lines(t, now);
+    output::line(&line);
+    if let Some(warning) = warning {
+        output::warn(&warning);
+    }
+}
+
+/// [`print_traffic`]'s line, and its warning if any.
+fn traffic_lines(t: &HostedTrafficView, now_ms: i64) -> (String, Option<String>) {
+    let resets = format!(
+        "resets in {}",
+        duration(t.resets_at_ms.saturating_sub(now_ms))
+    );
+    let line = match t.limit_bytes {
+        Some(limit) => {
+            let percent = u128::from(t.used_bytes) * 100 / u128::from(limit.max(1));
+            format!(
+                "Traffic today: {} of {} ({percent} %), {resets}",
+                bytes(t.used_bytes),
+                bytes(limit)
+            )
+        }
+        None => format!(
+            "Traffic today: {}, no daily limit, {resets}",
+            bytes(t.used_bytes)
+        ),
+    };
+    let warning = t.warning().map(|w| match w {
+        TrafficWarning::Near => "Over 80 % of today's traffic through Klav Cloud's proxy is used. Once it is spent, calls and new Postgres sessions get `429 klav_rate_limited` until it resets.".to_owned(),
+        TrafficWarning::Spent => format!(
+            "Today's traffic through Klav Cloud's proxy is spent: calls and new Postgres sessions get `429 klav_rate_limited` until it {resets}."
+        ),
+    });
+    (line, warning)
+}
+
+/// A byte count as people read it: `512 bytes`, `248.3 MiB`, `10 GiB`.
+fn bytes(n: u64) -> String {
+    const UNITS: [(&str, u64); 4] = [
+        ("TiB", 1 << 40),
+        ("GiB", 1 << 30),
+        ("MiB", 1 << 20),
+        ("KiB", 1 << 10),
+    ];
+    for (unit, size) in UNITS {
+        if n >= size {
+            #[allow(clippy::cast_precision_loss)]
+            let value = n as f64 / size as f64;
+            let text = format!("{value:.1}");
+            return format!("{} {unit}", text.strip_suffix(".0").unwrap_or(&text));
+        }
+    }
+    format!("{n} bytes")
+}
+
+/// A wait as people read it: `3 h 12 min`, `45 min`, `under a minute`.
+fn duration(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => "under a minute".to_owned(),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
     }
 }
 
@@ -1869,5 +1948,47 @@ mod tests {
             assert!(lines.iter().any(|l| l == shown), "{shown}: {lines:#?}");
         }
         assert!(tunnels_line(Some(false)).contains("klav proxy tunnels enable"));
+    }
+
+    /// ADR 0063 §5: the day's traffic, its limit or none, and the warning
+    /// from 80 % of a finite limit.
+    #[test]
+    fn traffic_reads_well_and_warns_from_eighty_percent() {
+        let now = 1_800_000_000_000;
+        let view = |used: u64, limit: Option<u64>| HostedTrafficView {
+            used_bytes: used,
+            limit_bytes: limit,
+            resets_at_ms: now + (3 * 60 + 12) * 60_000,
+            reported_at_ms: now - 60_000,
+        };
+        let (line, warning) = traffic_lines(&view(5 << 30, Some(10 << 30)), now);
+        assert_eq!(
+            line,
+            "Traffic today: 5 GiB of 10 GiB (50 %), resets in 3 h 12 min"
+        );
+        assert_eq!(warning, None);
+        let (line, warning) = traffic_lines(&view(8_700_000_000, Some(10 << 30)), now);
+        assert_eq!(
+            line,
+            "Traffic today: 8.1 GiB of 10 GiB (81 %), resets in 3 h 12 min"
+        );
+        assert!(warning.expect("near").contains("Over 80 %"));
+        let (_, warning) = traffic_lines(&view(10 << 30, Some(10 << 30)), now);
+        assert!(
+            warning
+                .expect("spent")
+                .contains("is spent: calls and new Postgres sessions get `429 klav_rate_limited` until it resets in 3 h 12 min")
+        );
+        let (line, warning) = traffic_lines(&view(3 << 40, None), now);
+        assert_eq!(
+            line,
+            "Traffic today: 3 TiB, no daily limit, resets in 3 h 12 min"
+        );
+        assert_eq!(warning, None);
+        assert_eq!(bytes(512), "512 bytes");
+        assert_eq!(duration(59_999), "under a minute");
+        assert_eq!(duration(45 * 60_000), "45 min");
+        assert_eq!(duration(2 * 3_600_000), "2 h");
+        assert_eq!(duration(-5), "under a minute");
     }
 }

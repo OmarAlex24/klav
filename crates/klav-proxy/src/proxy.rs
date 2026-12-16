@@ -340,6 +340,10 @@ pub struct ProxyState {
     /// Klav Cloud's proxy: counts a tunnel's bytes, both ways, against the
     /// account's egress of the day (ADR 0052 §4, ADR 0051 §3.3).
     tunnel_bytes: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    /// Klav Cloud's proxy: takes what each `GET /v1/agent/me` says of the
+    /// hosted proxy (its daily traffic limit, ADR 0063 §2). Set, every
+    /// refresh reads `me`, on the same tick and never per call.
+    hosted_status: Option<HostedStatusHook>,
     /// Tests: the port a tunnel's handshake goes to instead of 443 (the
     /// fake upstream listens on an ephemeral one). A release build always
     /// uses 443.
@@ -481,6 +485,7 @@ impl ProxyState {
             long_lived: crate::tunnel::LongLivedSlots::new(crate::tunnel::MAX_LONG_LIVED),
             tunnel_ping: std::sync::RwLock::new(crate::tunnel::PING_EVERY),
             tunnel_bytes: None,
+            hosted_status: None,
             #[cfg(test)]
             tunnel_port: Mutex::new(None),
             bridges: crate::bridge::Bridges::default(),
@@ -669,6 +674,15 @@ impl ProxyState {
     /// The tunnel byte counter, if any.
     pub(crate) fn tunnel_bytes(&self) -> Option<Arc<dyn Fn(usize) + Send + Sync>> {
         self.tunnel_bytes.clone()
+    }
+
+    /// Hands `hook` what every `GET /v1/agent/me` says of the hosted proxy
+    /// (`None` from a server that says nothing), and makes every refresh
+    /// read `me` (ADR 0063 §2). Klav Cloud's proxy only: a self-hosted
+    /// proxy never sets it, and reads `me` only when its grant needs it.
+    pub fn with_hosted_status(mut self, hook: HostedStatusHook) -> Self {
+        self.hosted_status = Some(hook);
+        self
     }
 
     /// How often a tunnel pings both sides.
@@ -1741,8 +1755,9 @@ impl ProxyState {
     /// Which issuers the server no longer counts (ADR 0036 E3.3), and
     /// whether the account's `mcp_gateway` (ADR 0049 §9), `proxy_tunnels`
     /// and `pg_guard` (ADR 0052 §10) switches are on: asked only while the
-    /// grant names issuers, MCP profiles, tunnels or Postgres profiles,
-    /// under the session's read lock. On an error the last answers stay.
+    /// grant names issuers, MCP profiles, tunnels or Postgres profiles, or
+    /// always for Klav Cloud's proxy ([`Self::with_hosted_status`]), under
+    /// the session's read lock. On an error the last answers stay.
     pub(crate) async fn refresh_gone_issuers(&self) -> Result<(), ClientError> {
         let session = self.session.read().await;
         let issuers = !session.grant().payload.issuers.is_empty();
@@ -1770,8 +1785,9 @@ impl ProxyState {
         let callers = !session.grant().payload.callers.is_empty();
         let mut bridge_states = (Vec::new(), Vec::new());
         let mut caller_states = (Vec::new(), Vec::new());
+        let hosted = self.hosted_status.as_ref();
         let (gone, gateway, tunnels_on, pg_on, requests_on) =
-            if !issuers && !mcp && !tunnels && !pg && !bridges && !callers {
+            if !issuers && !mcp && !tunnels && !pg && !bridges && !callers && hosted.is_none() {
                 (Vec::new(), false, false, false, false)
             } else {
                 let res = session
@@ -1788,6 +1804,12 @@ impl ProxyState {
                 // account's devices (ADR 0057 layer 08); the account's v2
                 // identity is verified with the pinned account key at sealing.
                 session.agent().note_formats(me.formats.as_ref());
+                // Klav Cloud's proxy: its daily traffic limit, read on this
+                // tick (ADR 0063 §2). A failed `me` returned above, so the
+                // last limit stays.
+                if let Some(hook) = hosted {
+                    hook(me.hosted_proxy.as_ref());
+                }
                 if bridges {
                     bridge_states = (me.gone_bridges.clone(), me.paused_bridges.clone());
                 }
@@ -1821,6 +1843,11 @@ impl ProxyState {
         Ok(())
     }
 }
+
+/// What Klav Cloud's proxy does with each `GET /v1/agent/me`'s
+/// `hosted_proxy` ([`ProxyState::with_hosted_status`]).
+pub type HostedStatusHook =
+    Arc<dyn Fn(Option<&klav_proto::agent::HostedProxyStatus>) + Send + Sync>;
 
 /// The router: every path goes to the forwarder.
 pub fn router(state: Arc<ProxyState>) -> Router {

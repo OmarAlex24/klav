@@ -16,6 +16,7 @@ pub(crate) mod bridges;
 mod cutover;
 mod devices;
 mod health;
+mod hosted_traffic;
 mod items;
 pub(crate) mod links;
 pub(crate) mod oauth;
@@ -30,6 +31,7 @@ mod vaults;
 pub(crate) fn router(max_attachment_chunk: usize) -> Router<AppState> {
     Router::new()
         .merge(health::router())
+        .merge(hosted_traffic::router())
         .merge(account::router())
         .merge(agents::router())
         .merge(agent_access::router())

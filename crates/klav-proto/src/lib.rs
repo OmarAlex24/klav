@@ -18,6 +18,7 @@ pub mod bridge;
 pub mod caller;
 mod common;
 pub mod hosted;
+pub mod hosted_traffic;
 pub mod link;
 pub mod rotate;
 pub mod sandbox;

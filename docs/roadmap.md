@@ -710,6 +710,15 @@ Omar lo aceptó el 2026-12-07: `ItemKind::OAuth` sin autollenado en navegador, e
 - [ ] Capa 6 (`oauth/06-mac-ios-ext`): `klav-ffi`, apps de Mac e iOS (`ASWebAuthenticationSession`, estado OAuth, push `reauth_required`, Sentinel › Callers), extensión (excluyendo `oauth` del autollenado) y `apps/docs`
 - [ ] Capa 7 (`oauth/07-lxc101-cutover`): migración sin cortes de `pve-home` LXC `101` (`t3-boat-sentinel`) a `secretsMode: klav`, prueba canario completa y borrado seguro de `boat-oauth.json` y `provider.clientSecret`
 
+### Límites diarios de tráfico por cuenta en Klav Cloud Sentinel (propuesto, ADR [0063](decisiones/0063-hosted-traffic-policy.md))
+
+Omar lo pidió el 2026-12-16: tráfico diario sin límite solo para su cuenta, límites por cuenta (también finitos) puestos por quien opera el servidor, y el consumo del día con avisos en las apps. Las demás cuotas del enclave no cambian.
+
+- [x] ADR 0063, modelo de amenazas §5.34 (T374–T379, riesgo 168), glosario, `api.md` §8.15, `self-hosting.md` §2.7, `features.md` y la página pública de sandboxes
+- [x] Rust (`feat/hosted-traffic-policy`): `KLAV_HOSTED_PROXY_DAILY_TRAFFIC` y `[hosted_proxy.daily_traffic]` en `klav-server` (estrictos, por ID de cuenta, nunca en la bitácora), `daily_traffic` en `GET /v1/agent/me` solo para el agente alojado de una cuenta con el derecho, `PUT /v1/agent/hosted-proxy/traffic` y la migración `0036_hosted_traffic.sql`, `traffic` en `GET /v1/account/hosted-proxy`, el límite en vigor y el informe cada 5 minutos en el enclave (lee `me` en el mismo `GRANT_REFRESH`; ausente o ilegible es 10 GiB), `HostedProxyView.traffic` en `klav-client` y `klavd`, `HostedProxyInfo.traffic: Option<HostedTrafficInfo>` en `klav-ffi`, la línea y el aviso desde el 80 % en `klav proxy cloud status`, y `klav-server hosted-proxy ls` con el límite de cada cuenta. Sin crates nuevos, sin criptografía nueva y sin `unsafe`
+- [ ] Apps de Mac e iPhone: el consumo del día y el aviso en la fila de Klav Cloud Sentinel
+- [ ] Activarlo en `api.klav.dev` para la cuenta de Omar (paso de quien opera el servidor, tras el despliegue del servidor y del enclave)
+
 ### Agentes personales en la nube (idea de Omar, sin ADR)
 Omar lo pidió el 2026-11-06: que los agentes personales como Muse (Meta), Grok Bot (xAI) y Dots (OpenAI) usen las contraseñas de la persona sin ver los valores. Los tres corren en una computadora en la nube de su proveedor (Muse en la «Muse Secure VM» de Meta, cada Dot en la suya y los Grok Bots en una compartida), y hoy Klav solo habla con los agentes por la CLI y `klav mcp` locales. Falta diseñar la pieza que los conecte. La página de `klav.dev` los lista en «También en camino», sin fecha. No cambia la fase en curso.
 - [ ] ADR que conecte a los agentes personales en la nube (Muse, Grok Bot, Dots) con Klav sin que vean los valores
