@@ -395,6 +395,26 @@
         }
       }
     },
+    "%@ of %@ used": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ de %@ usados"
+          }
+        }
+      }
+    },
+    "%@ used · No daily limit": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ usados · Sin límite diario"
+          }
+        }
+      }
+    },
     "%@ wants to call %@": {
       "comment": "MCP approval card: the local client or sandbox, then «profile · tool»",
       "localizations": {
@@ -2954,6 +2974,16 @@
         }
       }
     },
+    "Across this account · Resets %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toda la cuenta · Se renueva el %@"
+          }
+        }
+      }
+    },
     "Allow a Git profile for issuer %@, %@": {
       "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): while no sandbox issuer has a github.com profile, choose the issuer and the exact Git profile, reviewed in the issuer's own sheet",
       "localizations": {
@@ -4943,6 +4973,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Te pide guardar un secreto en Klav"
+          }
+        }
+      }
+    },
+    "At least 80% used. Reuse an existing sandbox to save traffic.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya usaste al menos el 80 %. Reutiliza un sandbox para ahorrar tráfico."
           }
         }
       }
@@ -7614,6 +7654,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "DDL"
+          }
+        }
+      }
+    },
+    "Daily cloud traffic": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tráfico diario de Klav Cloud"
+          }
+        }
+      }
+    },
+    "Daily limit reached. Try again after the reset.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Llegaste al límite diario. Vuelve a intentarlo cuando se renueve."
           }
         }
       }
@@ -14401,6 +14461,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ningún proxy de confianza"
+          }
+        }
+      }
+    },
+    "No recent traffic report.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin datos recientes de tráfico."
           }
         }
       }

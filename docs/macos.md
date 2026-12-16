@@ -192,6 +192,8 @@ Al desbloquear, la ventana sigue en «Todos los elementos». Si la bóveda está
 
 La guía aprovecha las lecturas de los paneles (§14). Si la última lectura falló o se invalidó, el resultado anterior deja de contar. Al bloquear o cambiar de cuenta se descartan los datos. Abrir la guía no concede permisos.
 
+En «Sentinel» › «Configuración» y en la lista de «Sandboxes», «Tráfico diario de Klav Cloud» muestra los datos que toda la cuenta envió y recibió a través de Klav Cloud Sentinel y la hora local en que se renueva el contador. Al llegar al 80 % sugiere reutilizar un sandbox. Al agotar la cuota indica cuándo reintentar. «Sin límite diario» conserva el contador y los demás límites. Si la lectura falla o caduca, usa «Volver a comprobar». La app nunca interpreta la falta de datos como consumo cero.
+
 Para revisar GitHub, abre «Primeros pasos» o la vista «Lista» de «Sentinel» › «Sandboxes». Despliega «GitHub en sandboxes» si aún no hay un perfil. Comprueba que el perfil apunta a `github.com` y que el emisor de tus sandboxes tiene permiso para usarlo. Si dos emisores se llaman igual, compara sus identificadores. «Abrir» lleva a la ficha de ese agente. La conexión con la API de GitHub usa `api.github.com` y sirve para otras operaciones.
 
 Si ningún emisor tiene acceso todavía, pulsa «Permitir…» junto al emisor que inicia los sandboxes de tu proyecto. Si hay varios perfiles de Git, elige el que necesita el proyecto. Comprueba el identificador del emisor, los perfiles y los límites en el [editor del emisor](img/mac/git-permiso-editor.png). Puedes cancelar antes de aplicar el cambio.

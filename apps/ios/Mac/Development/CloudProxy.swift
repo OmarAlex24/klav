@@ -96,6 +96,7 @@ struct CloudProxyRow: View {
                         .font(.ui(12)).foregroundStyle(Palette.gris)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if info.state == .verified { CloudTrafficRow().padding(.top, 6) }
                 if details, info.state == .verified { detailLines(info) }
                 footer
             }
@@ -179,5 +180,41 @@ struct CloudProxyRow: View {
             Notice(text: note, tone: .info)
         }
         if let problem = model.cloudProxyProblem { Notice(text: problem) }
+    }
+}
+
+/// Refresh uses the same coalesced read as Setup. The timer only ages the
+/// local report and cannot consume another attestation.
+struct CloudTrafficRow: View {
+    @EnvironmentObject private var model: MacModel
+    @State private var checking = false
+
+    var body: some View {
+        if let proxy = model.credentialProxy, proxy.mode == .klav,
+           let info = model.cloudProxy, info.state == .verified, info.agentId == proxy.agentId {
+            TimelineView(.periodic(from: .now, by: 15)) { tick in
+                let cache = model.credentialProxyCache
+                let fresh = cache.landed && model.cloudProxyProblem == nil &&
+                    cache.isFresh(maxAge: PaneRead.credentialProxy.maxAge, now: tick.date)
+                let meter = CloudTraffic(info, agent: proxy.agentId, fresh: fresh,
+                                         now: Int64(tick.date.timeIntervalSince1970 * 1000))
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("Daily cloud traffic").font(.ui(12, .medium))
+                        Spacer(minLength: 6)
+                        SmallAction(title: checking ? "Checking…" : "Check again") {
+                            checking = true
+                            Task {
+                                defer { checking = false }
+                                await model.loadCredentialProxy(force: true)
+                            }
+                        }.disabled(checking || model.cloudProxyBusy).fixedSize()
+                    }
+                    CloudTrafficReading(meter: meter)
+                }
+                .font(.ui(12)).foregroundStyle(Palette.tinta)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }

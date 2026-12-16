@@ -152,3 +152,60 @@ final class CloudProxyTests: XCTestCase {
                        "Atestado: versión 0.12.0, commit 3b8f0c2, comprobado hace un momento.")
     }
 }
+
+extension CloudProxyTests {
+    func testTrafficThresholdsAndUnlimitedUsage() throws {
+        let now: Int64 = 1_800_000_000_000
+        var info = SampleCloud.verified(agent: "a")
+        func read(_ used: UInt64, _ limit: UInt64?) -> CloudTraffic? {
+            info.traffic = HostedTrafficInfo(usedBytes: used, limitBytes: limit,
+                                            resetsAtMs: now + 1, reportedAtMs: now)
+            return CloudTraffic(info, agent: "a", fresh: true, now: now)
+        }
+        XCTAssertNil(read(0, 0))
+        XCTAssertEqual(read(0, 10)?.level, .normal)
+        XCTAssertEqual(read(80, 101)?.level, .normal)
+        XCTAssertEqual(read(81, 101)?.level, .approaching)
+        XCTAssertEqual(read(80, 100)?.level, .approaching)
+        XCTAssertEqual(read(100, 100)?.level, .exhausted)
+        XCTAssertEqual(read(.max, 100)?.level, .exhausted)
+        XCTAssertEqual(read(.max - 1, .max)?.level, .approaching)
+        XCTAssertEqual(read(.max, nil)?.level, .unlimited)
+        XCTAssertEqual(read(8 << 30, 10 << 30)?.summary, "8 GiB of 10 GiB used")
+        XCTAssertEqual(read((10 << 30) - 1, 10 << 30)?.summary, "<10 GiB of 10 GiB used")
+        XCTAssertEqual(read(10 << 30, 10 << 30)?.summary, "10 GiB of 10 GiB used")
+        XCTAssertEqual(read(12 << 30, nil)?.summary, "12 GiB used · No daily limit")
+        XCTAssertEqual(say(try es(), "%@ used · No daily limit", "12 GiB"), "12 GiB usados · Sin límite diario")
+    }
+
+    func testTrafficIsScopedToTheVerifiedProxyAndCurrentWindow() {
+        let now: Int64 = 1_800_000_000_000
+        var info = SampleCloud.verified(agent: "a")
+        func read(agent: String? = "a", fresh: Bool = true, at: Int64 = 1_800_000_000_000) -> CloudTraffic? {
+            CloudTraffic(info, agent: agent, fresh: fresh, now: at)
+        }
+        XCTAssertNil(read())
+        info.traffic = HostedTrafficInfo(usedBytes: 0, limitBytes: nil,
+                                        resetsAtMs: now + 1_500_000, reportedAtMs: now)
+        XCTAssertNotNil(read())
+        XCTAssertNil(read(agent: "b"))
+        XCTAssertNil(read(agent: nil))
+        XCTAssertNil(read(fresh: false))
+        XCTAssertNil(read(at: now - 1))
+        XCTAssertNotNil(read(at: now + 300_001))
+        XCTAssertNotNil(read(at: now + 1_200_000))
+        XCTAssertNil(read(at: now + 1_200_001))
+        info.entitled = nil
+        XCTAssertNil(read())
+        info.entitled = false
+        XCTAssertNil(read())
+        info.entitled = true
+        info.traffic?.resetsAtMs = now + 1
+        XCTAssertNil(read(at: now + 1))
+        info.traffic?.resetsAtMs = .max
+        XCTAssertNil(read())
+        info.traffic?.resetsAtMs = now + 1
+        info.state = .unverified
+        XCTAssertNil(read())
+    }
+}
