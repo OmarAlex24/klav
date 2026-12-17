@@ -1008,34 +1008,23 @@ async fn me(State(state): State<AppState>, auth: AgentAuth) -> ApiResult<Json<Ag
     };
     // Klav Cloud's hosted proxy (ADR 0051 §3.5): said only to the agents it
     // registered, so every other agent's answer stays byte for byte.
-    let hosted: i64 = sqlx::query_scalar("SELECT hosted FROM agents WHERE id = $1")
-        .bind(auth.agent_id.to_string())
-        .fetch_one(&state.db().pool)
-        .await?;
-    let hosted_proxy = if hosted == 0 {
-        None
-    } else {
-        let entitled =
-            crate::routes::account::hosted_proxy_entitled(&state.db().pool, auth.account_id)
-                .await?;
-        Some(HostedProxyStatus {
-            entitled,
-            // ADR 0063 §2: the operator's daily limit for exactly the account
-            // this request was signed for, while it is entitled. Absent, the
-            // enclave enforces its default, and the answer stays byte for
-            // byte what it was.
-            daily_traffic: entitled
-                .then(|| {
-                    state
-                        .config()
-                        .hosted_proxy
-                        .daily_traffic
-                        .get(auth.account_id)
-                })
-                .flatten(),
-            traffic: Vec::new(),
-        })
-    };
+    let hosted_proxy = auth.hosted_entitled.map(|entitled| HostedProxyStatus {
+        entitled,
+        // ADR 0063 §2: the operator's daily limit for exactly the account
+        // this request was signed for, while it is entitled. Absent, the
+        // enclave enforces its default, and the answer stays byte for
+        // byte what it was.
+        daily_traffic: entitled
+            .then(|| {
+                state
+                    .config()
+                    .hosted_proxy
+                    .daily_traffic
+                    .get(auth.account_id)
+            })
+            .flatten(),
+        traffic: Vec::new(),
+    });
     // ADR 0057: whether this agent's v2 identity is stored (layer 07), and
     // the account's v2 identity and its devices' floor (layer 08), which
     // the agent checks before it seals a proposal or a statement in v2.

@@ -61,7 +61,9 @@ Then `klav proxy grant`, `klav proxy issuer add` and `klav sandbox start` work a
 
 ### Daily traffic
 
-Each account may move 10 GiB a day, up and down, through Klav Cloud Sentinel: calls, WebSocket tunnels, Postgres sessions and private bridges all count. Once an account has used it, calls and new Postgres sessions get `429 klav_rate_limited` until 24 hours have passed since the window began. Klav can give an account another daily limit, or none. Every other limit stays, and an account with no daily limit is still counted.
+By default, each account can send and receive a combined 10 GiB a day through Klav Cloud Sentinel. Calls, WebSocket tunnels, Postgres sessions and private bridges all count. Sentinel counts Postgres traffic as it flows, whether the database connects directly, through Northflank or over a private bridge.
+
+When you reach the limit, open Postgres sessions keep working. New calls and Postgres sessions get `429 klav_rate_limited` until the 24-hour window ends. The response tells you how many seconds to wait in `retry_after`. Klav can give an account a different daily limit or remove it. Sentinel still counts traffic and enforces the other limits.
 
 `klav proxy cloud status` shows the day's traffic, as the enclave last reported it:
 

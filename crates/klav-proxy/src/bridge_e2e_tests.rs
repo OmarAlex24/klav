@@ -729,6 +729,8 @@ pub(crate) struct Setup {
     /// with the account's `pg_guard` switch on; the sandbox then gets them
     /// with `qwen4` and `lan-pinned`.
     pub(crate) pg: Option<PgSetup>,
+    /// Both hosted callbacks feed the same account counter.
+    pub(crate) traffic: Option<Arc<AtomicUsize>>,
     /// One rotating OAuth profile whose token endpoint itself crosses the
     /// bridge (`lan-oauth`).
     pub(crate) oauth: bool,
@@ -1292,7 +1294,17 @@ pub(crate) async fn world(setup: Setup) -> World {
         crate::channel_e2e_tests::upstream_client(),
         ChannelLimits::default(),
         None,
-        |s| s.with_tunnel_client(crate::tunnel_e2e_tests::tunnel_client()),
+        |s| {
+            let s = s.with_tunnel_client(crate::tunnel_e2e_tests::tunnel_client());
+            if let Some(traffic) = setup.traffic {
+                let count = Arc::new(move |n| {
+                    traffic.fetch_add(n, Ordering::Relaxed);
+                });
+                s.with_tunnel_bytes(count.clone()).with_bridge_bytes(count)
+            } else {
+                s
+            }
+        },
         |routes, _| routes,
     )
     .await;
@@ -2301,8 +2313,10 @@ async fn postgres_over_the_bridge(real: bool) {
         },
     };
     let (role, password, database) = (pg.role.clone(), pg.password.clone(), pg.database.clone());
+    let traffic = Arc::new(AtomicUsize::new(0));
     let mut w = world(Setup {
         pg: Some(pg),
+        traffic: Some(Arc::clone(&traffic)),
         ..Setup::default()
     })
     .await;
@@ -2327,8 +2341,17 @@ async fn postgres_over_the_bridge(real: bool) {
         let ready = pg_startup_on(&mut io, &database, &mut bytes).await;
         assert_eq!(pg_error(&ready), None, "{profile}");
         assert_eq!(ready.last().map(|m| m.tag), Some(b'Z'), "{profile}");
+        let start = traffic.load(Ordering::Relaxed);
+        let relayed = w.bridge.tapped().len();
         let read = pg_query(&mut io, "SELECT v AS secret_column FROM t", &mut bytes).await;
         assert_eq!(pg_error(&read), None, "{profile}");
+        let wire_bytes = w.bridge.tapped().len() - relayed;
+        assert!(wire_bytes > 0);
+        assert_eq!(
+            traffic.load(Ordering::Relaxed) - start,
+            wire_bytes,
+            "{profile}: counted once"
+        );
         // A write: held until the person approves it, then run once.
         let delete = format!("DELETE FROM t WHERE id = {id}");
         let held = {

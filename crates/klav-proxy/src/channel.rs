@@ -46,6 +46,8 @@
 //!
 //! Every refusal is the `Klav-Error` answer of ADR 0036 §10.
 
+mod counted_io;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -780,7 +782,18 @@ async fn connection(
             return;
         };
         let (outside, told) = watch::channel(None);
-        let run = crate::pg::session::run(TokioIo::new(upgraded), pending.ctx, told);
+        // Northflank and private bridges already count their own streams.
+        let io = TokioIo::new(upgraded);
+        let run = async move {
+            if pending.ctx.profile.direct().is_some()
+                && let Some(count) = state.tunnel_bytes()
+            {
+                let io = counted_io::CountedIo { inner: io, count };
+                crate::pg::session::run(io, pending.ctx, told).await;
+            } else {
+                crate::pg::session::run(io, pending.ctx, told).await;
+            }
+        };
         tokio::pin!(run);
         guard
             .run(run.as_mut(), |_, why| {

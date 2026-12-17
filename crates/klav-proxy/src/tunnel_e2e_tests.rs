@@ -1382,7 +1382,7 @@ async fn in_klav_cloud_tunnels_count_egress_and_hold_the_account_cap() {
         .expect("send");
     assert_eq!(next_data(&mut one).await, Some(Message::binary(payload)));
     let counted = quotas.egress_today() - before;
-    assert!(counted >= 2 * 64 * 1024, "both ways are counted: {counted}");
+    assert_eq!(counted, 2 * 64 * 1024, "each direction counts once");
     let (_two, _) = w.tunnel("/tunnel/2").await.expect("101");
     let (status, code, body) = refused(w.tunnel("/tunnel/3").await.expect_err("cap"));
     assert_eq!(
@@ -1537,18 +1537,8 @@ async fn a_tunnel_reaches_its_provider_through_the_nitro_parent() {
     );
 }
 
-/// The Postgres upgrade on the channel (ADR 0052 §6, §10; layer 12): off
-/// while the account's `pg_guard` switch is off; on, `POST
-/// /_klav/pg/<profile>` with `Upgrade: klav-pg/1` answers `101` and the
-/// session speaks protocol 3.0 on that stream, in the connection's task;
-/// stopping the sandbox cuts it at once. The database is scripted here
-/// (`pg::e2e_tests` runs the real one), and decisions come from a table:
-/// the server takes Postgres grants only from layer 14 on.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_postgres_session_runs_on_the_channel_until_its_sandbox_ends() {
+async fn serve_direct(w: &World) {
     use crate::pg::e2e_tests::{Fake, PG16, direct_upstream, scripted};
-    use crate::pg::wire;
-    let w = world(Setup::default()).await;
     let db = scripted(PG16, "on").await;
     let item = w.ana.find_item("Northflank").expect("item").item;
     w.state.pg().set_test_profile(crate::pg::PgTarget {
@@ -1570,14 +1560,29 @@ async fn a_postgres_session_runs_on_the_channel_until_its_sandbox_ends() {
     w.state
         .pg()
         .set_access(Fake::new(Effect::Allow, ("role", "pw-not-sent")));
-    let upgrade = |profile: &str| {
-        format!(
-            "POST /_klav/pg/{profile} HTTP/1.1\r\nhost: klav-proxy\r\nconnection: upgrade\r\nupgrade: klav-pg/1\r\ncontent-length: 0\r\n\r\n"
-        )
-    };
+}
+
+fn pg_upgrade(profile: &str) -> String {
+    format!(
+        "POST /_klav/pg/{profile} HTTP/1.1\r\nhost: klav-proxy\r\nconnection: upgrade\r\nupgrade: klav-pg/1\r\ncontent-length: 0\r\n\r\n"
+    )
+}
+
+/// The Postgres upgrade on the channel (ADR 0052 §6, §10; layer 12): off
+/// while the account's `pg_guard` switch is off; on, `POST
+/// /_klav/pg/<profile>` with `Upgrade: klav-pg/1` answers `101` and the
+/// session speaks protocol 3.0 on that stream, in the connection's task;
+/// stopping the sandbox cuts it at once. The database is scripted here
+/// (`pg::e2e_tests` runs the real one), and decisions come from a table:
+/// the server takes Postgres grants only from layer 14 on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_postgres_session_runs_on_the_channel_until_its_sandbox_ends() {
+    use crate::pg::wire;
+    let w = world(Setup::default()).await;
+    serve_direct(&w).await;
     // The switch is off: refused, with nothing opened.
     let mut raw = Raw::with(&w.key, w.addr).await;
-    raw.send(upgrade("northflank").as_bytes())
+    raw.send(pg_upgrade("northflank").as_bytes())
         .await
         .expect("send");
     let (status, body) = raw.answer(5 * SECOND).await.expect("answer");
@@ -1586,7 +1591,9 @@ async fn a_postgres_session_runs_on_the_channel_until_its_sandbox_ends() {
     w.state.pg().set_guard(true);
     // Not one of the sandbox's profiles.
     let mut raw = Raw::with(&w.key, w.addr).await;
-    raw.send(upgrade("other").as_bytes()).await.expect("send");
+    raw.send(pg_upgrade("other").as_bytes())
+        .await
+        .expect("send");
     assert_eq!(raw.answer(5 * SECOND).await.expect("answer").0, 403);
     // Not an upgrade.
     let mut raw = Raw::with(&w.key, w.addr).await;
@@ -1599,13 +1606,13 @@ async fn a_postgres_session_runs_on_the_channel_until_its_sandbox_ends() {
     // A key bound to no sandbox.
     let mut stranger = Raw::connect(w.package.proxy_pin, w.addr).await;
     stranger
-        .send(upgrade("northflank").as_bytes())
+        .send(pg_upgrade("northflank").as_bytes())
         .await
         .expect("send");
     assert_eq!(stranger.answer(5 * SECOND).await.expect("answer").0, 401);
 
     let mut raw = Raw::with(&w.key, w.addr).await;
-    raw.send(upgrade("northflank").as_bytes())
+    raw.send(pg_upgrade("northflank").as_bytes())
         .await
         .expect("send");
     let (status, head, _) = raw.whole(5 * SECOND).await.expect("answer");
@@ -1660,6 +1667,98 @@ async fn a_postgres_session_runs_on_the_channel_until_its_sandbox_ends() {
     assert!(stopped_at.elapsed() < 2 * SECOND, "cut at once");
 }
 
+#[cfg(feature = "enclave")]
+async fn cloud_direct(limit: u64) -> (World, Arc<crate::enclave::quota::Quotas>) {
+    use crate::enclave::quota::{QuotaLimits, Quotas};
+    let quotas = Arc::new(Quotas::new(QuotaLimits {
+        egress_bytes_per_day: limit,
+        ..QuotaLimits::default()
+    }));
+    let w = world(Setup {
+        cloud: Some(Arc::clone(&quotas)),
+        ..Setup::default()
+    })
+    .await;
+    serve_direct(&w).await;
+    w.state.pg().set_guard(true);
+    (w, quotas)
+}
+
+#[cfg(feature = "enclave")]
+async fn start_pg(w: &World) -> (Io, usize) {
+    let mut io = pg_connect(w).await;
+    let mut bytes = Vec::new();
+    let got = pg_startup(&mut io, &mut bytes).await;
+    assert_eq!(pg_error(&got), None);
+    assert_eq!(got.first().map(|m| m.tag), Some(b'R'));
+    assert_eq!(got.last().map(|m| m.tag), Some(b'Z'));
+    (io, bytes.len())
+}
+
+#[cfg(feature = "enclave")]
+async fn select_one(io: &mut Io) -> usize {
+    let mut bytes = Vec::new();
+    let got = pg_query(io, "SELECT 1", &mut bytes).await;
+    assert_eq!(pg_error(&got), None);
+    assert!(got.iter().any(|m| m.tag == b'C'));
+    assert_eq!(got.last().map(|m| m.tag), Some(b'Z'));
+    bytes.len()
+}
+
+#[cfg(feature = "enclave")]
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_postgres_counts_both_directions_before_close() {
+    use crate::pg::wire;
+    let (w, quotas) = cloud_direct(1_000_000).await;
+    let before = quotas.egress_today();
+    let (mut io, received) = start_pg(&w).await;
+    let sent = wire::startup_message(&[("user", "whoever"), ("database", "app")]).len();
+    let started = quotas.egress_today();
+    assert_eq!(started - before, (sent + received) as u64);
+    let received = select_one(&mut io).await;
+    let sent = wire::query("SELECT 1").encode().len();
+    assert_eq!(quotas.egress_today() - started, (sent + received) as u64);
+}
+
+#[cfg(feature = "enclave")]
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_postgres_spends_the_day_and_blocks_the_next_upgrade() {
+    let (w, _quotas) = cloud_direct(1).await;
+    let (mut io, _) = start_pg(&w).await;
+    select_one(&mut io).await;
+
+    let mut raw = Raw::with(&w.key, w.addr).await;
+    raw.send(pg_upgrade("northflank").as_bytes())
+        .await
+        .expect("send");
+    let (status, head, body) = raw.whole(5 * SECOND).await.expect("answer");
+    assert_eq!(status, 429);
+    assert!(head.contains("klav-error: klav_rate_limited"));
+    let body: serde_json::Value = serde_json::from_str(&body).expect("refusal");
+    assert_eq!(body["error"], "klav_rate_limited");
+    let retry = body["retry_after"].as_u64().expect("retry_after");
+    assert!((1..=86400).contains(&retry));
+    assert!(head.contains(&format!("retry-after: {retry}")));
+    // Only admission checks the day's remaining traffic (ADR 0063 §3).
+    select_one(&mut io).await;
+}
+
+#[cfg(feature = "enclave")]
+#[tokio::test(flavor = "multi_thread")]
+async fn unlimited_direct_postgres_still_counts() {
+    use klav_proto::hosted_traffic::HostedTrafficLimit;
+    let (w, quotas) = cloud_direct(1).await;
+    quotas.set_daily_traffic(Some(HostedTrafficLimit::Unlimited));
+    let used = || quotas.traffic(std::time::Instant::now()).used;
+    let before = used();
+    let (mut io, _) = start_pg(&w).await;
+    select_one(&mut io).await;
+    let after = used();
+    assert!(after > before + 1);
+    let (_second, _) = start_pg(&w).await;
+    assert!(used() > after);
+}
+
 // --- The northflank-addon transport (ADR 0052 §8; layer 13) -------------------
 
 /// The Postgres password the fake access hands the session.
@@ -1704,14 +1803,9 @@ async fn pg_connect(w: &World) -> Io {
 
 async fn pg_connect_to(w: &World, profile: &str) -> Io {
     let mut raw = Raw::with(&w.key, w.addr).await;
-    raw.send(
-        format!(
-            "POST /_klav/pg/{profile} HTTP/1.1\r\nhost: klav-proxy\r\nconnection: upgrade\r\nupgrade: klav-pg/1\r\ncontent-length: 0\r\n\r\n"
-        )
-        .as_bytes(),
-    )
-    .await
-    .expect("send");
+    raw.send(pg_upgrade(profile).as_bytes())
+        .await
+        .expect("send");
     let (status, head, _) = raw.whole(5 * SECOND).await.expect("answer");
     assert_eq!(status, 101, "{head}");
     raw.into_io()
@@ -1834,6 +1928,33 @@ async fn a_postgres_session_reaches_a_northflank_addon_through_its_tunnel() {
         .filter(|l| l.action == "agent.access")
         .count();
     assert_eq!(accesses, 2, "the info call and the tunnel handshake");
+}
+
+/// The Northflank WebSocket already counts the upstream Postgres wire.
+/// The upgraded channel must not add the sandbox's copy of those bytes.
+#[cfg(feature = "enclave")]
+#[tokio::test(flavor = "multi_thread")]
+async fn northflank_postgres_counts_only_the_tunnel_bytes() {
+    use crate::bridge_e2e_tests::{local, tap_in_front};
+    use crate::enclave::quota::{QuotaLimits, Quotas};
+    use crate::pg::e2e_tests::{Fake, PG16, scripted_plain};
+
+    let quotas = Arc::new(Quotas::new(QuotaLimits::default()));
+    let w = world(Setup {
+        cloud: Some(Arc::clone(&quotas)),
+        ..Setup::default()
+    })
+    .await;
+    let tap = Arc::new(Mutex::new(Vec::new()));
+    let addon = local(scripted_plain(PG16, "on").await);
+    let addr = tap_in_front(addon, Arc::clone(&tap)).await;
+    w.provider.nf.lock().expect("lock").addon = Some(addr);
+    serve_addon(&w, Fake::new(Effect::Allow, ("role", PG_PASSWORD)));
+    let (mut io, _) = start_pg(&w).await;
+    select_one(&mut io).await;
+    let relayed = tap.lock().expect("lock").len();
+    assert!(relayed > 0);
+    assert_eq!(quotas.egress_today(), relayed as u64);
 }
 
 /// T286: the info call names a tunnel host the Northflank profile did not

@@ -337,8 +337,8 @@ pub struct ProxyState {
     /// How often a tunnel pings both sides ([`crate::tunnel::PING_EVERY`];
     /// tests shorten it).
     tunnel_ping: std::sync::RwLock<Duration>,
-    /// Klav Cloud's proxy: counts a tunnel's bytes, both ways, against the
-    /// account's egress of the day (ADR 0052 §4, ADR 0051 §3.3).
+    /// Counts both directions of WebSocket tunnels and direct Postgres
+    /// sessions toward the account's daily traffic in Klav Cloud (ADR 0063 §3).
     tunnel_bytes: Option<Arc<dyn Fn(usize) + Send + Sync>>,
     /// Klav Cloud's proxy: takes what each `GET /v1/agent/me` says of the
     /// hosted proxy (its daily traffic limit, ADR 0063 §2). Set, every
@@ -664,14 +664,14 @@ impl ProxyState {
         self
     }
 
-    /// Counts every tunnel byte, both ways, with `count`: Klav Cloud's
-    /// egress of the day.
+    /// Counts WebSocket tunnel and direct Postgres bytes in both directions
+    /// toward Klav Cloud's daily traffic limit.
     pub fn with_tunnel_bytes(mut self, count: Arc<dyn Fn(usize) + Send + Sync>) -> Self {
         self.tunnel_bytes = Some(count);
         self
     }
 
-    /// The tunnel byte counter, if any.
+    /// The WebSocket tunnel and direct Postgres byte counter, if any.
     pub(crate) fn tunnel_bytes(&self) -> Option<Arc<dyn Fn(usize) + Send + Sync>> {
         self.tunnel_bytes.clone()
     }

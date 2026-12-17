@@ -217,6 +217,27 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Spread the first periodic poll over (0, period], even when many
+/// accounts start together after a hand-off. Shift loops of the same
+/// account apart without adding time to the revocation interval.
+fn poll_delay(account: AccountId, period: Duration, shift: Duration) -> Duration {
+    let ms = period.as_millis();
+    let phase = u128::from_be_bytes(*account.as_bytes()) % ms;
+    let delay = 1 + (phase + shift.as_millis()) % ms;
+    Duration::from_millis(u64::try_from(delay).expect("poll period fits in milliseconds"))
+}
+
+fn account_interval(
+    account: AccountId,
+    period: Duration,
+    shift: Duration,
+) -> tokio::time::Interval {
+    let start = tokio::time::Instant::now() + poll_delay(account, period, shift);
+    let mut tick = tokio::time::interval_at(start, period);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tick
+}
+
 impl Enclave {
     /// An enclave with no seed yet: it attests itself once to learn its
     /// own image (refused when its PCRs are zero, a debug enclave).
@@ -603,10 +624,11 @@ impl Enclave {
         let (account_id, agent_id) = (e.account_id, e.agent_id);
         tasks.push(
             tokio::spawn(async move {
-                let mut tick = tokio::time::interval(crate::proxy::GRANT_REFRESH);
+                // refresh_before_serving already did the startup check.
+                let mut tick =
+                    account_interval(account_id, crate::proxy::GRANT_REFRESH, Duration::ZERO);
                 // The account's usage, from this task only (ADR 0063 §4).
                 let mut traffic = super::traffic::Reporter::default();
-                tick.tick().await;
                 loop {
                     tick.tick().await;
                     if let Err(e) = s.refresh().await {
@@ -625,10 +647,11 @@ impl Enclave {
         let s = Arc::clone(&state);
         tasks.push(
             tokio::spawn(async move {
-                let mut tick = tokio::time::interval(crate::sandboxes::SWEEP_EVERY);
+                let period = crate::sandboxes::SWEEP_EVERY;
+                let mut tick = account_interval(account_id, period, period / 2);
                 loop {
-                    tick.tick().await;
                     crate::sandboxes::sweep(&s).await;
+                    tick.tick().await;
                 }
             })
             .abort_handle(),
@@ -636,10 +659,11 @@ impl Enclave {
         let s = Arc::clone(&state);
         tasks.push(
             tokio::spawn(async move {
-                let mut tick = tokio::time::interval(crate::heartbeat::LOOK_EVERY);
+                let period = crate::heartbeat::LOOK_EVERY;
+                let mut tick = account_interval(account_id, period, period / 2);
                 loop {
-                    tick.tick().await;
                     crate::heartbeat::beat(&s, false).await;
+                    tick.tick().await;
                 }
             })
             .abort_handle(),
@@ -1635,4 +1659,34 @@ async fn handoff_seal(State(e): State<Arc<Enclave>>, Json(req): Json<SealRequest
         sealed: Blob::new(sealed),
     })
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn account_polls_are_staggered_within_one_period_and_skip_missed_ticks() {
+        let a = AccountId::from_bytes([0; 16]);
+        let b = AccountId::from_bytes(1234_u128.to_be_bytes());
+        for period in [
+            crate::proxy::GRANT_REFRESH,
+            crate::sandboxes::SWEEP_EVERY,
+            crate::heartbeat::LOOK_EVERY,
+        ] {
+            let delay = poll_delay(a, period, Duration::ZERO);
+            assert_eq!(delay, poll_delay(a, period, Duration::ZERO));
+            assert_ne!(delay, poll_delay(b, period, Duration::ZERO));
+            assert_ne!(delay, poll_delay(a, period, period / 2));
+            let last = AccountId::from_bytes((period.as_millis() - 1).to_be_bytes());
+            assert_eq!(poll_delay(last, period, Duration::ZERO), period);
+            assert!(poll_delay(last, period, period / 2) < period);
+            let tick = account_interval(a, period, Duration::ZERO);
+            assert_eq!(tick.period(), period);
+            assert_eq!(
+                tick.missed_tick_behavior(),
+                tokio::time::MissedTickBehavior::Skip
+            );
+        }
+    }
 }
