@@ -463,3 +463,65 @@ async fn attachments_are_bounded_by_their_authenticated_size() {
     );
     let _: ItemId = loc.item;
 }
+
+/// Expiring purges an item for good, past the trash `delete` guards (ADR
+/// 0056): the runtime refuses an agent's patch that names an expiry before
+/// it asks the person or sends anything. With `update` on ask (the
+/// default), no approval request is left behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_patch_never_carries_an_expiry() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut ana = account(&server, &dir).await;
+    let permanent = add(&mut ana, ItemKind::Login, "Permanent").await;
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("clock");
+    let vault = ana.find_vault("Personal").expect("vault");
+    let project = ana.find_project(vault, "General").expect("project");
+    let mut item = Item::from_template(ItemKind::ApiKey, "Temporary").expect("item");
+    item.set_expires_at_ms(Some(now + 3_600_000));
+    let temporary = ana
+        .add_item(vault, project, &item)
+        .await
+        .expect("add temporary item");
+    let bot = agent(&server, &dir, &mut ana, Policy::default()).await;
+    let mut session = Session::open(bot).await.expect("session");
+
+    for (what, loc, expiry) in [
+        ("add an expiry", permanent, Some(now + 7_200_000)),
+        ("extend the expiry", temporary, Some(now + 7_200_000)),
+        ("shorten the expiry", temporary, Some(now + 600_000)),
+        ("remove the expiry", temporary, None),
+    ] {
+        let patch = ItemPatch {
+            expires_at_ms: Some(expiry),
+            ..ItemPatch::default()
+        };
+        let got = session
+            .update_item(loc.item, &patch, what, Duration::ZERO)
+            .await;
+        assert!(
+            matches!(&got, Err(ClientError::Denied(m)) if m.contains("expiry")),
+            "{what}: {}",
+            show(&got)
+        );
+    }
+    assert!(
+        ana.approvals(true).await.expect("approvals").is_empty(),
+        "a refused expiry change asked the person"
+    );
+    ana.sync().await.expect("sync");
+    assert_eq!(
+        ana.item_summary(temporary).expect("summary").expires_at_ms,
+        Some(now + 3_600_000)
+    );
+    assert_eq!(
+        ana.item_summary(permanent).expect("summary").expires_at_ms,
+        None
+    );
+}

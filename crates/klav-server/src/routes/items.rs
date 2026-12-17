@@ -369,11 +369,15 @@ struct Current {
     project_id: ProjectId,
     /// Version of its project (the key its item key is wrapped with).
     project_version: i64,
+    /// Plaintext expiry of a temporary item (ADR 0056); `None` when
+    /// permanent.
+    expires_at: Option<i64>,
 }
 
 async fn current(w: &mut VaultWrite, vault_id: VaultId, item_id: ItemId) -> ApiResult<Current> {
     let row = sqlx::query(
-        "SELECT i.version, i.trashed_at, i.project_id, p.version AS project_version FROM items i \
+        "SELECT i.version, i.trashed_at, i.project_id, i.expires_at, \
+         p.version AS project_version FROM items i \
          JOIN projects p ON p.id = i.project_id \
          WHERE i.id = $1 AND i.vault_id = $2 AND i.purged_at IS NULL",
     )
@@ -387,8 +391,16 @@ async fn current(w: &mut VaultWrite, vault_id: VaultId, item_id: ItemId) -> ApiR
         trashed: row.try_get::<Option<i64>, _>("trashed_at")?.is_some(),
         project_id: parse_id(&row.try_get::<String, _>("project_id")?)?,
         project_version: row.try_get("project_version")?,
+        expires_at: row.try_get("expires_at")?,
     })
 }
+
+/// Why an agent's write that sets, moves or removes an item's expiry is
+/// refused. Expiring hard-purges the item (ADR 0056), past the trash that
+/// the `delete` permission guards, so only the person changes it: an
+/// agent's edit carries the expiry it found, unchanged.
+pub(crate) const AGENT_EXPIRY_REFUSED: &str =
+    "agents cannot change an item's expiry: only the person can";
 
 /// A write carries the version of the project whose key wrapped its item
 /// key. Checked inside the write's transaction, which holds the vault lock
@@ -472,6 +484,11 @@ pub(crate) async fn write_version(
             .map_err(|e| ApiError::bad_request(format!("expires_at: {e}")))?;
     }
     let cur = current(&mut w, vault_id, item_id).await?;
+    // Checked again here, under the account's lock: the agent's route
+    // already compared it, but the item may have changed since.
+    if matches!(writer, Writer::Agent { .. }) && req.expires_at != cur.expires_at {
+        return Err(ApiError::bad_request(AGENT_EXPIRY_REFUSED));
+    }
     // A new item key (ADR 0036 §18) is also written to an item in the
     // trash, which stays there: revoking a holder must not leave an item it
     // could open after a restore. Any other write waits for the restore.

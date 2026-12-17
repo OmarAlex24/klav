@@ -18,6 +18,7 @@ use klav_client::ops::{FieldInput, ItemPatch, NewItem, SecretText};
 use klav_core::generator::GeneratorKind;
 use klav_core::ids::{ApprovalId, RotationId, TaskId};
 use klav_core::model::item::{ItemKind, template};
+use klav_core::model::{expiry_from_ttl, validate_item_expiry};
 use klav_core::policy::Permission;
 use klav_sdk::browser::{self, FieldSelector};
 use klav_sdk::{Access, Agent, FillOptions, GenerateSpec, InjectRequest, RunRequest, Session};
@@ -294,6 +295,58 @@ fn generate_spec(args: &Value) -> Result<Option<GenerateSpec>, ToolError> {
         Some(_) => Err(ToolError::Msg(
             "`generate` is true or an object {type?, site?, field?}".into(),
         )),
+    }
+}
+
+/// The expiry of a new item from `create_item`'s `ttl` (a duration such
+/// as `24h`, counted from `now_ms`) or `expires_at_ms` (a Unix time in
+/// milliseconds), never both (ADR 0056 §3). A value of the wrong JSON type
+/// or out of range is an error, never a permanent item; `null` is the same
+/// as leaving the key out.
+fn new_item_expiry(args: &Value, now_ms: i64) -> Result<Option<i64>, ToolError> {
+    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
+    match (given("ttl"), given("expires_at_ms")) {
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => Err(ToolError::Msg(
+            "pass either `ttl` or `expires_at_ms`, not both".into(),
+        )),
+        (Some(ttl), None) => {
+            let ttl = ttl.as_str().ok_or_else(|| {
+                ToolError::Msg(
+                    "`ttl` must be a string such as \"1h\", \"8h\", \"24h\" or \"7d\"".into(),
+                )
+            })?;
+            expiry_from_ttl(now_ms, ttl)
+                .map(Some)
+                .map_err(|e| ToolError::Msg(format!("`ttl`: {e}")))
+        }
+        (None, Some(at)) => {
+            let at = at.as_i64().ok_or_else(|| {
+                ToolError::Msg(
+                    "`expires_at_ms` must be an integer: a Unix time in milliseconds".into(),
+                )
+            })?;
+            validate_item_expiry(at, now_ms)
+                .map_err(|e| ToolError::Msg(format!("`expires_at_ms`: {e}")))?;
+            Ok(Some(at))
+        }
+    }
+}
+
+/// `update_item` never touches an item's expiry: expiring purges the item
+/// for good, past the trash that `delete` guards (ADR 0056), so only the
+/// person sets, moves or removes it. A patch that names it is refused
+/// whatever its value (`null` would make a temporary item permanent).
+fn refuse_expiry_patch(args: &Value) -> Result<(), ToolError> {
+    let patch = args.get("patch").and_then(Value::as_object);
+    match ["expires_at_ms", "ttl"]
+        .into_iter()
+        .find(|key| patch.is_some_and(|p| p.contains_key(*key)))
+    {
+        Some(key) => Err(ToolError::Msg(format!(
+            "`patch.{key}` is refused: an agent cannot set, change or remove an item's expiry, because expiring purges the item for good, past the trash. Do not work around it (no copy with another expiry): ask the person to change it with `klav item edit --expires` or `--permanent`, or in the app."
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -850,6 +903,7 @@ impl Server {
             }
             "create_item" => {
                 let generate = generate_spec(args)?;
+                let expires_at_ms = new_item_expiry(args, crate::time::now_ms())?;
                 let new = NewItem {
                     kind: kind(required(args, "type")?)?,
                     title: required(args, "title")?.to_owned(),
@@ -859,9 +913,7 @@ impl Server {
                     urls: string_list(args, "urls"),
                     tags: string_list(args, "tags"),
                     notes: arg(args, "notes").map(SecretText::new),
-                    expires_at_ms: args
-                        .get("expires_at_ms")
-                        .and_then(serde_json::Value::as_i64),
+                    expires_at_ms,
                     // Agents never create a second item with the same title.
                     allow_duplicate: false,
                 };
@@ -954,6 +1006,9 @@ impl Server {
                 Ok(json!({ "ok": true }))
             }
             "update_item" => {
+                // Before anything else, so the person is never asked about
+                // a write that cannot be.
+                refuse_expiry_patch(args)?;
                 let reference = self.expand(required(args, "ref")?)?;
                 let patch_value = args.get("patch").cloned().unwrap_or(Value::Null);
                 let patch = ItemPatch {
@@ -964,10 +1019,8 @@ impl Server {
                     remove_urls: Vec::new(),
                     add_tags: string_list(&patch_value, "add_tags"),
                     notes: arg(&patch_value, "notes").map(SecretText::new),
-                    expires_at_ms: patch_value
-                        .as_object()
-                        .and_then(|patch| patch.get("expires_at_ms"))
-                        .map(|value| value.as_i64()),
+                    // Only the person changes an expiry (refused above).
+                    expires_at_ms: None,
                     // Agents never rename onto another item's title.
                     allow_duplicate: false,
                 };
@@ -1235,6 +1288,12 @@ pub(crate) fn tools() -> Value {
             "required": ["request_id"]
         }
     });
+    // Built apart: in the tool list below it would pass `json!`'s
+    // recursion limit.
+    let mut create_item_props = json!({ "type": { "type": "string", "enum": ["login", "card", "identity", "ssh_key", "totp", "note", "api_key", "database"], "description": "item type: database for connection URLs/credentials, api_key for API tokens, login only for website/application logins" }, "title": { "type": "string" }, "vault": { "type": "string" }, "project": { "type": "string" }, "fields": map, "urls": { "type": "array", "items": { "type": "string" } }, "tags": { "type": "array", "items": { "type": "string" } }, "notes": { "type": "string" },
+        "generate": { "description": "true, or { type?: smart|random|memorable|pin (default smart: the site's rules), site?: host whose rules apply (default: the first URL's), field?: which field (default password) }", "oneOf": [ { "type": "boolean" }, { "type": "object", "properties": { "type": { "type": "string", "enum": ["smart", "random", "memorable", "pin"] }, "site": { "type": "string" }, "field": { "type": "string" } } } ] } });
+    create_item_props["ttl"] = json!({ "type": "string", "description": "make the item temporary for this long from now: 1h, 8h, 24h, 7d or a combination such as 1d12h (units s, m, h, d; from 1m to 365d). When it expires, Klav hard-purges the item from Klav (no trash); it does not revoke the credential at the external provider. Not with expires_at_ms" });
+    create_item_props["expires_at_ms"] = json!({ "type": "integer", "description": "make the item temporary until this Unix time in milliseconds (1 minute to 365 days from now), with the same hard purge as ttl. Not with ttl" });
     let mut list = json!([
         { "name": "search_items", "description": "Find items by title, user name, URL or tag. Metadata only, never values. Start here. When working in a Git repository linked to a granted project, items from that repo's project are listed first and `repo_context` names the matching project(s).",
           "inputSchema": schema(json!({ "query": { "type": "string" }, "vault": { "type": "string" }, "project": { "type": "string" }, "type": { "type": "string" }, "repo_only": { "type": "boolean", "description": "only return items from granted projects linked to the current Git repository" }, "limit": { "type": "integer", "description": "at most this many items (default 50, max 200)" } }), &[]) },
@@ -1252,10 +1311,9 @@ pub(crate) fn tools() -> Value {
           "inputSchema": schema(json!({ "ref": reference, "target": target }), &["ref"]) },
         { "name": "reveal", "description": "Return a secret value into your context. Denied by default: prefer fill_login, run_with_secrets or inject_file.",
           "inputSchema": schema(json!({ "ref": reference, "field": { "type": "string" } }), &["ref"]) },
-        { "name": "create_item", "description": "Create an item (login, api_key, database, note…) in a granted project. Use database for database or cache connection URLs and credentials (Postgres, MySQL, Redis, MongoDB, etc.), api_key for API tokens, and login only for website or application logins. For a new account, pass generate: true (no password in fields): Klav generates a strong password with the site's rules and seals it in the item; you get only its metadata, never the value. Never ask the person to paste an existing API key, connection URL or other secret into the chat so you can store it here: use request_secret instead so they enter it in a hidden field on their device. Titles are unique in a project: if the title exists and you meant that item, use update_item; otherwise choose a more specific title. Never create a copy to get around an update that needs approval.",
-          "inputSchema": schema(json!({ "type": { "type": "string", "enum": ["login", "card", "identity", "ssh_key", "totp", "note", "api_key", "database"], "description": "item type: database for connection URLs/credentials, api_key for API tokens, login only for website/application logins" }, "title": { "type": "string" }, "vault": { "type": "string" }, "project": { "type": "string" }, "fields": map, "urls": { "type": "array", "items": { "type": "string" } }, "tags": { "type": "array", "items": { "type": "string" } }, "notes": { "type": "string" },
-              "generate": { "description": "true, or { type?: smart|random|memorable|pin (default smart: the site's rules), site?: host whose rules apply (default: the first URL's), field?: which field (default password) }", "oneOf": [ { "type": "boolean" }, { "type": "object", "properties": { "type": { "type": "string", "enum": ["smart", "random", "memorable", "pin"] }, "site": { "type": "string" }, "field": { "type": "string" } } } ] } }), &["type", "title"]) },
-        { "name": "update_item", "description": "Change an item: patch = { title?, set?: {field: value}, remove?: [field], add_urls?, add_tags?, notes? }. Needs the person's approval by default: wait for it, never create a copy of the item instead. A new title must not be another item's in the project.",
+        { "name": "create_item", "description": "Create an item (login, api_key, database, note…) in a granted project. Use database for database or cache connection URLs and credentials (Postgres, MySQL, Redis, MongoDB, etc.), api_key for API tokens, and login only for website or application logins. For a new account, pass generate: true (no password in fields): Klav generates a strong password with the site's rules and seals it in the item; you get only its metadata, never the value. Never ask the person to paste an existing API key, connection URL or other secret into the chat so you can store it here: use request_secret instead so they enter it in a hidden field on their device. Titles are unique in a project: if the title exists and you meant that item, use update_item; otherwise choose a more specific title. Never create a copy to get around an update that needs approval. For a short-lived credential, pass ttl (or expires_at_ms, never both): at that time Klav purges the item for good on every device and the server, with no trash; it does not revoke the credential at its provider, so revoke it there too. Only the person can change an expiry later.",
+          "inputSchema": schema(create_item_props, &["type", "title"]) },
+        { "name": "update_item", "description": "Change an item: patch = { title?, set?: {field: value}, remove?: [field], add_urls?, add_tags?, notes? }. Needs the person's approval by default: wait for it, never create a copy of the item instead. A new title must not be another item's in the project. An item's expiry (ttl, expires_at_ms) is never in a patch: only the person sets, changes or removes it, and an edit keeps the one the item has.",
           "inputSchema": schema(json!({ "ref": reference, "patch": { "type": "object" } }), &["ref", "patch"]) },
         { "name": "delete_item", "description": "Move an item to the trash (the person can restore it). Denied by default.",
           "inputSchema": schema(json!({ "ref": reference }), &["ref"]) },
@@ -1482,7 +1540,122 @@ async fn serve(server: &mut Server) -> CliResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ToolError, live_exe, sh_quote};
+    use super::{ToolError, live_exe, new_item_expiry, refuse_expiry_patch, sh_quote};
+    use serde_json::json;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn message<T: std::fmt::Debug>(result: Result<T, ToolError>) -> String {
+        match result {
+            Err(ToolError::Msg(text)) => text,
+            Err(ToolError::Pending(_)) => panic!("pending"),
+            Ok(value) => panic!("accepted: {value:?}"),
+        }
+    }
+
+    #[test]
+    fn create_item_takes_a_strict_ttl_or_expires_at_ms() {
+        let expiry = |args| new_item_expiry(&args, NOW).ok().flatten();
+        assert_eq!(expiry(json!({})), None);
+        assert_eq!(expiry(json!({ "ttl": null, "expires_at_ms": null })), None);
+        assert_eq!(expiry(json!({ "ttl": "24h" })), Some(NOW + 86_400_000));
+        assert_eq!(expiry(json!({ "ttl": "1d12h" })), Some(NOW + 129_600_000));
+        assert_eq!(
+            expiry(json!({ "ttl": null, "expires_at_ms": NOW + 3_600_000 })),
+            Some(NOW + 3_600_000)
+        );
+        for (args, wanted) in [
+            (json!({ "ttl": "30s" }), "1 minute to 365 days"),
+            (json!({ "ttl": "366d" }), "1 minute to 365 days"),
+            (json!({ "ttl": "bad" }), "invalid TTL"),
+            (json!({ "ttl": "" }), "invalid TTL"),
+            (json!({ "ttl": 123 }), "`ttl` must be a string"),
+            (json!({ "ttl": ["24h"] }), "`ttl` must be a string"),
+            (json!({ "expires_at_ms": "123" }), "must be an integer"),
+            (json!({ "expires_at_ms": true }), "must be an integer"),
+            (json!({ "expires_at_ms": 1.8e12 }), "must be an integer"),
+            (json!({ "expires_at_ms": u64::MAX }), "must be an integer"),
+            (json!({ "expires_at_ms": NOW }), "after now"),
+            (
+                json!({ "expires_at_ms": NOW + 30_000 }),
+                "1 minute to 365 days",
+            ),
+            (
+                json!({ "ttl": "1h", "expires_at_ms": NOW + 3_600_000 }),
+                "either `ttl` or `expires_at_ms`",
+            ),
+        ] {
+            let text = message(new_item_expiry(&args, NOW));
+            assert!(text.contains(wanted), "{args}: {text}");
+        }
+    }
+
+    #[test]
+    fn update_item_refuses_any_expiry_in_its_patch() {
+        for patch in [
+            json!({ "expires_at_ms": NOW + 3_600_000 }),
+            json!({ "expires_at_ms": null }),
+            json!({ "ttl": "1h" }),
+            json!({ "notes": "n", "ttl": null }),
+        ] {
+            let text = message(refuse_expiry_patch(
+                &json!({ "ref": "Item", "patch": patch }),
+            ));
+            assert!(
+                text.contains("cannot set, change or remove an item's expiry"),
+                "{text}"
+            );
+        }
+        for args in [
+            json!({ "ref": "Item", "patch": { "notes": "n", "add_tags": ["ci"] } }),
+            json!({ "ref": "Item" }),
+            json!({ "ref": "Item", "patch": null }),
+        ] {
+            assert!(refuse_expiry_patch(&args).is_ok(), "{args}");
+        }
+    }
+
+    #[test]
+    fn create_item_advertises_its_expiry_arguments() {
+        let list = super::tools();
+        let tool = |name: &str| {
+            list.as_array()
+                .expect("tools")
+                .iter()
+                .find(|t| t["name"] == name)
+                .expect("tool")
+                .clone()
+        };
+        let create = tool("create_item");
+        let props = &create["inputSchema"]["properties"];
+        assert_eq!(props["ttl"]["type"], "string");
+        assert_eq!(props["expires_at_ms"]["type"], "integer");
+        let help = props["ttl"]["description"].as_str().expect("help");
+        for text in [
+            "1h",
+            "8h",
+            "24h",
+            "7d",
+            "1m to 365d",
+            "hard-purges",
+            "does not revoke",
+        ] {
+            assert!(help.contains(text), "{text:?} in {help}");
+        }
+        assert!(
+            create["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("ttl") && d.contains("does not revoke")),
+            "{create}"
+        );
+        let update = tool("update_item");
+        assert!(
+            update["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("only the person")),
+            "{update}"
+        );
+    }
 
     #[test]
     fn a_pause_from_klavd_keeps_its_scope_and_times() {

@@ -42,7 +42,8 @@ use crate::push::PushKind;
 use crate::routes::approvals::{approval_from_row, effective_approval_status};
 use crate::routes::attachments::{ATTACHMENT_COLUMNS, attachment_from_row};
 use crate::routes::items::{
-    ITEM_COLUMNS, Writer, insert_item, item_from_row, move_to_trash, write_version,
+    AGENT_EXPIRY_REFUSED, ITEM_COLUMNS, Writer, insert_item, item_from_row, move_to_trash,
+    write_version,
 };
 use crate::routes::tasks::{covering_task, lock_agent};
 use crate::state::AppState;
@@ -3016,6 +3017,13 @@ async fn update_item(
     let reason = check_reason(&req.reason)?;
     let grant = load_grant(&state, &auth).await?;
     let item = granted_item(&state, &grant, item_id).await?;
+    // Expiring hard-purges the item past the trash `delete` guards (ADR
+    // 0056): an agent's edit keeps the expiry it found. Refused before
+    // `checked`, so the person is never asked to approve a write that
+    // cannot happen; `write_version` checks it again under the lock.
+    if req.item.expires_at != item.expires_at {
+        return Err(ApiError::bad_request(AGENT_EXPIRY_REFUSED));
+    }
     let action = Action {
         permission: Permission::Update,
         vault: item.vault_id,
