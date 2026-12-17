@@ -489,18 +489,24 @@ describe("static files and headers", () => {
   });
 });
 
+// The landing page and its two catalogs, for the tests on what it says.
+const landing = readFileSync(join(WEB, "public", "index.html"), "utf8");
+const landingScript = landing.match(/<script>([\s\S]*?)<\/script>/)[1];
+// The Spanish catalog, as the page's own script builds it.
+const landingES = new Function(`${landingScript.slice(landingScript.indexOf("const ES = {"), landingScript.indexOf("const META"))}; return ES;`)();
+const landingEnglish = (key) => {
+  // The element that carries the key, up to its own closing tag.
+  const m = landing.match(new RegExp(`<(\\w+)\\b[^>]*\\sdata-i18n(?:-html)?="${key.replace(".", "\\.")}"[^>]*>([\\s\\S]*?)</\\1>`));
+  assert.ok(m, key);
+  return m[2];
+};
+
 describe("the beta invite on the page (ADR 0048 §4)", () => {
-  const html = readFileSync(join(WEB, "public", "index.html"), "utf8");
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  // The Spanish catalog, as the page's own script builds it.
-  const ES = new Function(`${script.slice(script.indexOf("const ES = {"), script.indexOf("const META"))}; return ES;`)();
+  const html = landing;
+  const script = landingScript;
+  const ES = landingES;
   const keys = [...html.matchAll(/data-i18n(?:-html|-placeholder)?="([^"]+)"/g)].map((m) => m[1]);
-  const english = (key) => {
-    // The element that carries the key, up to its own closing tag.
-    const m = html.match(new RegExp(`<(\\w+)\\b[^>]*\\sdata-i18n(?:-html)?="${key.replace(".", "\\.")}"[^>]*>([\\s\\S]*?)</\\1>`));
-    assert.ok(m, key);
-    return m[2];
-  };
+  const english = landingEnglish;
 
   test("the inline script parses, and every translated element has its Spanish string", () => {
     assert.doesNotThrow(() => new vm.Script(script));
@@ -555,6 +561,29 @@ describe("the beta invite on the page (ADR 0048 §4)", () => {
     const fields = [...form.matchAll(/<input[^>]*\sname="([^"]+)"/g)].map((m) => m[1]);
     assert.deepEqual(fields, ["email", "website"]);
     assert.match(form, /<div class="wl-trap" aria-hidden="true">/);
+  });
+});
+
+describe("what the page says ships and what is on the way (sitio-web.md §6)", () => {
+  test("the hero opens with the tagline, in both languages", () => {
+    assert.match(landingEnglish("hero.lede"), /^<strong>Your agents use your keys\. They never see them\.<\/strong> /);
+    assert.match(landingES["hero.lede"], /^<strong>Tus agentes usan tus llaves\. Nunca las ven\.<\/strong> /);
+  });
+
+  test("an agent asks for a missing key with request_secret, in both languages", () => {
+    for (const text of [landingEnglish("ag.rsText"), landingES["ag.rsText"]]) {
+      assert.ok(text.includes("<code>request_secret</code>"), text);
+    }
+  });
+
+  test("Sentinel's built pieces are not listed as on the way, and what is still on the way stays there", () => {
+    for (const key of ["sn.pgText", "sn.askText", "sn.tnText"]) {
+      for (const text of [landingEnglish(key), landingES[key]]) assert.ok(text.length > 0, key);
+    }
+    for (const next of [landingEnglish("sn.next"), landingES["sn.next"]]) {
+      assert.equal(/Postgres|SQL|WebSocket|klav-bridge|request_secret/.test(next), false, next);
+      assert.ok(next.includes("MCP"), next);
+    }
   });
 });
 

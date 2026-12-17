@@ -11,11 +11,11 @@ This page runs your own Klav server with Docker Compose, SQLite and the image Kl
 
 <Steps>
 
-1. Download the release's Compose file into a folder of its own. Use the tag of the release you install, here `v0.10.0`:
+1. Download the release's Compose file into a folder of its own. Use the tag of the release you install, here `v0.17.0`:
 
    ```sh
    mkdir klav && cd klav
-   curl -fsSLO https://raw.githubusercontent.com/OmarAlex24/klav/v0.10.0/docker-compose.yml
+   curl -fsSLO https://raw.githubusercontent.com/OmarAlex24/klav/v0.17.0/docker-compose.yml
    ```
 
 2. Start the server:
@@ -99,7 +99,7 @@ Each release has `klav-server-linux-x86_64.tar.gz`: the server, a hardened syste
 1. Download it with the release's checksums, and check it:
 
    ```sh
-   tag=v0.10.0
+   tag=v0.17.0
    curl -fsSLO "https://github.com/OmarAlex24/klav/releases/download/$tag/klav-server-linux-x86_64.tar.gz"
    curl -fsSLO "https://github.com/OmarAlex24/klav/releases/download/$tag/SHA256SUMS"
    sha256sum --ignore-missing -c SHA256SUMS
