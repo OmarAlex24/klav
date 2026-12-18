@@ -138,6 +138,9 @@ pub const UNREACHABLE_MESSAGE: &str = "Klav's credential proxy did not give a wh
 /// See [`UNREACHABLE_MESSAGE`].
 pub const UNREACHABLE_NEXT: &str = "Tell the person this exact message and stop. Do not retry in a loop and do not look for the token elsewhere.";
 
+/// Only for transient dial failures, before any request could have left.
+pub const DIAL_RETRY_NEXT: &str = "No request was sent. This may be transient. Wait a few seconds and retry once. If it fails again, tell the person this exact message and stop. Do not retry in a loop and do not look for the token elsewhere.";
+
 /// The message and next step of `klav_forward_busy`.
 pub const BUSY_MESSAGE: &str = "Klav's forwarder in this sandbox already has as many calls open as it relays at once, and this one waited too long for a turn.";
 /// See [`BUSY_MESSAGE`].
@@ -205,7 +208,11 @@ impl Refusal {
             status: 503,
             error: error.kind().refusal_code().into(),
             message,
-            next: Some(UNREACHABLE_NEXT.into()),
+            next: Some(if error.kind().is_transient() {
+                DIAL_RETRY_NEXT.into()
+            } else {
+                UNREACHABLE_NEXT.into()
+            }),
         }
     }
 

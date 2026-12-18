@@ -179,9 +179,18 @@ impl Resolve for GuardedResolver {
     }
 }
 
+/// Retire idle tunnels before a peer silently closes them. A streaming
+/// request body cannot be replayed if a pooled connection has gone stale.
+pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Some(Duration::from_secs(30)))
+}
+
 /// The settings every upstream client shares.
 fn base(resolver: GuardedResolver) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+    http_client_builder()
         .dns_resolver(resolver)
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -194,7 +203,6 @@ fn base(resolver: GuardedResolver) -> reqwest::ClientBuilder {
         .no_brotli()
         .no_deflate()
         .no_zstd()
-        .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(concat!("klav-proxy/", env!("CARGO_PKG_VERSION")))
 }
 

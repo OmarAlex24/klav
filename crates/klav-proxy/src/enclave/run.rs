@@ -232,9 +232,8 @@ async fn start_egress(egress: &Endpoint) -> Result<reqwest::Url, String> {
 /// A client to the server, the repository or a peer: through `proxy` when
 /// there is one, never through the environment's proxies.
 fn plain_client(proxy: Option<&reqwest::Url>) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
+    let mut builder = crate::net::http_client_builder()
         .no_proxy()
-        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::none());
     if let Some(proxy) = proxy {

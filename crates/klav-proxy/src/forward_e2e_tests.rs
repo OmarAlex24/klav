@@ -246,7 +246,7 @@ async fn a_forwarder_claims_relays_and_says_why_it_stopped() {
             .expect("message")
             .contains("TCP connection")
     );
-    assert_eq!(body["next"], forward::UNREACHABLE_NEXT);
+    assert_eq!(body["next"], forward::DIAL_RETRY_NEXT);
     assert_eq!(w.upstream.requests().len(), 1);
     // The person's log has the sandbox's whole life, and it verifies.
     assert_eq!(ends(&mut w.ana).await, [Some("stop".to_owned())]);
