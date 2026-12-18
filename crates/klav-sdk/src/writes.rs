@@ -72,6 +72,10 @@ const OAUTH_AGENT_IMMUTABLE_FIELDS: [&str; 4] = [
     "oauth_epoch",
 ];
 
+/// Why an agent's patch with `expires_at_ms` is refused (see
+/// [`Session::update_item`]).
+pub const AGENT_EXPIRY_REFUSED: &str = "an agent cannot set, change or remove an item's expiry: expiring purges the item for good, past the trash, so only the person changes it (klav item edit --expires or --permanent)";
+
 fn oauth_text<'a>(item: &'a Item, name: &str) -> Option<&'a str> {
     match item.field(name).map(|f| f.value()) {
         Some(FieldValue::Plain(text)) => Some(text.as_str()),
@@ -424,6 +428,13 @@ impl Session {
         reason: &str,
         wait: Duration,
     ) -> ClientResult<ItemInfo> {
+        // Expiring hard-purges an item past the trash that `delete` guards
+        // (ADR 0056): only the person sets, moves or removes an expiry, and
+        // the server refuses it too. Refused before anything is asked or
+        // sent, so the person never gets a card for a write that cannot be.
+        if patch.expires_at_ms.is_some() {
+            return Err(ClientError::Denied(AGENT_EXPIRY_REFUSED.into()));
+        }
         self.check_claim(Permission::Update, &[item], None)?;
         // Same rule as create (agents never override it): refused before
         // asking for anything, so an impossible rename leaves no request.

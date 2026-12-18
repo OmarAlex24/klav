@@ -4,7 +4,9 @@
 
 mod common;
 
+use common::mcp::Mcp;
 use common::{Device, ServerProcess};
+use serde_json::json;
 
 const SECRET: &str = "sk_live_MARKER_temporary_cli_7";
 
@@ -210,4 +212,236 @@ fn expiry_is_immediate_offline_and_can_still_be_extended_before_purge() {
     assert!(json(&extended.stdout)["expires_at_ms"].as_i64().unwrap() > now_ms());
     let listed = device.unlocked(&["item", "ls", "--json"], "").ok();
     assert!(listed.stdout.contains("Boundary"), "{}", listed.stdout);
+}
+
+/// `klav mcp` and temporary items (ADR 0056): `create_item` takes a strict
+/// `ttl` or `expires_at_ms` and never turns a bad one into a permanent item,
+/// and `update_item` refuses any expiry in its patch before asking the
+/// person, while an ordinary edit keeps the expiry the item has.
+#[test]
+fn mcp_creates_temporary_items_but_never_changes_an_expiry() {
+    let server = ServerProcess::start(900);
+    let root = tempfile::tempdir().expect("tempdir");
+    let person = Device::new(root.path(), "person");
+    person.signup(&server, "ana@example.com");
+    let added = person
+        .unlocked(
+            &[
+                "item",
+                "add",
+                "api-key",
+                "--title",
+                "Short-lived",
+                "--secret-stdin",
+                "api_key",
+                "--expires",
+                "8h",
+                "--json",
+            ],
+            &format!("{SECRET}\n"),
+        )
+        .ok();
+    let expiry = json(&added.stdout)["expires_at_ms"]
+        .as_i64()
+        .expect("expiry");
+    person
+        .unlocked(&["item", "add", "note", "--title", "Permanent"], "")
+        .ok();
+    let agent = Device::new(root.path(), "agent");
+    let words = agent
+        .run(
+            &[
+                "agent",
+                "register",
+                "--name",
+                "claude",
+                "--server",
+                &server.url,
+                "--email",
+                "ana@example.com",
+                "--key-store",
+                "file",
+            ],
+            "",
+        )
+        .ok()
+        .stdout
+        .trim()
+        .to_owned();
+    // The defaults: create allowed, update asks, delete denied.
+    person
+        .unlocked(
+            &[
+                "agent",
+                "approve",
+                "claude",
+                "--project",
+                "Personal/General",
+                "--words",
+                &words,
+            ],
+            "",
+        )
+        .ok();
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo");
+    std::fs::write(repo.join("klav.toml"), "project = \"Personal/General\"\n").expect("klav.toml");
+    let mut mcp = Mcp::start(&agent, &repo, None);
+    mcp.initialize();
+
+    // tools/list says how to ask for an expiry, and what it does.
+    let tools = mcp.request("tools/list", json!({}));
+    let create = tools["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|t| t["name"] == "create_item")
+        .expect("create_item")
+        .clone();
+    let props = &create["inputSchema"]["properties"];
+    assert_eq!(props["ttl"]["type"], "string", "{create}");
+    assert_eq!(props["expires_at_ms"]["type"], "integer", "{create}");
+    let ttl_help = props["ttl"]["description"].as_str().expect("ttl help");
+    for text in ["24h", "7d", "365d", "hard-purges", "does not revoke"] {
+        assert!(ttl_help.contains(text), "{text:?} in {ttl_help}");
+    }
+
+    // A valid TTL makes a temporary item.
+    let before = now_ms();
+    let (text, err) = mcp.tool(
+        "create_item",
+        json!({ "type": "note", "title": "Day pass", "ttl": "24h", "reason": "a one-day credential" }),
+    );
+    assert!(!err, "{text}");
+    let shown = person
+        .unlocked(&["item", "get", "Day pass", "--json"], "")
+        .ok();
+    let day = json(&shown.stdout)["expires_at_ms"]
+        .as_i64()
+        .expect("temporary");
+    assert!(
+        (before + 24 * 3_600_000..=now_ms() + 24 * 3_600_000).contains(&day),
+        "expiry {day}"
+    );
+    let at = now_ms() + 2 * 3_600_000;
+    let (text, err) = mcp.tool(
+        "create_item",
+        json!({ "type": "note", "title": "Until", "expires_at_ms": at, "reason": "a two-hour credential" }),
+    );
+    assert!(!err, "{text}");
+    let shown = person
+        .unlocked(&["item", "get", "Until", "--json"], "")
+        .ok();
+    assert_eq!(json(&shown.stdout)["expires_at_ms"], at);
+
+    // Anything else is refused, never created as a permanent item.
+    for (title, extra, wanted) in [
+        ("Too short", json!({ "ttl": "30s" }), "1 minute to 365 days"),
+        ("Bad TTL", json!({ "ttl": "bad" }), "invalid TTL"),
+        (
+            "Number TTL",
+            json!({ "ttl": 123 }),
+            "`ttl` must be a string",
+        ),
+        (
+            "Text time",
+            json!({ "expires_at_ms": "123" }),
+            "must be an integer",
+        ),
+        (
+            "Bool time",
+            json!({ "expires_at_ms": true }),
+            "must be an integer",
+        ),
+        (
+            "Float time",
+            json!({ "expires_at_ms": 1.5 }),
+            "must be an integer",
+        ),
+        ("Past time", json!({ "expires_at_ms": 123 }), "after now"),
+        (
+            "Both",
+            json!({ "ttl": "1h", "expires_at_ms": at }),
+            "either `ttl` or `expires_at_ms`",
+        ),
+    ] {
+        let mut args =
+            json!({ "type": "note", "title": title, "reason": "a temporary credential" });
+        args.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        let (text, err) = mcp.tool("create_item", args);
+        assert!(err && text.contains(wanted), "{title}: {text}");
+    }
+    let listed = person.unlocked(&["item", "ls", "--json"], "").ok();
+    for title in [
+        "Too short",
+        "Bad TTL",
+        "Number TTL",
+        "Text time",
+        "Bool time",
+        "Float time",
+        "Past time",
+        "Both",
+    ] {
+        assert!(!listed.stdout.contains(title), "{title} was created");
+    }
+
+    // update_item never names an expiry, whatever the value, and the person
+    // is not asked about it.
+    for (reference, patch) in [
+        ("Permanent", json!({ "expires_at_ms": at })),
+        ("Short-lived", json!({ "expires_at_ms": at })),
+        ("Short-lived", json!({ "expires_at_ms": null })),
+        ("Short-lived", json!({ "ttl": "1h" })),
+        ("Short-lived", json!({ "notes": "x", "ttl": null })),
+    ] {
+        let (text, err) = mcp.tool(
+            "update_item",
+            json!({ "ref": reference, "patch": patch, "reason": "change the expiry", "wait_seconds": 0 }),
+        );
+        assert!(
+            err && text.contains("cannot set, change or remove an item's expiry")
+                && !text.contains("pending"),
+            "{reference} {patch}: {text}"
+        );
+    }
+    let pending = person.unlocked(&["approval", "list", "--json"], "").ok();
+    let pending: serde_json::Value = serde_json::from_str(&pending.stdout).expect("json");
+    assert_eq!(pending.as_array().map(Vec::len), Some(0), "{pending}");
+
+    // An ordinary edit of the temporary item still works once the person
+    // approves it (for 5 minutes: the read and the write both go through),
+    // and keeps its expiry.
+    let (text, err) = mcp.tool(
+        "update_item",
+        json!({ "ref": "Short-lived", "patch": { "notes": "rotate monthly" }, "reason": "note the rotation", "wait_seconds": 0 }),
+    );
+    assert!(err && text.contains("klav approval approve"), "{text}");
+    let pending = person.unlocked(&["approval", "list", "--json"], "").ok();
+    let pending: serde_json::Value = serde_json::from_str(&pending.stdout).expect("json");
+    let id = pending[0]["id"].as_str().expect("id").to_owned();
+    person
+        .unlocked(&["approval", "approve", &id, "--for", "5m"], "")
+        .ok();
+    let (text, err) = mcp.tool(
+        "update_item",
+        json!({ "ref": "Short-lived", "patch": { "notes": "rotate monthly" }, "reason": "note the rotation" }),
+    );
+    assert!(!err, "{text}");
+    let shown = person
+        .unlocked(&["item", "get", "Short-lived", "--json"], "")
+        .ok();
+    let shown = json(&shown.stdout);
+    assert_eq!(shown["expires_at_ms"], expiry, "{shown}");
+    assert_eq!(shown["has_notes"], true, "{shown}");
+    let shown = person
+        .unlocked(&["item", "get", "Permanent", "--json"], "")
+        .ok();
+    assert!(json(&shown.stdout)["expires_at_ms"].is_null());
+
+    for line in &mcp.seen {
+        assert!(!line.contains(SECRET), "leaked in {line}");
+    }
+    assert!(mcp.finish().success());
 }

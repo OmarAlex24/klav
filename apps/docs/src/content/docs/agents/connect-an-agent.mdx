@@ -115,12 +115,14 @@ A registered agent works through `klav agent …` (see [Use secrets without seei
 | `inject_file` | Write secrets or an attachment into a new 0600 file | `inject` |
 | `get_totp` | A one-time code, typed into the page or returned | `totp` |
 | `reveal` | A value into the agent's context | `reveal` |
-| `create_item`, `update_item`, `delete_item` | Change items; `create_item` can generate a password the agent never sees | `create`, `update`, `delete` |
+| `create_item`, `update_item`, `delete_item` | Change items; `create_item` can generate a password the agent never sees, and make a temporary item with `ttl` or `expires_at_ms` | `create`, `update`, `delete` |
 | `request_secret`, `get_secret_request` | Ask you to save a missing secret or update a field in a hidden prompt on your device | — |
 | `request_access` | Ask you for a permission on an item instead of failing | — |
 | `request_task`, `get_task`, `list_tasks`, `end_task` | [Tasks](/agents/approvals-and-tasks/#tasks): one approval for a job | — |
 | `change_password_url`, `rotate_password`, `rotate_confirm`, `rotate_cancel` | Change a password in your browser without the agent seeing it | `list`; `rotate` inside a task |
 | `passkey_sign_in` | Sign in to a site with your passkey, in your browser | `passkey` inside a task |
+
+An agent can make a new item temporary: `create_item` takes `ttl` (a duration from now, such as `1h`, `8h`, `24h` or `7d`, from 1 minute to 365 days) or `expires_at_ms` (a Unix time in milliseconds), not both. Anything else, such as `"ttl": 24` or `"ttl": "30s"`, is refused rather than saved as a permanent item. When the item expires, Klav stops using it at once and then purges it for good, without the trash. It doesn't revoke the credential at the service that issued it, so revoke it there too. Only you can change an expiry later: `update_item` refuses a patch with `ttl` or `expires_at_ms` before asking you anything, and any other edit keeps the item's expiry.
 
 For a secret an agent asks you to save, database and cache connection URLs are `database` items, API tokens are `api_key` items, and `login` is only for websites and applications. When a project needs a variable such as `DATABASE_URL`, `request_secret` can also propose linking the saved field into an environment; the approval card shows that link before you approve it.
 

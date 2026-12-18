@@ -475,7 +475,10 @@ sugerencias, resolución, autollenado, TOTP, adjuntos, `run`/`inject`,
 `reveal` y el proxy lo tratan como no encontrado, mientras que `item get` y
 `item ls` muestran la fecha en UTC sin enseñar valores. Antes de la purga
 del servidor, su dueño aún puede editar la caducidad para alargarla o
-quitarla; eso no revela el secreto. Un servidor que no anuncia
+quitarla; eso no revela el secreto. Solo la persona la cambia: un agente
+puede crear un elemento temporal, pero no añadir, mover ni quitar una
+caducidad aunque tenga `update` (lo niegan `update_item` de MCP,
+`Session::update_item` del SDK y el servidor). Un servidor que no anuncia
 `temporary_items` en `/v1/health` rechaza la creación localmente antes de
 escribir nada.
 
@@ -1877,6 +1880,21 @@ tocar lo demás.
   - No entra en el historial del generador de la persona (ADR 0022 §2): el
     agente no tiene la llave de ese proyecto de sistema, y el valor ya está
     en el elemento desde su primera versión.
+- **`create_item` temporal** (ADR 0056): `ttl` es una duración desde ahora
+  (`1h`, `8h`, `24h`, `7d` o combinaciones como `1d12h`; de 1 minuto a 365
+  días) y `expires_at_ms`, una hora Unix en milisegundos; nunca las dos. Un
+  tipo JSON equivocado (`"ttl": 24`, `"expires_at_ms": "123"`, un booleano o
+  un decimal) o un valor fuera de rango es un error, nunca un elemento
+  permanente; `null` equivale a no pasarlo. Al caducar, Klav purga el
+  elemento sin pasar por la papelera, pero no revoca la credencial en su
+  proveedor: hay que revocarla allí también.
+- **`update_item` no toca la caducidad:** un `patch` con `expires_at_ms` o
+  `ttl`, con cualquier valor (también `null`), se rechaza antes de abrir la
+  sesión o pedir ninguna aprobación, porque caducar purga el elemento por
+  encima de la papelera que guarda `delete`. Una edición ordinaria conserva
+  la caducidad que el elemento ya tiene; el SDK (`Session::update_item`)
+  rechaza `ItemPatch::expires_at_ms` igual, y el servidor niega a cualquier
+  agente un `PUT /v1/agent/items/{id}` cuyo `expires_at` difiera del actual.
 - **Cambio asistido de contraseña** (ADR 0022 §5 y §7). Ninguna respuesta
   lleva la contraseña actual ni la nueva.
   - `change_password_url(ref)`, con `list`: `{url, host, source}`. `source`

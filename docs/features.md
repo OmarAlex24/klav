@@ -154,7 +154,7 @@ An agent has its own identity and a grant you approve: a set of projects and a p
 | `inject_file` | Write secrets or an attachment into a new 0600 file | `klav agent inject` | Rust `inject_file`; Node `inject` |
 | `get_totp` | A one-time code, typed into the page or returned | `klav agent totp` | Rust `Session::totp`; Node `totp` |
 | `reveal` | A value into the agent's context. Denied by default | — | Rust `Session::access` |
-| `create_item`, `update_item`, `delete_item` | Change items. `create_item` can generate a password the agent never sees | — | Rust `Session::create_item`, `update_item`, `trash_item`, `create_item_generated` |
+| `create_item`, `update_item`, `delete_item` | Change items. `create_item` can generate a password the agent never sees, and makes a temporary item with `ttl` or `expires_at_ms`. Only the person changes an expiry: `update_item` and the server refuse an agent's | — | Rust `Session::create_item`, `update_item`, `trash_item`, `create_item_generated` |
 | `request_access` | Ask you for a permission instead of failing | — | Rust `Session::access` |
 | `request_task`, `get_task`, `list_tasks`, `end_task` | Tasks (see below) | `klav agent task request\|wait\|show\|end` | Rust and Node |
 | `change_password_url`, `rotate_password`, `rotate_confirm`, `rotate_cancel` | Assisted password change | — | Rust `klav_sdk::rotate` |
