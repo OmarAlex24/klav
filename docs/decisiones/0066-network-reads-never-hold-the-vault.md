@@ -1,6 +1,6 @@
 # 0066 · Network reads and syncs never hold the vault
 
-- Status: proposed
+- Status: accepted (2026-12-18). Approved by Omar.
 - Date: 2026-12-18
 - Amends [ADR 0026](0026-lecturas-sin-esperar-al-servidor.md) §2 and §5, and resolves its «Pending».
 
