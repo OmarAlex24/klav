@@ -1314,8 +1314,14 @@ El servidor responde `401` en estos casos:
 La ruta firmada es la que envió el cliente: un proxy inverso no debe
 reescribirla ([`self-hosting.md`](self-hosting.md) §3). Cada agente tiene su
 propio *rate limit*, con los valores del límite por cuenta. Se aplica después
-de guardar el nonce: una petición firmada que recibe `429` ya gastó su nonce
-y no se puede repetir más tarde.
+de guardar el nonce. Si ese límite devuelve `429`, la petición ya gastó su
+nonce y no se puede repetir más tarde.
+
+El límite por IP se aplica antes de autenticar la petición. El servidor
+devuelve la ficha solo si el agente del proxy alojado supera las comprobaciones
+de firma, nonce y límite individual, está activo y sin pausa y su cuenta
+tiene el proxy habilitado y no está pendiente de borrado. El registro de
+agentes siempre consume la ficha.
 
 | Método y ruta | Respuesta |
 |---|---|

@@ -12,7 +12,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Request, State};
@@ -39,7 +40,17 @@ impl Quota {
     }
 }
 
+/// One admission through the IP middleware. Extensions can be cloned, so
+/// even copies of the request must share the same right to a refund.
+#[derive(Clone)]
+pub(crate) struct IpReservation {
+    key: String,
+    generation: u64,
+    refunded: Arc<AtomicBool>,
+}
+
 struct Bucket {
+    generation: u64,
     tokens: f64,
     updated: Instant,
     /// The quota it was last checked with (to know when it is full again).
@@ -65,6 +76,7 @@ const PRUNE_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Buckets {
+    generation: u64,
     map: HashMap<String, Bucket>,
     last_prune: Option<Instant>,
 }
@@ -112,10 +124,12 @@ impl RateLimiter {
     /// Takes one token from the bucket `key`. On failure returns the number
     /// of seconds until a token is available.
     pub(crate) fn check(&self, key: &str, quota: Quota) -> Result<(), u64> {
-        self.check_at(key, quota, Instant::now())
+        self.check_at(key, quota, Instant::now()).map(|_| ())
     }
 
-    fn check_at(&self, key: &str, quota: Quota, now: Instant) -> Result<(), u64> {
+    /// Returns the generation charged. A full refill or eviction ends all
+    /// outstanding reservations, even if the same key spends tokens again.
+    fn check_at(&self, key: &str, quota: Quota, now: Instant) -> Result<u64, u64> {
         let rate_per_sec = quota.rate_per_sec();
         let burst = quota.size();
         let mut buckets = self
@@ -125,7 +139,11 @@ impl RateLimiter {
         if !buckets.map.contains_key(key) {
             buckets.make_room(now);
         }
-        let bucket = buckets.map.entry(key.to_owned()).or_insert(Bucket {
+        let Buckets {
+            map, generation, ..
+        } = &mut *buckets;
+        let bucket = map.entry(key.to_owned()).or_insert(Bucket {
+            generation: 0,
             tokens: burst,
             updated: now,
             quota,
@@ -134,14 +152,50 @@ impl RateLimiter {
         bucket.tokens = (bucket.tokens + elapsed * rate_per_sec).min(burst);
         bucket.updated = now;
         bucket.quota = quota;
+        if bucket.tokens >= burst {
+            *generation = generation.wrapping_add(1);
+            bucket.generation = *generation;
+        }
         if bucket.tokens >= 1.0 {
             bucket.tokens -= 1.0;
-            Ok(())
+            Ok(bucket.generation)
         } else {
             let wait = (1.0 - bucket.tokens) / rate_per_sec;
             // Truncation is fine: the value is small and positive.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             Err(wait.ceil().max(1.0) as u64)
+        }
+    }
+
+    fn reserve_ip(
+        &self,
+        key: String,
+        quota: Quota,
+        now: Instant,
+    ) -> Result<IpReservation, ApiError> {
+        let generation = self
+            .check_at(&key, quota, now)
+            .map_err(|retry_after_secs| ApiError::TooManyRequests { retry_after_secs })?;
+        Ok(IpReservation {
+            key,
+            generation,
+            refunded: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub(crate) fn refund(&self, reservation: IpReservation) {
+        if reservation.refunded.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(bucket) = buckets.map.get_mut(&reservation.key)
+            && bucket.generation == reservation.generation
+        {
+            // Leave elapsed time for the next check, just as peek does.
+            bucket.tokens = (bucket.tokens + 1.0).min(bucket.quota.size());
         }
     }
 
@@ -272,9 +326,15 @@ pub(crate) async fn limit_by_ip(
         per_minute: config.rate_limit.ip_per_minute,
         burst: config.rate_limit.ip_burst,
     };
-    if let Err(e) = state.limiter().enforce(&format!("ip:{}", ip.key()), quota) {
-        return e.into_response();
-    }
+    let reservation =
+        match state
+            .limiter()
+            .reserve_ip(format!("ip:{}", ip.key()), quota, Instant::now())
+        {
+            Ok(reservation) => reservation,
+            Err(e) => return e.into_response(),
+        };
+    req.extensions_mut().insert(reservation);
     req.extensions_mut().insert(ip);
     next.run(req).await
 }
@@ -337,6 +397,52 @@ mod tests {
     }
 
     #[test]
+    fn cloned_reservations_refund_once_even_under_contention() {
+        let limiter = RateLimiter::default();
+        let now = Instant::now();
+        let reserve = || limiter.reserve_ip("ip".into(), QUOTA, now).unwrap();
+        let first = reserve();
+        let second = reserve();
+        let _spent = reserve();
+        std::thread::scope(|scope| {
+            for reservation in [first.clone(), first, second.clone(), second] {
+                scope.spawn(|| limiter.refund(reservation));
+            }
+        });
+        assert!(limiter.check_at("ip", QUOTA, now).is_ok());
+        assert!(limiter.check_at("ip", QUOTA, now).is_ok());
+        assert_eq!(limiter.check_at("ip", QUOTA, now), Err(1));
+    }
+
+    #[test]
+    fn refunds_preserve_partial_refills_and_stop_at_burst() {
+        let limiter = RateLimiter::default();
+        let t = Instant::now();
+        let first = limiter.reserve_ip("ip".into(), QUOTA, t).unwrap();
+        let second = limiter.reserve_ip("ip".into(), QUOTA, t).unwrap();
+        let later = t + Duration::from_millis(1500);
+        let third = limiter.reserve_ip("ip".into(), QUOTA, later).unwrap();
+        limiter.refund(first);
+        assert_eq!(limiter.buckets.lock().unwrap().map["ip"].tokens, 2.5);
+        limiter.refund(second);
+        limiter.refund(third);
+        assert_eq!(limiter.buckets.lock().unwrap().map["ip"].tokens, 3.0);
+    }
+
+    #[test]
+    fn a_full_refill_expires_old_reservations() {
+        let limiter = RateLimiter::default();
+        let t = Instant::now();
+        let stale = limiter.reserve_ip("ip".into(), QUOTA, t).unwrap();
+        let later = t + Duration::from_secs(1);
+        for _ in 0..3 {
+            limiter.check_at("ip", QUOTA, later).unwrap();
+        }
+        limiter.refund(stale);
+        assert_eq!(limiter.check_at("ip", QUOTA, later), Err(1));
+    }
+
+    #[test]
     fn the_map_never_grows_past_its_hard_limit() {
         let limiter = RateLimiter::default();
         let t0 = Instant::now();
@@ -346,10 +452,21 @@ mod tests {
             per_minute: 1,
             burst: 1,
         };
+        // The two oldest keys are evicted. Neither a missing bucket nor a
+        // new bucket for the same key can receive the old refund.
+        let earlier = t0 - Duration::from_millis(1);
+        let gone = limiter.reserve_ip("gone".into(), slow, earlier).unwrap();
+        let reused = limiter.reserve_ip("reused".into(), slow, earlier).unwrap();
         for i in 0..(MAX_BUCKETS + 5_000) {
             let _ = limiter.check_at(&format!("k{i}"), slow, t0);
             assert!(limiter.len() <= MAX_BUCKETS);
         }
+        assert!(limiter.check_at("reused", slow, t0).is_ok());
+        let len = limiter.len();
+        limiter.refund(gone);
+        limiter.refund(reused);
+        assert_eq!(limiter.len(), len);
+        assert!(limiter.check_at("reused", slow, t0).is_err());
         // The most recent client keeps its (drained) bucket.
         let last = format!("k{}", MAX_BUCKETS + 4_999);
         assert!(limiter.check_at(&last, slow, t0).is_err());

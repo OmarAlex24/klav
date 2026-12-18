@@ -45,7 +45,7 @@ use sqlx::Row;
 
 use crate::db::now_ms;
 use crate::error::{ApiError, ApiResult};
-use crate::ratelimit::Quota;
+use crate::ratelimit::{IpReservation, Quota};
 use crate::session::parse_id;
 use crate::state::AppState;
 
@@ -68,6 +68,8 @@ pub(crate) struct AgentAuth {
     pub(crate) account_id: AccountId,
     pub(crate) name: String,
     pub(crate) status: AgentStatus,
+    /// The account's entitlement, present only for a hosted agent.
+    pub(crate) hosted_entitled: Option<bool>,
     /// The request body (already covered by the signature).
     pub(crate) body: Bytes,
     /// The signed request, for the audit log.
@@ -161,7 +163,7 @@ pub(crate) fn effective_status(status: &str, expires_at: i64, now: i64) -> ApiRe
 impl FromRequest<AppState> for AgentAuth {
     type Rejection = ApiError;
 
-    async fn from_request(req: Request, state: &AppState) -> Result<Self, ApiError> {
+    async fn from_request(mut req: Request, state: &AppState) -> Result<Self, ApiError> {
         let agent_id: AgentId = header(&req, HEADER_AGENT)?
             .parse()
             .map_err(|_| ApiError::Unauthorized)?;
@@ -196,6 +198,7 @@ impl FromRequest<AppState> for AgentAuth {
                 "a signed agent write is logged with its route as signed: no query string or percent-escape in the path",
             ));
         }
+        let reservation = req.extensions_mut().remove::<IpReservation>();
         let limit = state.config().limits.max_json_body_bytes;
         let body = axum::body::to_bytes(req.into_body(), limit)
             .await
@@ -209,8 +212,9 @@ impl FromRequest<AppState> for AgentAuth {
         }
 
         let row = sqlx::query(
-            "SELECT account_id, name, public_identity, status, expires_at, last_seen_at \
-             FROM agents WHERE id = $1",
+            "SELECT a.account_id, a.name, a.public_identity, a.status, a.expires_at, a.last_seen_at, \
+                    a.hosted, c.hosted_proxy \
+             FROM agents a JOIN accounts c ON c.id = a.account_id WHERE a.id = $1",
         )
         .bind(agent_id.to_string())
         .fetch_optional(&state.db().pool)
@@ -270,9 +274,28 @@ impl FromRequest<AppState> for AgentAuth {
         // reasons (the deletion first: it is the one that does not end by
         // itself). An allowed action is checked again when it is logged,
         // under the account's lock (`audit::append_in`).
-        if status == AgentStatus::Active && path != ME_PATH && !identity_v2 {
+        let exempt_from_pause = path == ME_PATH || identity_v2;
+        if status == AgentStatus::Active && !exempt_from_pause {
             crate::deletion::refuse_if_deleting(&state.db().pool, account_id).await?;
             crate::pause::refuse_if_paused(&state.db().pool, account_id, agent_id, now).await?;
+        }
+        let hosted_entitled = (row.try_get::<i64, _>("hosted")? != 0)
+            .then_some(row.try_get::<i64, _>("hosted_proxy")? != 0);
+        // Only a hosted proxy that can act pays just its individual limit.
+        // Status and identity publication remain available during a pause
+        // or deletion, but do not earn a refund in either state.
+        if let Some(reservation) = reservation
+            && status == AgentStatus::Active
+            && hosted_entitled == Some(true)
+            && (!exempt_from_pause
+                || (crate::deletion::delete_at(&state.db().pool, account_id)
+                    .await?
+                    .is_none()
+                    && crate::pause::on_agent(&state.db().pool, account_id, agent_id, now)
+                        .await?
+                        .is_none()))
+        {
+            state.limiter().refund(reservation);
         }
         let proof = AgentProof {
             method: method.as_str().to_owned(),
@@ -288,6 +311,7 @@ impl FromRequest<AppState> for AgentAuth {
             account_id,
             name: row.try_get("name")?,
             status,
+            hosted_entitled,
             body,
             proof,
         })

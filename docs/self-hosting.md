@@ -239,7 +239,7 @@ max_items_per_account = 100000       # 0: no limit
 max_vaults_per_account = 1000        # 0: no limit
 
 [rate_limit]                   # token buckets: refill per minute and burst
-ip_per_minute = 600            # every request, per IP
+ip_per_minute = 600            # per IP before authentication (hosted proxy refunds in §2.7)
 ip_burst = 120
 auth_ip_per_minute = 30        # prelogin, registration, login and refresh, per IP
 auth_ip_burst = 10
@@ -473,6 +473,12 @@ works the same either way.
   that agent `hosted` with its key generation. The mark is bookkeeping, not
   a security boundary; the person's devices verify the enclave's attestation
   themselves before they share anything with it (ADR 0051 §2.2).
+- **Shared IP addresses.** Every request takes a token from the IP bucket
+  before authentication. The server returns it only after a hosted agent
+  passes signature verification, spends a fresh nonce and passes its own
+  rate limit. The agent must be active and unpaused, and its account must
+  be entitled and have no pending deletion. Registration always spends
+  the IP token. This lets several accounts use the same enclave address.
 - **Daily traffic per account** (ADR [0063](decisiones/0063-hosted-traffic-policy.md)).
   The enclave refuses an account's calls and new Postgres sessions once it
   has used 10 GiB, up and down, in 24 hours. The operator can give an

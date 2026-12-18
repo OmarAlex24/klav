@@ -9,7 +9,7 @@ mod common;
 
 use common::TestServer;
 use common::agent::{TestAgent, now_ms};
-use common::client::Session;
+use common::client::{Credentials, Session};
 use common::vault::{TestProject, TestVault};
 use klav_core::crypto::agent::{PauseScope, PauseToSign, sign_pause, sign_revocation};
 use klav_core::crypto::hosted::{HostedRegistration, sign_registration};
@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 /// One person with an entitled (or not) account and its hosted agent,
 /// approved with a grant.
 struct Person {
-    email: String,
+    credentials: Credentials,
     session: Session,
     vault: TestVault,
     project: TestProject,
@@ -45,13 +45,12 @@ async fn person(
     email: &str,
     entitled: bool,
 ) -> Person {
-    let session = server
-        .login(&server.signup(email, "pw").await, "laptop")
-        .await;
+    let credentials = server.signup(email, "pw").await;
+    let session = server.login(&credentials, "laptop").await;
     let vault = server.create_vault(&session).await;
     let project = server.create_project(&session, &vault).await;
     let p = Person {
-        email: email.into(),
+        credentials,
         session,
         vault,
         project,
@@ -104,6 +103,56 @@ impl Person {
                 .status(),
             StatusCode::OK
         );
+    }
+
+    async fn pause(&self, server: &TestServer, state: PauseState, at: i64) {
+        let signature = sign_pause(
+            &self.session.identity,
+            &PauseToSign {
+                account: self.session.account_id,
+                scope: PauseScope::Agent(self.hosted.id),
+                pause: state == PauseState::Pause,
+                at_ms: u64::try_from(at).expect("time"),
+                until_ms: 0,
+            },
+        );
+        let pause = PauseAgents {
+            state,
+            at,
+            until: 0,
+            signature: Blob::new(signature.to_bytes().to_vec()),
+        };
+        let path = format!("/v1/agents/{}/pause", self.hosted.id);
+        let res = server
+            .post_auth(&self.session, &path)
+            .json(&pause)
+            .send()
+            .await
+            .expect("pause");
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    async fn revoke(&self, server: &TestServer) {
+        let revoked_at = now_ms();
+        let signature = sign_revocation(
+            &self.session.identity,
+            self.session.account_id,
+            self.hosted.id,
+            u64::try_from(revoked_at).expect("time"),
+        );
+        let res = server
+            .post_auth(
+                &self.session,
+                &format!("/v1/agents/{}/revoke", self.hosted.id),
+            )
+            .json(&RevokeAgent {
+                revoked_at,
+                signature: Blob::new(signature.to_bytes().to_vec()),
+            })
+            .send()
+            .await
+            .expect("revoke");
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     fn report(&self, used: u64, limit: HostedTrafficLimit) -> HostedTrafficReport {
@@ -218,6 +267,20 @@ async fn world() -> World {
 }
 
 impl World {
+    // Restart after enrollment so setup never spends the two IP tokens.
+    async fn limit_ip(&mut self, agent_burst: u32) {
+        let key = data_encoding::HEXLOWER.encode(self.service.public().ed25519());
+        self.server
+            .restart_with(|c| {
+                c.hosted_proxy.service_key = Some(key);
+                c.rate_limit.ip_per_minute = 1;
+                c.rate_limit.ip_burst = 2;
+                c.rate_limit.account_per_minute = 1;
+                c.rate_limit.account_burst = agent_burst;
+            })
+            .await;
+    }
+
     /// The same database, served again with `overrides` as
     /// `KLAV_HOSTED_PROXY_DAILY_TRAFFIC`.
     async fn with_overrides(mut self, overrides: &str) -> (TestServer, klav_server::DailyTraffic) {
@@ -462,7 +525,12 @@ async fn only_an_active_hosted_agent_of_an_entitled_account_reports() {
     let res = server
         .post_json(
             "/v1/agents/register",
-            &hosted_body(&w.service, &pending, ana.session.account_id, &ana.email),
+            &hosted_body(
+                &w.service,
+                &pending,
+                ana.session.account_id,
+                &ana.credentials.email,
+            ),
         )
         .await;
     assert_eq!(res.status(), StatusCode::ACCEPTED);
@@ -474,33 +542,8 @@ async fn only_an_active_hosted_agent_of_an_entitled_account_reports() {
     );
 
     // Paused: `403 agents_paused`, nothing kept; resumed, it reports again.
-    let pause = |state: PauseState, at: i64| {
-        let signature = sign_pause(
-            &ana.session.identity,
-            &PauseToSign {
-                account: ana.session.account_id,
-                scope: PauseScope::Agent(ana.hosted.id),
-                pause: state == PauseState::Pause,
-                at_ms: u64::try_from(at).expect("time"),
-                until_ms: 0,
-            },
-        );
-        PauseAgents {
-            state,
-            at,
-            until: 0,
-            signature: Blob::new(signature.to_bytes().to_vec()),
-        }
-    };
-    let path = format!("/v1/agents/{}/pause", ana.hosted.id);
     let t = now_ms();
-    let res = server
-        .post_auth(&ana.session, &path)
-        .json(&pause(PauseState::Pause, t))
-        .send()
-        .await
-        .expect("pause");
-    assert_eq!(res.status(), StatusCode::OK);
+    ana.pause(&server, PauseState::Pause, t).await;
     let (code, body) = put_report(
         &server,
         &ana.hosted,
@@ -510,13 +553,7 @@ async fn only_an_active_hosted_agent_of_an_entitled_account_reports() {
     assert_eq!(code, StatusCode::FORBIDDEN);
     assert_eq!(body["error"], "agents_paused");
     assert_eq!(report_rows(&server).await, 0);
-    let res = server
-        .post_auth(&ana.session, &path)
-        .json(&pause(PauseState::Resume, t + 1))
-        .send()
-        .await
-        .expect("resume");
-    assert_eq!(res.status(), StatusCode::OK);
+    ana.pause(&server, PauseState::Resume, t + 1).await;
     assert_eq!(
         put_report(
             &server,
@@ -533,7 +570,7 @@ async fn only_an_active_hosted_agent_of_an_entitled_account_reports() {
     admin(
         &server,
         Command::Disable {
-            email: ana.email.clone(),
+            email: ana.credentials.email.clone(),
         },
     )
     .await
@@ -555,7 +592,7 @@ async fn only_an_active_hosted_agent_of_an_entitled_account_reports() {
     admin(
         &server,
         Command::Enable {
-            email: ana.email.clone(),
+            email: ana.credentials.email.clone(),
         },
     )
     .await
@@ -563,26 +600,7 @@ async fn only_an_active_hosted_agent_of_an_entitled_account_reports() {
     assert_eq!(status(&server, &ana.session).await.traffic[0].used_bytes, 2);
 
     // Revoked: refused, and its last report is no longer handed out.
-    let revoked_at = now_ms();
-    let signature = sign_revocation(
-        &ana.session.identity,
-        ana.session.account_id,
-        ana.hosted.id,
-        u64::try_from(revoked_at).expect("time"),
-    );
-    let res = server
-        .post_auth(
-            &ana.session,
-            &format!("/v1/agents/{}/revoke", ana.hosted.id),
-        )
-        .json(&RevokeAgent {
-            revoked_at,
-            signature: Blob::new(signature.to_bytes().to_vec()),
-        })
-        .send()
-        .await
-        .expect("revoke");
-    assert_eq!(res.status(), StatusCode::OK);
+    ana.revoke(&server).await;
     assert_eq!(
         put_report(
             &server,
@@ -594,4 +612,141 @@ async fn only_an_active_hosted_agent_of_an_entitled_account_reports() {
         StatusCode::FORBIDDEN
     );
     assert!(status(&server, &ana.session).await.traffic.is_empty());
+}
+
+const ME: &str = "/v1/agent/me";
+
+async fn me_status(server: &TestServer, agent: &TestAgent) -> StatusCode {
+    server
+        .agent_call(agent, Method::GET, ME, None)
+        .await
+        .status()
+}
+
+#[tokio::test]
+async fn hosted_agents_share_an_ip_without_spending_each_others_tokens() {
+    let mut w = world().await;
+    let ana = person(&w.server, &w.service, "ana@example.com", true).await;
+    let bo = person(&w.server, &w.service, "bo@example.com", true).await;
+    w.limit_ip(20).await;
+    for _ in 0..6 {
+        for p in [&ana, &bo] {
+            assert_eq!(me_status(&w.server, &p.hosted).await, StatusCode::OK);
+        }
+    }
+    for _ in 0..3 {
+        let report = ana.report(1, HostedTrafficLimit::Bytes(10));
+        assert_eq!(
+            put_report(&w.server, &ana.hosted, &json!(report)).await.0,
+            StatusCode::NO_CONTENT
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_hosted_agents_own_limit_spends_its_nonce_and_one_ip_token() {
+    let mut w = world().await;
+    let ana = person(&w.server, &w.service, "ana@example.com", true)
+        .await
+        .hosted;
+    let bo = person(&w.server, &w.service, "bo@example.com", true)
+        .await
+        .hosted;
+    w.limit_ip(1).await;
+    assert_eq!(me_status(&w.server, &ana).await, StatusCode::OK);
+    let signed = ana.sign("GET", ME, b"", now_ms());
+    let send = || w.server.agent_raw(&ana, Method::GET, ME, None, &signed);
+    assert_eq!(send().await.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(me_status(&w.server, &bo).await, StatusCode::OK);
+    // The replay is rejected before the individual limit. It spends the
+    // last IP token, so the next request cannot even reach authentication.
+    assert_eq!(send().await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(send().await.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn only_active_entitled_hosted_agents_recover_ip_tokens_on_me() {
+    let mut w = world().await;
+    let ana = person(&w.server, &w.service, "ana@example.com", true).await;
+    let ordinary = TestAgent::new();
+    w.server
+        .register_agent_ok(&ordinary, &ana.credentials.email, "local")
+        .await;
+    ana.approve(&w.server, &ordinary).await;
+    let disabled = person(&w.server, &w.service, "bo@example.com", false).await;
+    let paused = person(&w.server, &w.service, "cy@example.com", true).await;
+    paused.pause(&w.server, PauseState::Pause, now_ms()).await;
+    let deleting = person(&w.server, &w.service, "dee@example.com", true).await;
+    w.server
+        .ask_deletion(&deleting.session, &deleting.credentials)
+        .await;
+    ana.revoke(&w.server).await;
+    // Even revoked and paused agents may read their status.
+    for agent in [
+        &ordinary,
+        &disabled.hosted,
+        &paused.hosted,
+        &deleting.hosted,
+        &ana.hosted,
+    ] {
+        w.limit_ip(20).await;
+        assert_eq!(me_status(&w.server, agent).await, StatusCode::OK);
+        assert_eq!(me_status(&w.server, agent).await, StatusCode::OK);
+        assert_eq!(
+            me_status(&w.server, agent).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+}
+
+#[tokio::test]
+async fn altered_signatures_replays_and_registration_still_spend_ip_tokens() {
+    let mut w = world().await;
+    let ana = person(&w.server, &w.service, "ana@example.com", true).await;
+    for tamper in [true, false] {
+        w.limit_ip(20).await;
+        let mut signed = ana.hosted.sign("GET", ME, b"", now_ms());
+        if tamper {
+            signed.signature[0] ^= 1;
+        } else {
+            assert_eq!(
+                w.server
+                    .agent_raw(&ana.hosted, Method::GET, ME, None, &signed)
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+        }
+        for expected in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
+            let res = w
+                .server
+                .agent_raw(&ana.hosted, Method::GET, ME, None, &signed)
+                .await;
+            assert_eq!(res.status(), expected);
+        }
+    }
+    w.limit_ip(20).await;
+    for expected in [
+        StatusCode::ACCEPTED,
+        StatusCode::ACCEPTED,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        let body = hosted_body(
+            &w.service,
+            &TestAgent::new(),
+            ana.session.account_id,
+            &ana.credentials.email,
+        );
+        assert_eq!(
+            w.server
+                .post_json("/v1/agents/register", &body)
+                .await
+                .status(),
+            expected
+        );
+    }
 }
