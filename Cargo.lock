@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "klav-bridge"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "bytes",
  "clap",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "klav-cli"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "clap",
  "csv",
@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "klav-client"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "axum",
  "data-encoding",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "klav-core"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "aead-stream",
  "argon2",
@@ -2075,7 +2075,7 @@ dependencies = [
 
 [[package]]
 name = "klav-daemon"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "clap",
  "klav-client",
@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "klav-ffi"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "klav-client",
  "klav-core",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "klav-forward"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "clap",
  "klav-core",
@@ -2131,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "klav-import"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "csv",
  "data-encoding",
@@ -2151,7 +2151,7 @@ dependencies = [
 
 [[package]]
 name = "klav-proto"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "data-encoding",
  "klav-core",
@@ -2161,7 +2161,7 @@ dependencies = [
 
 [[package]]
 name = "klav-proxy"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "aws-nitro-enclaves-nsm-api",
  "axum",
@@ -2202,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "klav-sdk"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "axum",
  "data-encoding",
@@ -2230,7 +2230,7 @@ dependencies = [
 
 [[package]]
 name = "klav-server"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2260,14 +2260,14 @@ dependencies = [
 
 [[package]]
 name = "klav-touchid"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "klav-wasm"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "getrandom 0.4.3",
  "klav-core",
