@@ -764,6 +764,8 @@ struct Proxy {
     url: String,
     mode: Arc<AtomicU8>,
     open: Arc<Mutex<Vec<std::net::TcpStream>>>,
+    /// The paths asked of the host while it hangs, in order.
+    held: Arc<Mutex<Vec<String>>>,
 }
 
 const FORWARD: u8 = 0;
@@ -777,7 +779,8 @@ impl Proxy {
         let url = format!("http://{}", listener.local_addr().expect("proxy address"));
         let mode = Arc::new(AtomicU8::new(FORWARD));
         let open: Arc<Mutex<Vec<std::net::TcpStream>>> = Arc::default();
-        let (m, o) = (Arc::clone(&mode), Arc::clone(&open));
+        let held: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (m, o, h) = (Arc::clone(&mode), Arc::clone(&open), Arc::clone(&held));
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
                 // Under the lock `set` takes: a connection accepted in the
@@ -804,12 +807,55 @@ impl Proxy {
                         pump(c, s);
                         pump(server, client);
                     }
-                    HANG => open.push(client),
+                    HANG => {
+                        // Read the request line (never answered) to tell
+                        // which call reached the network.
+                        if let Ok(reading) = client.try_clone() {
+                            let h = Arc::clone(&h);
+                            std::thread::spawn(move || {
+                                let mut line = String::new();
+                                let _ = std::io::BufRead::read_line(
+                                    &mut std::io::BufReader::new(reading),
+                                    &mut line,
+                                );
+                                if let Some(path) = line.split_whitespace().nth(1) {
+                                    h.lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .push(path.to_owned());
+                                }
+                            });
+                        }
+                        open.push(client);
+                    }
                     _ => drop(client),
                 }
             }
         });
-        Self { url, mode, open }
+        Self {
+            url,
+            mode,
+            open,
+            held,
+        }
+    }
+
+    /// Whether a request for a path starting with `path` reaches the
+    /// hanging host within a few seconds (and is held there).
+    fn reaches(&self, path: &str) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if self
+                .held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|p| p.starts_with(path))
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
     }
 
     fn set(&self, mode: u8) {
@@ -821,12 +867,142 @@ impl Proxy {
         for stream in open.drain(..) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
+/// `f` on its own thread, failing the test if it does not answer within
+/// two seconds: it waited for a call stuck on the network.
+fn within<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or_else(|_| panic!("{what} waited for a call stuck on the network"))
+}
+
+/// Starts `call` on its own thread until one is held by the hanging host
+/// at `path`: the first may go down a pooled connection and fail at once.
+fn stuck_at<T: Send + 'static>(
+    proxy: &Proxy,
+    path: &str,
+    call: impl Fn() -> T + Send + Sync + 'static,
+) -> std::thread::JoinHandle<T> {
+    let call = Arc::new(call);
+    for _ in 0..3 {
+        let c = Arc::clone(&call);
+        let stuck = std::thread::spawn(move || c());
+        if proxy.reaches(path) && !stuck.is_finished() {
+            return stuck;
+        }
+        let _ = stuck.join();
+    }
+    panic!("no call stayed on the network at {path}");
+}
+
+/// Opening an item (`WhoUsedIt`, `item_activity`), the Activity tab
+/// (`audit_log`) or a sync on a server that hangs: search (`items`), copy
+/// and show (`field_value`) answer from this iPhone's copy at once, and
+/// the Requests poll (`approvals`) still reaches the server (the
+/// slow-network regression of 2026-12-18).
+#[test]
+fn reads_and_polls_do_not_wait_for_a_call_stuck_on_the_network() {
+    let server = ServerProcess::start(900);
+    let proxy = Proxy::start(&server.url);
+    let dir = tempfile::tempdir().unwrap();
+    let secret_key = laptop(&server.url, dir.path());
+    let core = KlavCore::new(dir.path().join("phone").display().to_string()).unwrap();
+    core.sign_in(
+        proxy.url.clone(),
+        "ana@example.com".into(),
+        PASSWORD.into(),
+        secret_key,
+        "iPhone".into(),
+        None,
+    )
+    .unwrap();
+    let id = core.items(ItemQuery::default()).unwrap()[0].id.clone();
+
+    type Call = Box<dyn Fn(&KlavCore) + Send + Sync>;
+    let calls: [(&str, &str, Call); 3] = [
+        (
+            "item_activity",
+            "/v1/audit",
+            Box::new(|core: &KlavCore| drop(core.item_activity("GitHub".into()))),
+        ),
+        (
+            "audit_log",
+            "/v1/audit",
+            Box::new(|core: &KlavCore| drop(core.audit_log(Default::default()))),
+        ),
+        (
+            "sync",
+            "/v1/sync",
+            Box::new(|core: &KlavCore| drop(core.sync())),
+        ),
+    ];
+    for (name, path, call) in calls {
+        proxy.set(HANG);
+        let call = Arc::new(call);
+        let stuck = {
+            let (core, call) = (Arc::clone(&core), Arc::clone(&call));
+            stuck_at(&proxy, path, move || call(&core))
+        };
+
+        for _ in 0..3 {
+            let found = {
+                let core = Arc::clone(&core);
+                within(&format!("items() during {name}"), move || {
+                    core.items(ItemQuery {
+                        text: Some("git".into()),
+                        ..ItemQuery::default()
+                    })
+                })
+            }
+            .unwrap();
+            assert_eq!(found.len(), 1, "search during {name}");
+            let value = {
+                let (core, id) = (Arc::clone(&core), id.clone());
+                within(&format!("field_value() during {name}"), move || {
+                    core.field_value(id, "password".into())
+                })
+            }
+            .unwrap();
+            assert_eq!(value, SECRET, "copy during {name}");
+            assert!(!stuck.is_finished(), "{name} is still on the network");
+        }
+
+        // The Requests poll reaches the server without waiting for it.
+        let poll = {
+            let core = Arc::clone(&core);
+            std::thread::spawn(move || core.approvals())
+        };
+        assert!(
+            proxy.reaches("/v1/approvals"),
+            "approvals() reached the server during {name}"
+        );
+
+        // The host goes away: both fail now, and the next round starts
+        // from a working server.
+        proxy.set(REFUSE);
+        let _ = stuck.join();
+        let _ = poll.join();
+        proxy.set(FORWARD);
+        core.items(ItemQuery::default())
+            .expect("still unlocked after the stuck call");
     }
 }
 
 /// Moving the account (ADR 0028 §4) while another call holds it on the
 /// network: that call must not put back the account with the old URL when
-/// it ends, so what comes after talks to the new one.
+/// it ends, so what comes after talks to the new one. A write holds the
+/// account to itself and the move waits for it; a sync holds it only to
+/// apply, so the move does not wait for one stuck on the network, and what
+/// it fetched from the old URL is never applied.
 #[test]
 fn a_move_is_not_undone_by_a_call_in_flight() {
     let server = ServerProcess::start(900);
@@ -846,37 +1022,62 @@ fn a_move_is_not_undone_by_a_call_in_flight() {
     )
     .unwrap();
     let sign_in_took = signing_in.elapsed();
+    // A move that did not wait would be over by then: it signs in and
+    // unlocks, under twice the sign-in above. Capped far below the client's
+    // HTTP timeout, the only thing that could end a stuck call meanwhile.
+    let a_move = (3 * sign_in_took).min(std::time::Duration::from_secs(10));
+    let new = server.url.replace("127.0.0.1", "localhost");
+    let moving_to = |url: &str| {
+        let (core, url) = (Arc::clone(&core), url.to_owned());
+        std::thread::spawn(move || core.set_server(PASSWORD.into(), url))
+    };
 
-    // The old URL hangs; a sync is stuck on it.
+    // The old URL hangs; a write is stuck on it.
     proxy.set(HANG);
-    // The first request may still go down a pooled connection and fail at
-    // once; it clears the pool.
-    let _ = core.sync();
     let stuck = {
         let core = Arc::clone(&core);
-        std::thread::spawn(move || core.sync())
+        stuck_at(&proxy, "/v1/agents", move || {
+            core.deny_agent(AgentId::generate().to_string())
+        })
     };
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
     // Meanwhile, the account moves to the same server under another name:
-    // the move waits for the call in flight.
-    let new = server.url.replace("127.0.0.1", "localhost");
-    let moving = {
-        let (core, new) = (Arc::clone(&core), new.clone());
-        std::thread::spawn(move || core.set_server(PASSWORD.into(), new))
-    };
-    // A move that did not wait would be over by now: it signs in and
-    // unlocks, under twice the sign-in above. Capped far below the client's
-    // HTTP timeout, the only thing that could end the stuck call meanwhile.
-    std::thread::sleep((3 * sign_in_took).min(std::time::Duration::from_secs(10)));
+    // the move waits for the write in flight.
+    let moving = moving_to(&new);
+    std::thread::sleep(a_move);
     assert!(!moving.is_finished());
     assert!(!stuck.is_finished());
-
-    // The old URL is gone for good: the stuck call fails now, then the
+    // The old URL is gone for good: the stuck write fails now, then the
     // move goes ahead and the account works on the new URL.
     proxy.set(REFUSE);
     assert!(stuck.join().unwrap().is_err());
     assert_eq!(moving.join().unwrap().unwrap(), new);
+    assert_eq!(core.status().server.as_deref(), Some(new.as_str()));
+    assert!(core.status().unlocked);
+    core.sync().expect("sync on the new URL");
+
+    // Back on the old URL, which hangs again: a sync is stuck on it, and a
+    // move does not wait for it.
+    proxy.set(FORWARD);
+    assert_eq!(
+        core.set_server(PASSWORD.into(), proxy.url.clone()).unwrap(),
+        proxy.url
+    );
+    proxy.set(HANG);
+    let stuck = {
+        let core = Arc::clone(&core);
+        stuck_at(&proxy, "/v1/sync", move || core.sync())
+    };
+    let moving = moving_to(&new);
+    let deadline = std::time::Instant::now() + a_move;
+    while !moving.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(moving.is_finished(), "the move waited for a sync");
+    assert_eq!(moving.join().unwrap().unwrap(), new);
+    assert!(!stuck.is_finished(), "the sync is still on the old URL");
+    // The stuck sync ends with nothing, and the account stays moved.
+    proxy.set(REFUSE);
+    assert!(stuck.join().unwrap().is_err());
     assert_eq!(core.status().server.as_deref(), Some(new.as_str()));
     assert!(core.status().unlocked);
     core.sync().expect("sync on the new URL");

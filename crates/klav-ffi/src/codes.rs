@@ -236,7 +236,7 @@ impl KlavCore {
             .unwrap_or_default()
             .trim()
             .to_lowercase();
-        self.with(|u| {
+        self.reading(|u| {
             let filter = klav_client::ItemFilter {
                 kind: Some(ItemKind::Login),
                 ..klav_client::ItemFilter::default()
