@@ -157,7 +157,7 @@ pub(crate) async fn signup_cmd(ctx: &mut Ctx, args: SignupArgs) -> CliResult<()>
     // And with WebSocket tunnels on, for the same reason (ADR 0052 §10).
     unlocked.start_with_proxy_tunnels().await;
     for w in unlocked.warnings() {
-        output::warn(w);
+        output::warn(&w);
     }
     let account = unlocked.account();
     output::info(&format!(

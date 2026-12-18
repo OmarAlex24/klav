@@ -1034,9 +1034,9 @@ async fn a_copy_of_the_chain_that_does_not_open_is_downloaded_again_and_replaced
             usize::try_from(events).expect("events"),
             "{case}"
         );
-        let warned: Vec<&String> = u
+        let warned: Vec<String> = u
             .warnings()
-            .iter()
+            .into_iter()
             .filter(|w| w.contains("audit-chain.bin"))
             .collect();
         match said {

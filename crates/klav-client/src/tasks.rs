@@ -990,7 +990,7 @@ impl Unlocked {
     /// A log that does not check out ([`ClientError::Security`]) leaves the
     /// card the server lists, with no events and
     /// [`TaskLog::log_warning`] saying why.
-    pub async fn task_log(&mut self, wanted: &str) -> ClientResult<TaskLog> {
+    pub async fn task_log(&self, wanted: &str) -> ClientResult<TaskLog> {
         let mut events = match self
             .audit_log(&LogFilter {
                 task: Some(wanted.to_owned()),
@@ -1071,11 +1071,7 @@ impl Unlocked {
     /// [`Self::task_log`] when the log does not check out (`why`): the
     /// card of the task the server lists, and no events. A task the server
     /// does not list either fails with `why`.
-    async fn task_log_without_log(
-        &mut self,
-        wanted: &str,
-        why: ClientError,
-    ) -> ClientResult<TaskLog> {
+    async fn task_log_without_log(&self, wanted: &str, why: ClientError) -> ClientResult<TaskLog> {
         let Ok(card) = self.task(wanted).await else {
             return Err(why);
         };

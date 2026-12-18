@@ -5,12 +5,13 @@
 mod common;
 
 use std::time::{Duration, Instant};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 
 use common::ServerProcess;
 use klav_client::agents::AgentView;
-use klav_client::ops::SecretText;
-use klav_client::{Home, SignupRequest, SyncReport, VaultSummary, signup};
+use klav_client::ops::{ItemView, SecretText};
+use klav_client::{Home, ItemFilter, ItemSummary, SignupRequest, SyncReport, VaultSummary, signup};
 use klav_core::crypto::kdf::MasterPassword;
 use klav_core::model::item::{Item, ItemKind};
 use klav_daemon::client::DaemonClient;
@@ -18,6 +19,7 @@ use klav_daemon::protocol::{DaemonStatus, ErrorCode, Request};
 use klav_daemon::{Config, serve};
 
 const PASSWORD: &str = "correct horse battery staple";
+const SECRET: &str = "MARKER-concurrency-github-password";
 
 async fn account(server: &ServerProcess, home: &Home) -> klav_client::Unlocked {
     let (unlocked, _kit) = signup(
@@ -412,4 +414,211 @@ async fn a_background_sync_stuck_on_the_network_holds_up_nothing_and_locking_sto
     .await
     .expect_err("locked");
     assert_eq!(err.code, ErrorCode::Locked);
+}
+
+/// The account with one login, `GitHub`, whose password is [`SECRET`].
+async fn account_with_github(server: &ServerProcess, home: &Home) {
+    let mut a = account(server, home).await;
+    let vault = a.vaults()[0].id;
+    let project = a.projects(Some(vault))[0].id;
+    let mut item = Item::from_template(ItemKind::Login, "GitHub").expect("template");
+    item.field_mut("password")
+        .expect("password field")
+        .set_value(SECRET)
+        .expect("password");
+    a.add_item(vault, project, &item).await.expect("add");
+}
+
+/// Accepts connections on the hung server until one asks for a path that
+/// starts with `path`, and keeps every connection it accepted open (none is
+/// answered): the request that sent it reached the network.
+async fn reaches(listener: &TcpListener, held: &mut Vec<BufReader<TcpStream>>, path: &str) -> bool {
+    let wanted = async {
+        loop {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            let _ = stream.read_line(&mut line).await;
+            held.push(stream);
+            if line
+                .split_whitespace()
+                .nth(1)
+                .is_some_and(|p| p.starts_with(path))
+            {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wanted)
+        .await
+        .is_ok()
+}
+
+/// Searching (`list`) and copying or showing a password (`view` with
+/// `reveal`) answer from the local copy while `stuck` waits on a server
+/// that hangs, and the Requests poll (`approvals`) still reaches the
+/// server: a slow audit log, item activity or sync never freezes the vault
+/// (the slow-network regression of 2026-12-18).
+async fn stuck_on_the_network_holds_up_no_reads_and_no_polls(
+    stuck: Request,
+    path: &str,
+    sync_after: Duration,
+) {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = Home::at(dir.path().join("home"));
+    account_with_github(&server, &home).await;
+    let _stop = daemon_syncing_after(&home, sync_after).await;
+    let (status, _) = unlock(&home).await;
+    assert!(status.unlocked);
+    // The app's connection: the person answered the presence ask with the
+    // master password once, and its window covers the reveals below (ADR
+    // 0041 §3.2).
+    let mut app = client(&home).await;
+    let reveal = |password: Option<&str>| Request::View {
+        query: "GitHub".into(),
+        reveal: true,
+        password: password.map(SecretText::new),
+    };
+    let ask = app
+        .call::<ItemView>(reveal(None))
+        .await
+        .expect_err("asks for presence");
+    assert_eq!(ask.code, ErrorCode::PresenceRequired);
+    app.call::<ItemView>(reveal(Some(PASSWORD)))
+        .await
+        .expect("first reveal");
+    if sync_after < SHORT {
+        // The copy is stale before `stuck` starts.
+        tokio::time::sleep(sync_after * 2).await;
+    }
+
+    let listener = hang(&mut server).await;
+    let mut held = Vec::new();
+    let stuck_home = home.clone();
+    let what = format!("{stuck:?}");
+    let stuck = tokio::spawn(async move {
+        client(&stuck_home)
+            .await
+            .call::<serde_json::Value>(stuck)
+            .await
+    });
+    assert!(
+        reaches(&listener, &mut held, path).await,
+        "{what} reached the server"
+    );
+    assert!(!stuck.is_finished(), "{what} waits on the server");
+
+    for _ in 0..3 {
+        // The search box.
+        let started = Instant::now();
+        let (items, _) = quick(app.call::<Vec<ItemSummary>>(Request::List {
+            filter: ItemFilter {
+                query: Some("git".into()),
+                ..ItemFilter::default()
+            },
+        }))
+        .await
+        .unwrap_or_else(|e| panic!("list while {what} waits: {e:?}"));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "GitHub");
+        // Copy and show.
+        let (view, _) = quick(app.call::<ItemView>(reveal(None)))
+            .await
+            .unwrap_or_else(|e| panic!("view while {what} waits: {e:?}"));
+        let password = view
+            .fields
+            .iter()
+            .find(|f| f.name == "password")
+            .and_then(|f| f.value.as_ref())
+            .expect("revealed password");
+        assert_eq!(password.expose(), SECRET);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "search and reveal took {:?} while {what} waited",
+            started.elapsed()
+        );
+        assert!(!stuck.is_finished(), "{what} is still in flight");
+    }
+
+    // The Requests tab's poll does not queue behind it either.
+    let poll_home = home.clone();
+    let poll = tokio::spawn(async move {
+        client(&poll_home)
+            .await
+            .call::<serde_json::Value>(Request::Approvals { all: false })
+            .await
+    });
+    assert!(
+        reaches(&listener, &mut held, "/v1/approvals").await,
+        "the approvals poll reached the server while {what} waited"
+    );
+
+    // Locking still cancels both.
+    let (status, _) = quick(client(&home).await.call::<DaemonStatus>(Request::Lock))
+        .await
+        .expect("lock");
+    assert!(!status.unlocked);
+    let err = quick(stuck).await.expect("join").expect_err("cancelled");
+    assert_eq!(err.code, ErrorCode::Locked);
+    let err = quick(poll).await.expect("join").expect_err("cancelled");
+    assert_eq!(err.code, ErrorCode::Locked);
+}
+
+/// Below this, [`stuck_on_the_network_holds_up_no_reads_and_no_polls`]
+/// waits for the copy to go stale first.
+const SHORT: Duration = Duration::from_secs(1);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn item_activity_stuck_on_the_network_holds_up_no_reads_and_no_polls() {
+    stuck_on_the_network_holds_up_no_reads_and_no_polls(
+        Request::ItemActivity {
+            item: "GitHub".into(),
+        },
+        "/v1/audit",
+        klav_daemon::SYNC_AFTER,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_log_stuck_on_the_network_holds_up_no_reads_and_no_polls() {
+    stuck_on_the_network_holds_up_no_reads_and_no_polls(
+        Request::AuditLog {
+            filter: Default::default(),
+        },
+        "/v1/audit",
+        klav_daemon::SYNC_AFTER,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verifying_the_log_stuck_on_the_network_holds_up_no_reads_and_no_polls() {
+    stuck_on_the_network_holds_up_no_reads_and_no_polls(
+        Request::VerifyAudit,
+        "/v1/audit",
+        klav_daemon::SYNC_AFTER,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_sync_stuck_on_the_network_holds_up_no_reads_and_no_polls() {
+    stuck_on_the_network_holds_up_no_reads_and_no_polls(
+        Request::Sync,
+        "/v1/sync",
+        klav_daemon::SYNC_AFTER,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_health_syncing_a_stale_copy_holds_up_no_reads_and_no_polls() {
+    stuck_on_the_network_holds_up_no_reads_and_no_polls(
+        Request::VaultHealth,
+        "/v1/sync",
+        Duration::from_millis(300),
+    )
+    .await;
 }

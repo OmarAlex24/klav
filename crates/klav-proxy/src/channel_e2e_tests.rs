@@ -798,7 +798,7 @@ async fn a_claimed_sandbox_calls_its_profiles_through_the_channel() {
         &format!("https://upstream.test:{}", upstream.port),
     );
     spec.rate_per_minute = Some(1000);
-    let (mut ana, proxy, mut t3) = setup_with(&server, &dir, spec).await;
+    let (ana, proxy, mut t3) = setup_with(&server, &dir, spec).await;
     let clock = Arc::new(Manual(AtomicI64::new(real_now())));
     let (state, port, addr) = serve_through(
         proxy,

@@ -359,7 +359,6 @@ async fn bridges_attach_through_the_parent_count_egress_and_hold_the_accounts_qu
         (503, "klav_bridge_offline"),
         "{body}"
     );
-    let mut person = person;
     person.verify_audit().await.expect("the chain verifies");
 }
 

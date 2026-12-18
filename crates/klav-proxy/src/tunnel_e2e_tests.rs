@@ -983,7 +983,7 @@ async fn mode_b_calls_and_tunnels_carry_the_real_token_and_never_return_it() {
 
     // The person's log has the accesses and verifies; the proxy's log
     // never has the token.
-    let mut ana = w.ana;
+    let ana = w.ana;
     ana.verify_audit().await.expect("the chain verifies");
     let accesses = ana
         .audit_log(&klav_client::audit::LogFilter::default())
@@ -1824,7 +1824,7 @@ async fn a_postgres_session_reaches_a_northflank_addon_through_its_tunnel() {
     drop(io);
 
     // The person's log: the info call and the handshake, one access each.
-    let mut ana = w.ana;
+    let ana = w.ana;
     ana.verify_audit().await.expect("the chain verifies");
     let accesses = ana
         .audit_log(&klav_client::audit::LogFilter::default())
@@ -2070,7 +2070,7 @@ async fn a_held_delete_through_a_northflank_tunnel_is_approved_on_the_real_serve
     let seen = String::from_utf8_lossy(&bytes);
     assert!(!seen.contains(TOKEN) && !seen.contains(&password));
     assert!(!log.text().contains(TOKEN) && !log.text().contains(&password));
-    let mut ana = w.ana;
+    let ana = w.ana;
     ana.verify_audit()
         .await
         .expect("the chain verifies, Postgres claims and all");
