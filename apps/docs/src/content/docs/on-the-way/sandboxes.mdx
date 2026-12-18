@@ -166,6 +166,14 @@ Each commit appears twice, once for each of its two images (`join`, which the en
 
 Opening it beyond invited beta accounts, the price of that tier, and running both of its zones at once. Today one zone serves and the other is on standby.
 
+## When a connection fails
+
+Before sending a request, `klav-forward` can try up to three times to open the pinned channel. Klav Cloud can also try up to three times to connect to the provider, checking every address again on each attempt. These connection retries never replay a request body or retry a provider's HTTP response.
+
+Follow the `next` field in Klav's error response. If the forwarder says it sent no request and suggests a retry, wait a few seconds and try once. If the proxy couldn't reach the provider or Klav server, retry once only if repeating the request is safe. For example, listing issues is safe to repeat, but creating an issue could create a duplicate.
+
+Stop and tell the person if the retry fails, the proxy's key doesn't match its pin, access is denied, or the proxy's reply was lost after connecting. Never look for the token elsewhere.
+
 ## Long answers and streams
 
 A model can think for minutes before its first word, and pause in the middle of a stream. Through the proxy, yours or Klav Cloud's:

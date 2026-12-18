@@ -33,8 +33,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
+use klav_forward::channel::{DIAL_BACKOFF, connect_tcp, wait_for_retry};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
+use tokio::time::Instant as TokioInstant;
 
 use crate::transport::{BoxIo, Connector, Listener};
 
@@ -49,8 +52,10 @@ pub const POSTGRES_EGRESS_PORT: u16 = 5432;
 pub const MAX_CONNECT_HEAD: usize = 4096;
 /// How long the enclave has to send its `CONNECT` head.
 pub const CONNECT_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a connection to an upstream may take.
-pub const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// DNS, TCP and backoff together. Leave a second for the enclave to
+/// finish connecting through the tunnel before its own deadline.
+pub const UPSTREAM_CONNECT_TIMEOUT: Duration =
+    crate::net::CONNECT_TIMEOUT.saturating_sub(Duration::from_secs(1));
 /// How long a relayed connection may move no byte either way: the load
 /// balancer's idle timeout, and the forwarder's (ADR 0058 §4), so a call
 /// that waits up to 600 s for a provider's first byte goes through. Its
@@ -272,6 +277,57 @@ async fn refuse(io: &mut BoxIo, why: EgressRefusal) {
     let _ = io.shutdown().await;
 }
 
+#[derive(Debug)]
+struct EgressFailure {
+    why: EgressRefusal,
+    attempts: usize,
+    error_kind: Option<io::ErrorKind>,
+}
+
+/// Open the upstream before acknowledging CONNECT or forwarding even
+/// the early bytes. A new DNS answer needs a fresh check of the whole
+/// answer, including addresses we might never try.
+async fn connect_egress<F>(
+    policy: &EgressPolicy,
+    resolver: &dyn Resolve,
+    host: &str,
+    port: u16,
+    deadline: TokioInstant,
+    backoff: &[Duration],
+    mut connect: impl FnMut(SocketAddr) -> F,
+) -> Result<TcpStream, EgressFailure>
+where
+    F: Future<Output = io::Result<TcpStream>>,
+{
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let (why, error_kind) =
+            match tokio::time::timeout_at(deadline, decide(policy, resolver, host, port)).await {
+                Ok(Ok(addrs)) => match connect_tcp(addrs, deadline, &mut connect).await {
+                    Ok(tcp) => return Ok(tcp),
+                    Err(e) => (EgressRefusal::Unreachable, Some(e.kind())),
+                },
+                Ok(Err(why)) => (why, None),
+                Err(_) => (EgressRefusal::Unresolved, Some(io::ErrorKind::TimedOut)),
+            };
+        let failure = EgressFailure {
+            why,
+            attempts,
+            error_kind,
+        };
+        if !matches!(why, EgressRefusal::Unresolved | EgressRefusal::Unreachable) {
+            return Err(failure);
+        }
+        let Some(&delay) = backoff.get(attempts - 1) else {
+            return Err(failure);
+        };
+        if !wait_for_retry(deadline, delay).await {
+            return Err(failure);
+        }
+    }
+}
+
 /// One egress request, start to end.
 pub async fn egress_one(
     mut io: BoxIo,
@@ -288,30 +344,43 @@ pub async fn egress_one(
             return Err(why);
         }
     };
-    let addrs = match decide(policy, resolver, &host, port).await {
-        Ok(addrs) => addrs,
-        Err(why) => {
-            tracing::info!(host = %host, port, refused = why.code(), "egress refused");
+    let started = TokioInstant::now();
+    let upstream = match connect_egress(
+        policy,
+        resolver,
+        &host,
+        port,
+        started + UPSTREAM_CONNECT_TIMEOUT,
+        &DIAL_BACKOFF,
+        TcpStream::connect,
+    )
+    .await
+    {
+        Ok(tcp) => tcp,
+        Err(EgressFailure {
+            why,
+            attempts,
+            error_kind,
+        }) => {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            if let (EgressRefusal::Unreachable, Some(kind)) = (why, error_kind) {
+                tracing::info!(host = %host, port, attempts, elapsed_ms,
+                    error_kind = ?kind, "egress unreachable");
+            } else {
+                // A bad target or refused port can precede host validation.
+                // Never put unchecked CONNECT text in a log.
+                tracing::info!(
+                    port,
+                    attempts,
+                    elapsed_ms,
+                    refused = why.code(),
+                    ?error_kind,
+                    "egress refused"
+                );
+            }
             refuse(&mut io, why).await;
             return Err(why);
         }
-    };
-    let mut upstream = None;
-    for addr in addrs {
-        if let Ok(Ok(stream)) = tokio::time::timeout(
-            UPSTREAM_CONNECT_TIMEOUT,
-            tokio::net::TcpStream::connect(addr),
-        )
-        .await
-        {
-            upstream = Some(stream);
-            break;
-        }
-    }
-    let Some(upstream) = upstream else {
-        tracing::info!(host = %host, port, "egress unreachable");
-        refuse(&mut io, EgressRefusal::Unreachable).await;
-        return Err(EgressRefusal::Unreachable);
     };
     let _ = upstream.set_nodelay(true);
     // TCP: keepalive while a provider thinks (never on the vsock side).
@@ -594,6 +663,175 @@ mod tests {
             ("v6local.example", vec![ip("fe80::1")]),
             ("empty.example", vec![]),
         ])
+    }
+
+    /// One answer per lookup. An unexpected retry fails the test.
+    struct Rotating(Mutex<std::collections::VecDeque<Vec<IpAddr>>>);
+
+    impl Resolve for Rotating {
+        fn lookup<'a>(&'a self, _: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
+            Box::pin(async move { Ok(self.0.lock().expect("lock").pop_front().expect("lookup")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn egress_recovers_from_an_empty_dns_answer_and_relays_early_bytes_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let policy = EgressPolicy::with_ports(&[addr.port()]).exempting(&[addr.ip()]);
+        let resolver = Rotating(Mutex::new([vec![], vec![addr.ip()]].into()));
+        let (mut client, io) = tokio::io::duplex(512);
+        client
+            .write_all(
+                format!("CONNECT edge.example:{} HTTP/1.1\r\n\r\nping", addr.port()).as_bytes(),
+            )
+            .await
+            .expect("head");
+        client.shutdown().await.expect("end");
+        let relay = tokio::spawn(async move { egress_one(Box::new(io), &policy, &resolver).await });
+        let mut reply = [0; 12];
+        client.read_exact(&mut reply).await.expect("reply");
+        assert_eq!(&reply, b"HTTP/1.1 200");
+        let (mut upstream, _) = listener.accept().await.expect("accept");
+        let mut data = Vec::new();
+        upstream.read_to_end(&mut data).await.expect("early bytes");
+        assert_eq!(data, b"ping");
+        drop(upstream);
+        relay.await.expect("task").expect("relayed");
+    }
+
+    const FAST_RETRIES: [Duration; 2] = [Duration::from_millis(1); 2];
+
+    #[tokio::test]
+    async fn a_refused_connection_recovers_with_the_same_or_a_rotated_address() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let live = listener.local_addr().expect("addr");
+        let policy = EgressPolicy::with_ports(&[live.port()]).exempting(&[live.ip()]);
+        for first in [live.ip(), ip("203.0.114.10")] {
+            let answers = Rotating(Mutex::new([vec![first], vec![live.ip()]].into()));
+            let mut attempted = Vec::new();
+            let tcp = connect_egress(
+                &policy,
+                &answers,
+                "edge.example",
+                live.port(),
+                TokioInstant::now() + Duration::from_secs(1),
+                &FAST_RETRIES,
+                |addr| {
+                    let refuse = attempted.is_empty();
+                    attempted.push(addr.ip());
+                    async move {
+                        if refuse {
+                            return Err(io::ErrorKind::ConnectionRefused.into());
+                        }
+                        assert_eq!(addr, live);
+                        TcpStream::connect(addr).await
+                    }
+                },
+            )
+            .await
+            .expect("second attempt connected");
+            assert_eq!(attempted, [first, live.ip()]);
+            assert_eq!(tcp.peer_addr().expect("peer"), live);
+        }
+    }
+
+    #[tokio::test]
+    async fn egress_rechecks_every_answer_and_never_retries_a_refusal() {
+        let policy = EgressPolicy::default();
+        for (host, port, why) in [
+            ("edge.example", 80, EgressRefusal::Port),
+            ("bad_name!", 443, EgressRefusal::BadRequest),
+            ("mixed.example", 443, EgressRefusal::Address),
+        ] {
+            let failure = connect_egress(
+                &policy,
+                &resolver(),
+                host,
+                port,
+                TokioInstant::now() + Duration::from_secs(1),
+                &FAST_RETRIES,
+                |_| async { panic!("no connection to a refused host") },
+            )
+            .await
+            .expect_err("refused");
+            assert_eq!((failure.why, failure.attempts), (why, 1));
+        }
+
+        let public = ip("203.0.114.10");
+        let answers = Rotating(Mutex::new(
+            [vec![public], vec![public, ip("169.254.169.254")]].into(),
+        ));
+        let mut connects = 0;
+        let failure = connect_egress(
+            &policy,
+            &answers,
+            "edge.example",
+            443,
+            TokioInstant::now() + Duration::from_secs(1),
+            &FAST_RETRIES,
+            |_| {
+                connects += 1;
+                std::future::ready(Err(io::ErrorKind::ConnectionRefused.into()))
+            },
+        )
+        .await
+        .expect_err("a mixed answer refuses the whole name");
+        assert_eq!((failure.why, failure.attempts), (EgressRefusal::Address, 2));
+        assert_eq!(connects, 1);
+    }
+
+    #[tokio::test]
+    async fn egress_stops_after_three_attempts_or_before_an_unaffordable_retry() {
+        for (backoff, attempts) in [(&FAST_RETRIES, 3), (&DIAL_BACKOFF, 1)] {
+            let failure = connect_egress(
+                &EgressPolicy::default(),
+                &resolver(),
+                "api.northflank.com",
+                443,
+                TokioInstant::now() + Duration::from_millis(100),
+                backoff,
+                |_| std::future::ready(Err(io::ErrorKind::ConnectionRefused.into())),
+            )
+            .await
+            .expect_err("unreachable");
+            assert_eq!(failure.why, EgressRefusal::Unreachable);
+            assert_eq!(failure.attempts, attempts);
+            assert_eq!(failure.error_kind, Some(io::ErrorKind::ConnectionRefused));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_egress_ip_does_not_starve_its_sibling() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let live = listener.local_addr().expect("addr");
+        let dead = ip("203.0.114.10");
+        let policy = EgressPolicy::with_ports(&[live.port()]).exempting(&[live.ip()]);
+        let answers = Rotating(Mutex::new([vec![dead, live.ip()]].into()));
+        let tcp = connect_egress(
+            &policy,
+            &answers,
+            "edge.example",
+            live.port(),
+            TokioInstant::now() + Duration::from_millis(200),
+            &FAST_RETRIES,
+            |addr| async move {
+                if addr.ip() == dead {
+                    std::future::pending().await
+                } else {
+                    TcpStream::connect(addr).await
+                }
+            },
+        )
+        .await
+        .expect("second IP in the first attempt");
+        assert_eq!(tcp.peer_addr().expect("peer"), live);
     }
 
     /// ADR 0051 §1.2: the default policy refuses metadata, loopback,

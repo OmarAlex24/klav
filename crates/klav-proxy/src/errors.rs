@@ -541,6 +541,9 @@ impl ProxyError {
 
     pub(crate) fn next(&self) -> &'static str {
         match self {
+            Self::UpstreamBlocked(Blocked::Unreachable) | Self::ServerUnreachable => {
+                "This may be transient. Wait a few seconds and retry once only if the request is safe to repeat. If it fails again, tell the person this exact message and stop. Do not retry in a loop and do not look for the token elsewhere."
+            }
             Self::ApprovalPending { .. } => {
                 "Tell the person what you asked for and that it waits for their approval on their phone or Mac. Retry the same request once they approve; do not change it to get around the approval."
             }
@@ -631,6 +634,45 @@ impl IntoResponse for ProxyError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_transient_transport_errors_suggest_a_safe_retry() {
+        for error in [
+            ProxyError::ServerUnreachable,
+            ProxyError::UpstreamBlocked(Blocked::Unreachable),
+        ] {
+            let next = error.next();
+            assert!(next.contains("retry once only if the request is safe to repeat"));
+            assert!(
+                next.contains("If it fails again, tell the person this exact message and stop")
+            );
+            assert!(
+                next.contains("Do not retry in a loop and do not look for the token elsewhere")
+            );
+        }
+
+        for error in [
+            ProxyError::ApprovalDenied,
+            ProxyError::NotAllowed(NotAllowed::Policy),
+            ProxyError::UpstreamBlocked(Blocked::Address),
+            ProxyError::UpstreamBlocked(Blocked::Certificate),
+            ProxyError::UpstreamBlocked(Blocked::Redirect),
+            ProxyError::UpstreamBlocked(Blocked::Encoded),
+            ProxyError::UpstreamBlocked(Blocked::Body),
+            ProxyError::UpstreamBlocked(Blocked::Handshake),
+            ProxyError::UpstreamBlocked(Blocked::OAuthOnly),
+            ProxyError::UpstreamBlocked(Blocked::BridgeRefused),
+            ProxyError::SandboxExpired,
+            ProxyError::SandboxRevoked,
+        ] {
+            assert!(
+                error
+                    .next()
+                    .starts_with("Tell the person this exact message and stop.")
+            );
+            assert!(!error.next().contains("retry once"));
+        }
+    }
 
     #[test]
     fn every_error_carries_its_code_in_the_header_and_body() {
