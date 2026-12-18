@@ -36,7 +36,7 @@ image (ADR [0048](decisiones/0048-invite-beta-and-distribution.md) §5.1).
 
 ```sh
 mkdir klav && cd klav
-curl -fsSLO https://raw.githubusercontent.com/OmarAlex24/klav/v0.10.0/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/OmarAlex24/klav/v0.17.0/docker-compose.yml
 docker compose up -d
 curl http://127.0.0.1:8080/v1/health
 # {"status":"ok",…,"registration_open":false,…,"registration_mode":"invite"}
@@ -96,7 +96,7 @@ and [`server.toml.example`](../deploy/server/server.toml.example)
 ([`releasing.md`](releasing.md) §1):
 
 ```sh
-tag=v0.10.0
+tag=v0.17.0
 curl -fsSLO "https://github.com/OmarAlex24/klav/releases/download/$tag/klav-server-linux-x86_64.tar.gz"
 curl -fsSLO "https://github.com/OmarAlex24/klav/releases/download/$tag/SHA256SUMS"
 sha256sum --ignore-missing -c SHA256SUMS

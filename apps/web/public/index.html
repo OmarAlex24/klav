@@ -4,20 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Klav · The agent asks. You decide.</title>
-<meta name="description" content="Klav is an open-source, end-to-end encrypted password and secrets manager built for people and their AI agents. Agents get actions, not values, and ask you with Touch ID or Face ID. Free to self-host, for good; free on our server during the invite-only beta.">
+<meta name="description" content="Your agents use your keys. They never see them. Klav is an open-source, zero-knowledge password and secrets manager for developers and their AI agents, on your machine and in cloud sandboxes. Agents get actions, not values, and ask you with Touch ID or Face ID. Free to self-host, for good; free on our server during the invite-only beta.">
 <link rel="canonical" href="https://klav.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Klav">
 <meta property="og:url" content="https://klav.dev/">
 <meta property="og:title" content="Klav · The agent asks. You decide.">
-<meta property="og:description" content="The open-source, end-to-end encrypted password manager built for people and AI agents. Agents get actions, not values.">
+<meta property="og:description" content="Your agents use your keys. They never see them. The open-source, end-to-end encrypted password and secrets manager for developers and their AI agents.">
 <meta property="og:image" content="https://klav.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A keyhole of light in blue pixel dither, next to the words: The agent asks. You decide.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Klav · The agent asks. You decide.">
-<meta name="twitter:description" content="The open-source, end-to-end encrypted password manager built for people and AI agents. Agents get actions, not values.">
+<meta name="twitter:description" content="Your agents use your keys. They never see them. The open-source, end-to-end encrypted password and secrets manager for developers and their AI agents.">
 <meta name="twitter:image" content="https://klav.dev/og.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1.5 10 10' shape-rendering='crispEdges'%3E%3Crect x='-1' y='-1.5' width='10' height='10' fill='%2309090b'/%3E%3Cpath fill='%23fff' d='M1 1h2v1H1zM0 2h1v1H0zM3 2h1v1H3zM0 3h1v1H0zM3 3h5v1H3zM0 4h1v1H0zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM1 5h2v1H1z'/%3E%3C/svg%3E">
 <link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
@@ -243,7 +243,8 @@ h1 span { display: block; }
 .where { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 40px; margin-top: 48px; }
 .where div { padding-top: 18px; border-top: 1px solid var(--tinta); }
 .where h3 { font-size: 15px; }
-.where p { margin-top: 6px; color: var(--gris); font-size: 14px; line-height: 1.58; }
+.where p { margin-top: 6px; color: var(--gris); font-size: 14px; line-height: 1.58; text-wrap: pretty; }
+.where code { color: var(--tinta); }
 
 .migrate { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 56px; margin-top: 80px; padding-top: 48px; border-top: 1px solid var(--linea); }
 .migrate h3 { font-size: 22px; letter-spacing: -0.035em; }
@@ -253,7 +254,7 @@ h1 span { display: block; }
 
 /* ------------------------------------------------------------- agents */
 .scene { display: grid; grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr); gap: 64px; align-items: center; padding: 56px 0; border-top: 1px solid var(--linea); }
-.scene h3 { font-size: 21px; letter-spacing: -0.035em; }
+.scene h3 { font-size: 21px; letter-spacing: -0.035em; text-wrap: balance; }
 .scene .view { padding: 40px; }
 
 .term { width: 100%; min-width: 0; background: var(--term); color: var(--term-fg); border: 1px solid var(--term-edge); font: 12.5px/1.7 var(--mono); }
@@ -349,6 +350,9 @@ h1 span { display: block; }
 .task-list li { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--linea); font-size: 13px; }
 .task-list code { color: var(--gris); font-size: 11.5px; }
 .task-actions { display: flex; gap: 8px; margin-top: 14px; }
+.rs-field { height: 36px; margin-top: 12px; padding: 9px 10px; border: 1px solid var(--tinta); box-shadow: inset 0 0 0 1px var(--tinta); background: var(--papel); }
+.rs-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-top: 8px; }
+.rs-meta code { color: var(--gris); font-size: 11.5px; }
 
 /* --------------------------------------------------------------- code */
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 48px; }
@@ -552,7 +556,7 @@ h1 span { display: block; }
     <div class="wrap hero-grid">
       <div class="hero-copy">
         <h1 data-i18n-html="hero.title"><span>The agent asks.</span> <span>You decide.</span></h1>
-        <p class="hero-lede" data-i18n-html="hero.lede">Klav is an open-source, end-to-end encrypted password and secrets manager, built for people and their AI agents. Your passwords and 2FA codes live in a zero-knowledge <strong>Vault</strong>. Agents get <strong>actions, not values</strong>, and when they need something, they ask you on your Mac or iPhone, with Touch ID or Face ID.</p>
+        <p class="hero-lede" data-i18n-html="hero.lede"><strong>Your agents use your keys. They never see them.</strong> Klav is an open-source, zero-knowledge password and secrets manager for developers and their AI agents. It types the login, puts the API key in the command, and adds the token on the way out of your cloud sandboxes. When an agent needs more, it asks you on your Mac or iPhone, with Touch ID or Face ID.</p>
         <div class="ctas">
           <!--open:mac--><a class="btn btn-primary" href="/download/mac" data-i18n="hero.mac">Download for Mac</a><!--/open:mac-->
           <!--closed:mac--><a class="btn btn-primary" href="#download" data-i18n="hero.install">Downloads</a><!--/closed:mac-->
@@ -702,8 +706,29 @@ h1 span { display: block; }
     <div class="wrap">
       <div class="head">
         <h2 class="h2" data-i18n="ag.title">Your agents act. They never read.</h2>
-        <p class="lede" data-i18n="ag.lede">Klav started with one errand: let a personal agent pay the power bill without handing it the password. A password pasted into a chat stays in the model’s context, in logs and on someone else’s servers. So Klav does the typing in your browser, and the agent only hears what happened.</p>
+        <p class="lede" data-i18n="ag.lede">An API key pasted into a chat stays in the model’s context, in logs and on someone else’s servers. With Klav, nobody pastes one. Your agent asks Klav to sign in, run the command or change the password, and only hears what happened.</p>
       </div>
+
+      <article class="scene">
+        <div>
+          <h3 data-i18n="ag.rsTitle">Missing a key? It asks you, not the chat.</h3>
+          <p class="body" data-i18n-html="ag.rsText">Your agent calls <code>request_secret</code> with its reason and the page where you get the key. You paste it into a hidden field on your Mac or iPhone, Klav encrypts it into your Vault, and the agent gets back only a reference to use. Never the value.</p>
+          <p class="fine" data-i18n-html="ag.rsFine">Need a key only for today? Any item can expire, from a minute to a year after you save it (<code>--expires 8h</code> in the CLI). Once it does, nothing can read it, even offline.</p>
+        </div>
+        <div class="view">
+          <div class="task" aria-hidden="true">
+            <div class="task-band"><canvas class="dither" id="rs-band"></canvas></div>
+            <div class="task-body">
+              <div class="task-top"><p class="mark is-agent" data-i18n="ag.rsMark">claude-code asks for a secret</p><small>API key</small></div>
+              <p class="task-title">Stripe · test</p>
+              <p class="task-meta" data-i18n="ag.rsWhy">“run the billing tests”</p>
+              <div class="rs-field"><canvas class="dither" id="rs-value"></canvas></div>
+              <p class="rs-meta"><code>dashboard.stripe.com</code><code>Work/acme-api</code></p>
+              <div class="task-actions"><span class="btn btn-primary btn-s" data-i18n="ag.rsSave">Save</span><span class="btn btn-s" data-i18n="ag.rsDeny">Deny</span></div>
+            </div>
+          </div>
+        </div>
+      </article>
 
       <article class="scene">
         <div>
@@ -955,6 +980,21 @@ h1 span { display: block; }
         </div>
       </div>
 
+      <div class="where sn-does">
+        <div>
+          <h3 data-i18n="sn.askTitle">The sandbox asks. You type the key.</h3>
+          <p data-i18n-html="sn.askText"><code>klav-forward mcp</code> shows the agent what its sandbox was given, and <code>request_secret</code> asks you for what’s missing. The key goes from your Mac or iPhone to Sentinel, never into the sandbox.</p>
+        </div>
+        <div>
+          <h3 data-i18n="sn.pgTitle">Postgres, with the SQL on your iPhone.</h3>
+          <p data-i18n-html="sn.pgText">From a sandbox, <code>psql</code> connects to <code>127.0.0.1</code> with no password. Reads run in read-only transactions; a write waits until you approve its exact SQL with Face ID or Touch ID. Tested with <code>psql</code> so far.</p>
+        </div>
+        <div>
+          <h3 data-i18n="sn.tnTitle">Tunnels and private services.</h3>
+          <p data-i18n-html="sn.tnText">WebSocket tunnels such as <code>northflank forward</code>, and <code>klav-bridge</code>, which lets your sandboxes reach a local model or a private database without opening a port.</p>
+        </div>
+      </div>
+
       <div class="modes">
         <div class="mode">
           <div class="mode-head"><h3 data-i18n="sn.selfName">Self-hosted Sentinel</h3><span class="tag" data-i18n="sn.selfTag">Early preview</span></div>
@@ -963,13 +1003,13 @@ h1 span { display: block; }
         </div>
         <div class="mode">
           <div class="mode-head"><h3 data-i18n="sn.cloudName">Klav Cloud Sentinel</h3><span class="tag" data-i18n="sn.cloudTag">Invited beta</span></div>
-          <p class="body" data-i18n-html="sn.cloudText">We run it inside an AWS Nitro Enclave: no SSH, no disk, and memory nobody at Klav or AWS can read. Your devices check its hardware attestation before they share a single token, and your sandboxes keep working while your devices are off. Klav turns it on per beta account; <a href="#beta">request an invite</a>.</p>
+          <p class="body" data-i18n-html="sn.cloudText">We run it inside an AWS Nitro Enclave: no SSH, no disk, and memory nobody at Klav or AWS can read. Your devices check its hardware attestation against a signed, public manifest before they share a single token, and your sandboxes keep working while your devices are off. Klav turns it on per beta account; <a href="#beta">request an invite</a>.</p>
           <code class="cmd">klav proxy use klav</code>
         </div>
       </div>
 
       <div class="sn-foot">
-        <p data-i18n-html="sn.next"><strong>On the way to Sentinel:</strong> Postgres with a SQL guard that asks you before any write, and remote MCP servers with rules for each tool.</p>
+        <p data-i18n-html="sn.next"><strong>On the way to Sentinel:</strong> remote MCP servers with rules for each tool, and the sandbox panel on iPhone.</p>
         <a class="more" href="/security" data-i18n="sn.more">Read the full security &amp; Nitro Enclave attestation details →</a>
       </div>
     </div>
@@ -1182,7 +1222,7 @@ h1 span { display: block; }
     "nav.pricing": "Precio",
     "nav.docs": "Docs",
     "hero.title": "<span>El agente pide.</span> <span>Tú decides.</span>",
-    "hero.lede": "Klav es un gestor de contraseñas y secretos open source, cifrado de extremo a extremo, hecho para las personas y sus agentes de IA. Tus contraseñas y códigos 2FA viven en una <strong>bóveda</strong> de conocimiento cero. Los agentes reciben <strong>acciones, no valores</strong>, y cuando necesitan algo, te lo piden en tu Mac o tu iPhone, con Touch ID o Face ID.",
+    "hero.lede": "<strong>Tus agentes usan tus llaves. Nunca las ven.</strong> Klav es un gestor de contraseñas y secretos open source y de conocimiento cero, para desarrolladores y sus agentes de IA. Escribe el login por ellos, pone la API key en el comando y, en tus sandboxes en la nube, añade el token por el camino. Cuando un agente necesita más, te lo pide en tu Mac o tu iPhone, con Touch ID o Face ID.",
     "hero.mac": "Descargar para Mac",
     "hero.install": "Descargas",
     "hero.waitlist": "Pide una invitación a la beta gratuita",
@@ -1221,7 +1261,14 @@ h1 span { display: block; }
     "vault.srcBw": "JSON con passkeys, o CSV",
     "vault.srcGa": "los QR de exportación",
     "ag.title": "Tus agentes actúan. Nunca leen.",
-    "ag.lede": "Klav empezó con un encargo: que un agente personal pagara la luz sin darle la contraseña. Una contraseña pegada en un chat se queda en el contexto del modelo, en los registros y en los servidores de alguien más. Así que Klav escribe en tu navegador, y al agente solo le llega lo que pasó.",
+    "ag.lede": "Una API key pegada en un chat se queda en el contexto del modelo, en los registros y en los servidores de alguien más. Con Klav, nadie la pega. Tu agente le pide a Klav que inicie sesión, corra el comando o cambie la contraseña, y solo se entera de lo que pasó.",
+    "ag.rsTitle": "¿Le falta una llave? Te la pide a ti, no al chat.",
+    "ag.rsText": "Tu agente llama a <code>request_secret</code> con su motivo y la página donde sacas la llave. Tú la pegas en un campo oculto en tu Mac o tu iPhone, Klav la cifra en tu bóveda y el agente recibe solo una referencia para usarla. Nunca el valor.",
+    "ag.rsFine": "¿La necesitas solo por hoy? Cualquier elemento puede caducar, de un minuto a un año después de guardarlo (<code>--expires 8h</code> en la CLI). Al caducar, nada puede leerlo, ni siquiera sin conexión.",
+    "ag.rsMark": "claude-code pide un secreto",
+    "ag.rsWhy": "«correr las pruebas de cobros»",
+    "ag.rsSave": "Guardar",
+    "ag.rsDeny": "Denegar",
     "ag.paTitle": "Inicia sesión por ti, sin la contraseña.",
     "ag.paText": "Tu agente llama a <code>fill_login</code> de <code>klav mcp</code>, o corre <code>klav agent fill</code>. Klav revisa que la página coincida con el login, escribe el usuario y la contraseña en tu navegador y le devuelve los nombres de los campos que rellenó. Los valores nunca pasan por el agente.",
     "ag.paFine": "Corre en la computadora donde está tu navegador. Un agente que además controla la página con scripts o DevTools puede leer un campo después de que Klav lo rellene.",
@@ -1275,13 +1322,19 @@ h1 span { display: block; }
     "sn.lgReq": "La credencial del sandbox",
     "sn.lgTok": "Tu token",
     "sn.lgRes": "La respuesta",
+    "sn.askTitle": "El sandbox pide. Tú escribes la llave.",
+    "sn.askText": "<code>klav-forward mcp</code> le enseña al agente lo que recibió su sandbox, y <code>request_secret</code> te pide lo que falta. La llave va de tu Mac o tu iPhone a Sentinel, nunca al sandbox.",
+    "sn.pgTitle": "Postgres, con el SQL en tu iPhone.",
+    "sn.pgText": "Desde un sandbox, <code>psql</code> se conecta a <code>127.0.0.1</code> sin contraseña. Las lecturas corren en transacciones de solo lectura; una escritura espera a que apruebes su SQL exacto con Face ID o Touch ID. Por ahora, probado con <code>psql</code>.",
+    "sn.tnTitle": "Túneles y servicios privados.",
+    "sn.tnText": "Túneles WebSocket como <code>northflank forward</code>, y <code>klav-bridge</code>, que deja a tus sandboxes llegar a un modelo local o a una base de datos privada sin abrir ningún puerto.",
     "sn.selfName": "Sentinel propio",
     "sn.selfTag": "Versión preliminar",
     "sn.selfText": "Corres <code>klav-proxy</code> en tu servidor o en tu Mac y lo emparejas una vez, con seis palabras. Te toca mantenerlo encendido, al día y al alcance de tus sandboxes.",
     "sn.cloudName": "Sentinel en Klav Cloud",
     "sn.cloudTag": "Beta con invitación",
-    "sn.cloudText": "Lo corremos dentro de un AWS Nitro Enclave: sin SSH, sin disco y con una memoria que nadie en Klav ni en AWS puede leer. Tus dispositivos revisan su atestación de hardware antes de compartirle un solo token, y tus sandboxes siguen funcionando con tus dispositivos apagados. Klav lo activa por cuenta de la beta; <a href=\"#beta\">pide tu invitación</a>.",
-    "sn.next": "<strong>En camino para Sentinel:</strong> Postgres con un guardia de SQL que te pregunta antes de cualquier escritura, y servidores MCP remotos con reglas para cada herramienta.",
+    "sn.cloudText": "Lo corremos dentro de un AWS Nitro Enclave: sin SSH, sin disco y con una memoria que nadie en Klav ni en AWS puede leer. Tus dispositivos revisan su atestación de hardware contra un manifiesto firmado y público antes de compartirle un solo token, y tus sandboxes siguen funcionando con tus dispositivos apagados. Klav lo activa por cuenta de la beta; <a href=\"#beta\">pide tu invitación</a>.",
+    "sn.next": "<strong>En camino para Sentinel:</strong> servidores MCP remotos con reglas para cada herramienta, y el panel de sandboxes en el iPhone.",
     "sn.more": "Lee todos los detalles de seguridad y de la atestación del Nitro Enclave →",
     "dl.title": "Instálalo donde trabajas.",
     "dl.lede": "Gratis, para todos. Tu bóveda se sincroniza con un servidor de Klav: uno que montas tú, o el nuestro, gratis durante su beta con invitación; <a href=\"#beta\">pide la tuya</a>.",
@@ -1789,6 +1842,18 @@ h1 span { display: block; }
     step() { task.t += 0.021; paint(taskBand, band(task.t), 3, colors.blue); },
     draw() { paint(taskBand, band(task.t), 3, colors.blue); },
     still() { paint(taskBand, band(task.t), 3, colors.blue); },
+  });
+
+  // ----------------------------------------- the secret request card --
+  // Its band moves like the task's; the value it waits for stays a mask.
+  const rsBand = $("rs-band");
+  const rsValue = $("rs-value");
+  const rs = { t: 5 };
+  const rsDraw = () => { paint(rsBand, band(rs.t), 3, colors.blue); paint(rsValue, maskField(4), 2, colors.mask); };
+  piece(rsBand, {
+    step() { rs.t += 0.021; paint(rsBand, band(rs.t), 3, colors.blue); },
+    draw: rsDraw,
+    still: rsDraw,
   });
 
   // ------------------------------------------------ redacted output --
