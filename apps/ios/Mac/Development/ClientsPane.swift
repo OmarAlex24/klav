@@ -660,8 +660,9 @@ enum ConnectWords {
 
 /// «See the changes» (ADR 0033 §6): the person's copy of the skill line by
 /// line against the one this `klav` carries. The skill has no secrets, so
-/// it is shown whole. «Use Klav’s» keeps theirs next to it; «Keep mine»
-/// does not ask again until the next version.
+/// it is shown whole. «Use Klav’s» keeps a copy of theirs in
+/// `$KLAV_HOME/client-backups/skills`; «Keep mine» does not ask again until
+/// the next version.
 private struct SkillDiffSheet: View {
     @Environment(\.dismiss) private var dismiss
     let copy: SkillCopy

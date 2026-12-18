@@ -121,8 +121,9 @@ struct ClientTools: Sendable {
     func updateSkill() throws -> SkillReport { try run(["skill", "update"]) }
 
     /// What the person chose for one copy (§6): bring it up to date, keep
-    /// their edits, put Klav's back (theirs is kept next to it), adopt an
-    /// identical one, or install it again.
+    /// their edits, put Klav's back (a copy of theirs is kept in
+    /// `$KLAV_HOME/client-backups/skills`, the newest 5 per copy, without
+    /// duplicates), adopt an identical one, or install it again.
     func skill(_ action: SkillAction, in folder: String, name: String? = nil) throws -> SkillReport {
         let extra = name.map { ["--skill", $0] } ?? []
         switch action {
