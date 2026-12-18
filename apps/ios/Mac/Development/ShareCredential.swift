@@ -209,7 +209,7 @@ extension ShareDraft {
 
     /// The presets as the sheet offers them, in this order; one the list
     /// has and this doesn't name comes after them.
-    static let presetOrder = ["northflank", "github", "openai", "anthropic", "maple"]
+    static let presetOrder = ["northflank", "github", "github-git", "openai", "anthropic", "maple"]
 
     static func ordered(_ presets: [ProxyPresetInfo]) -> [ProxyPresetInfo] {
         presets.sorted { a, b in
@@ -225,6 +225,7 @@ extension ShareDraft {
     /// Bank»).
     static let presetHints: [(preset: String, domains: [String], phrases: [[String]])] = [
         ("northflank", ["northflank.com"], [["northflank"]]),
+        // Keep GitHub API as the suggestion. Git over HTTPS is an explicit choice.
         ("github", ["github.com"], [["github"]]),
         ("anthropic", ["anthropic.com"], [["anthropic"], ["claude"]]),
         ("openai", ["openai.com"], [["openai"], ["chatgpt"]]),
@@ -359,6 +360,8 @@ enum ShareWords {
             return String(localized: "Your OpenAI API key as a bearer, to the paths under /v1 of api.openai.com. POST and GET go through. The model calls are billable POSTs, so set a spend cap on the key.")
         case "github":
             return String(localized: "Your GitHub token as a bearer, to every path of api.github.com. GET, POST and PATCH go through, and each DELETE asks you first. Use a fine-grained personal access token scoped to the repositories you want.")
+        case "github-git":
+            return String(localized: "For Git over HTTPS, Sentinel sends your bearer token to every path on github.com. Only GET and POST go through for clone, fetch and push. Use a fine-grained personal access token limited to the repositories you need.")
         default:
             return nil
         }
@@ -371,6 +374,7 @@ enum ShareWords {
         case "anthropic": return "Anthropic"
         case "openai": return "OpenAI"
         case "github": return String(localized: "GitHub API")
+        case "github-git": return String(localized: "GitHub Git")
         default: return name
         }
     }
@@ -394,7 +398,8 @@ enum ShareWords {
         switch name {
         case "maple": return String(localized: "Every MCP call is the same POST: use a restricted, read-only key.")
         case "anthropic", "openai": return String(localized: "Model calls are billable: set a spend cap on the key.")
-        case "github": return String(localized: "Use a fine-grained token for the repositories you need. Cloning over HTTPS uses a separate Git profile on github.com.")
+        case "github": return String(localized: "Use a fine-grained token for the repositories you need. For Git over HTTPS on github.com, choose GitHub Git.")
+        case "github-git": return String(localized: "Use a fine-grained token for Git over HTTPS. Limit Git’s insteadOf rule to your private repositories.")
         default: return nil
         }
     }

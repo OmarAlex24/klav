@@ -2723,7 +2723,7 @@ klav proxy grant ELEMENTO --profile NOMBRE --upstream https://HOST[:PUERTO] \
     --header CABECERA [--prefix "Bearer "] [--field CAMPO] \
     --method MÉTODO… --path-prefix PREFIJO… [--ask] [--ask-method MÉTODO]… \
     [--rate POR_MINUTO] [--words "…"] [--every-device-is-updated] [--json]
-klav proxy grant ELEMENTO --preset northflank|maple|anthropic|openai|github \
+klav proxy grant ELEMENTO --preset northflank|maple|anthropic|openai|github|github-git \
     [cualquier opción de arriba] [--words "…"] [--every-device-is-updated] [--json]
 klav proxy grant ELEMENTO --profile NOMBRE --mcp-url https://HOST[:PUERTO]/RUTA \
     [--header CABECERA] [--prefix "Bearer "] [--field CAMPO] [--mcp-header NOMBRE:VALOR]… \
@@ -2975,6 +2975,16 @@ klav proxy local init --email CORREO [--server URL] [--json]
     aprobación: los cuatro métodos que una credencial puede llevar. La nota
     pide un token de acceso personal de granularidad fina limitado a los
     repositorios que la persona quiera.
+  - **`--preset github-git`** crea el perfil `github-git` para Git por
+    HTTPS. Envía el token en `Authorization: Bearer` a todas las rutas de
+    `https://github.com`. Solo permite `GET` y `POST`, sin preguntar, para
+    clonar, traer cambios y subirlos. Limita el token de acceso personal
+    de granularidad fina a los repositorios que necesites. Si también usas
+    el perfil de la API, guarda cada token en un elemento distinto.
+    En el sandbox, aplica la regla `insteadOf` de Git solo a los repositorios
+    privados para que los públicos se descarguen directamente. Ahorra
+    tráfico de Klav Cloud con `git clone --single-branch` y trae solo la
+    rama que vayas a usar, por ejemplo con `git fetch origin main`.
   - `--preset railway` se rechaza sin conceder nada: necesita el modo (b),
     que el proxy todavía no tiene. Un nombre desconocido se rechaza con la
     lista de los que hay.

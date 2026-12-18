@@ -558,7 +558,7 @@ enum GitHubWords {
     static let disconnected = String(localized: "Sentinel isn’t answering, so GitHub access can’t be confirmed.")
     static let noSigns = String(localized: "Your proxy hasn’t checked in. Check its connection.")
     static let noProfile = String(localized: "No Git profile for github.com yet.")
-    static let profileNext = String(localized: "To clone over HTTPS, choose “Custom” and use github.com as the destination.")
+    static let profileNext = String(localized: "To clone over HTTPS, choose “GitHub Git” for github.com.")
     static let notGranted = String(localized: "No sandbox issuer has a github.com profile.")
     static let unusable = String(localized: "The issuers with a Git profile need attention.")
     static let unusableNext = String(localized: "Open the issuer to review its status and settings.")

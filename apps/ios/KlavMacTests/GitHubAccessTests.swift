@@ -84,6 +84,7 @@ final class GitHubAccessTests: XCTestCase {
         XCTAssertTrue(check.issuers.isEmpty, "an issuer with the API's profile has no Git access")
         XCTAssertEqual(check.step.actions, [.allowCredential])
         XCTAssertEqual(check.step.line, GitHubWords.noProfile)
+        XCTAssertTrue(check.step.next?.contains("GitHub Git") == true)
     }
 
     func testIssuersMatchByTheProfileTheyHoldAndKeepTheirIDs() {
@@ -471,6 +472,8 @@ final class GitHubAccessTests: XCTestCase {
         XCTAssertEqual(say("GitHub in sandboxes"), "GitHub en sandboxes")
         XCTAssertEqual(say("GitHub API only"), "Solo la API de GitHub")
         XCTAssertEqual(say("Git over HTTPS"), "Git por HTTPS")
+        XCTAssertEqual(say("To clone over HTTPS, choose “GitHub Git” for github.com."),
+                       "Para clonar por HTTPS desde github.com, elige «Git en GitHub».")
         XCTAssertEqual(say("Configured"), "Configurado")
         for key in ["%lld sandbox issuers may use a github.com profile.", "Open issuer %@, %@", "May use it",
                     "Not active", "No address", "No Git profile for github.com yet.", "Allow…",

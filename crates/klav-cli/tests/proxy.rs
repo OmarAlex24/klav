@@ -615,7 +615,7 @@ fn the_northflank_preset_shows_and_grants_its_profile() {
         ("railway", "mode (b)"),
         (
             "heroku",
-            "the presets are northflank, maple, anthropic, openai, github",
+            "the presets are northflank, maple, anthropic, openai, github, github-git",
         ),
     ] {
         let refused = person

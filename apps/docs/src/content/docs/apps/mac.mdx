@@ -24,7 +24,9 @@ Opening the guide grants no permissions. A configured issuer means it has access
 
 ### Can my sandbox clone from GitHub?
 
-Open **Get started** or the **List** view in **Sentinel › Sandboxes**. Expand **GitHub in sandboxes** if you haven't added a profile yet. Look for the profile that points to `github.com` and the issuer that starts your sandboxes. If two issuers share a name, compare their IDs. Choose **Open** to review that agent. The **GitHub API** preset points to `api.github.com` and handles API requests.
+Open **Get started** or the **List** view in **Sentinel › Sandboxes**. Expand **GitHub in sandboxes** and look for the profile that points to `github.com`. If it's missing, choose **Allow credential…** and select **GitHub Git** for [Git over HTTPS](/on-the-way/sandboxes/#git-over-https). The **GitHub API** preset handles API requests to `api.github.com`. Use separate vault items if you need both profiles.
+
+Find the issuer that starts your sandboxes. If two issuers share a name, compare their IDs. Choose **Open** to review that agent.
 
 If no issuer has access yet, choose **Allow…** next to the issuer that starts your sandboxes. If there are several Git profiles, select the one your project uses. In the [issuer editor](/on-the-way/sandboxes/#manage-an-issuer-from-the-mac), check the selected profiles and limits, then click **Review the change…**. You can cancel before applying the change.
 
