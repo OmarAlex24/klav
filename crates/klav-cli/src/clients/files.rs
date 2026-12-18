@@ -168,9 +168,67 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> CliResult<()
     result
 }
 
+/// `$KLAV_HOME/client-backups`.
+fn backups_root(home: &Home) -> PathBuf {
+    home.dir().join("client-backups")
+}
+
 /// `$KLAV_HOME/client-backups/<client>`.
 pub(crate) fn backup_dir(home: &Home, client: ClientId) -> PathBuf {
-    home.dir().join("client-backups").join(client.id())
+    backups_root(home).join(client.id())
+}
+
+/// `$KLAV_HOME/client-backups/skills/<skill>-<SHA-256 of the copy's path>`:
+/// the replaced copies of one skill file (ADR 0033 §6). Each copy Klav
+/// manages has its own folder, so copies in different clients' folders,
+/// and different skills, never prune each other. The name is the bundled
+/// skill's and a hex digest, never a part of the path: nothing in the path
+/// can lead out of `client-backups/skills`.
+pub(crate) fn skill_backup_dir(home: &Home, copy: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    backups_root(home).join("skills").join(format!(
+        "{}-{}",
+        crate::skill::for_path(copy).name,
+        crate::skill::sha256(copy.as_os_str().as_bytes())
+    ))
+}
+
+/// Creates `dir` under `$KLAV_HOME/client-backups`, each folder on the way
+/// 0700.
+fn private_backup_dir(home: &Home, dir: &Path) -> CliResult<()> {
+    home.ensure()?;
+    std::fs::create_dir_all(dir)?;
+    let root = backups_root(home);
+    for folder in dir.ancestors().take_while(|d| d.starts_with(&root)) {
+        klav_client::home::set_mode(folder, 0o700)?;
+    }
+    Ok(())
+}
+
+/// A new `<time>-<name>` in `dir` that sorts after every backup there, even
+/// if the clock went back: a new backup is never the oldest one pruned.
+fn next_backup_path(dir: &Path, name: &str, existing: &[PathBuf]) -> PathBuf {
+    let newest = existing
+        .last()
+        .and_then(|p| p.file_name()?.to_str()?.get(..20))
+        .and_then(crate::time::parse_file_stamp);
+    let mut now = crate::time::now_ms().max(newest.map_or(i64::MIN, |t| t + 1));
+    let mut path = dir.join(format!("{}-{name}", crate::time::file_stamp(now)));
+    while path.exists() {
+        now += 1;
+        path = dir.join(format!("{}-{name}", crate::time::file_stamp(now)));
+    }
+    path
+}
+
+/// Removes the oldest backups of `name` in `dir` beyond [`KEEP_BACKUPS`].
+fn prune(dir: &Path, name: &str) {
+    let all = backups_in(dir, name);
+    if all.len() > KEEP_BACKUPS {
+        for old in &all[..all.len() - KEEP_BACKUPS] {
+            let _ = std::fs::remove_file(old);
+        }
+    }
 }
 
 /// Copies the current `bytes` of a client file to its backups
@@ -183,32 +241,53 @@ pub(crate) fn backup(
     name: &str,
     bytes: &[u8],
 ) -> CliResult<PathBuf> {
-    home.ensure()?;
-    let root = home.dir().join("client-backups");
     let dir = backup_dir(home, client);
-    std::fs::create_dir_all(&dir)?;
-    klav_client::home::set_mode(&root, 0o700)?;
-    klav_client::home::set_mode(&dir, 0o700)?;
-    let mut now = crate::time::now_ms();
-    let mut path = dir.join(format!("{}-{name}", crate::time::file_stamp(now)));
-    while path.exists() {
-        now += 1;
-        path = dir.join(format!("{}-{name}", crate::time::file_stamp(now)));
-    }
+    private_backup_dir(home, &dir)?;
+    let path = next_backup_path(&dir, name, &backups_in(&dir, name));
     klav_client::home::write_private(&path, bytes)?;
-    let all = backups(home, client, name);
-    if all.len() > KEEP_BACKUPS {
-        for old in &all[..all.len() - KEEP_BACKUPS] {
-            let _ = std::fs::remove_file(old);
+    prune(&dir, name);
+    Ok(path)
+}
+
+/// Keeps the `bytes` of the skill copy at `copy` that Klav is about to
+/// replace in its own backups ([`skill_backup_dir`], directory 0700, file
+/// 0600, the newest [`KEEP_BACKUPS`]), never in the client's skill folder.
+/// A backup with the same bytes is not written twice: it becomes the newest
+/// one again, so it is not the next one pruned.
+pub(crate) fn backup_skill(home: &Home, copy: &Path, bytes: &[u8]) -> CliResult<PathBuf> {
+    let name = crate::skill::FILE;
+    let dir = skill_backup_dir(home, copy);
+    private_backup_dir(home, &dir)?;
+    let all = backups_in(&dir, name);
+    let same = all
+        .iter()
+        .position(|p| std::fs::read(p).is_ok_and(|b| b == bytes));
+    let path = match same {
+        Some(i) if i + 1 == all.len() => all[i].clone(),
+        Some(i) => {
+            let path = next_backup_path(&dir, name, &all);
+            std::fs::rename(&all[i], &path)?;
+            path
         }
-    }
+        None => {
+            let path = next_backup_path(&dir, name, &all);
+            klav_client::home::write_private(&path, bytes)?;
+            path
+        }
+    };
+    prune(&dir, name);
     Ok(path)
 }
 
 /// The backups of one client file, oldest first.
 pub(crate) fn backups(home: &Home, client: ClientId, name: &str) -> Vec<PathBuf> {
+    backups_in(&backup_dir(home, client), name)
+}
+
+/// The `<time>-<name>` backups in `dir`, oldest first.
+fn backups_in(dir: &Path, name: &str) -> Vec<PathBuf> {
     let suffix = format!("-{name}");
-    let mut found: Vec<PathBuf> = std::fs::read_dir(backup_dir(home, client))
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -264,6 +343,119 @@ mod tests {
         assert_eq!(backups(&home, ClientId::Cursor, "mcp.json").len(), 5);
         assert_eq!(backups(&home, ClientId::Cursor, "other.json").len(), 1);
         assert_eq!(backups(&home, ClientId::Cursor, &replaced).len(), 1);
+    }
+
+    /// The contents of the backups in `dir`, oldest first.
+    fn kept(dir: &Path) -> Vec<Vec<u8>> {
+        backups_in(dir, crate::skill::FILE)
+            .iter()
+            .map(|p| std::fs::read(p).expect("read"))
+            .collect()
+    }
+
+    #[test]
+    fn skill_backups_are_private_rotated_and_never_duplicated() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let home = Home::at(root.path().join("klav"));
+        let copy = root.path().join("home/.claude/skills/klav/SKILL.md");
+        std::fs::create_dir_all(copy.parent().expect("dir")).expect("dir");
+        std::fs::write(&copy, b"mine").expect("copy");
+        let dir = skill_backup_dir(&home, &copy);
+        let skills = home.dir().join("client-backups/skills");
+        assert_eq!(dir.parent(), Some(skills.as_path()));
+
+        let mut paths = Vec::new();
+        for i in 0..7u8 {
+            paths.push(backup_skill(&home, &copy, &[i]).expect("backup"));
+        }
+        assert!(paths.iter().all(|p| p.parent() == Some(dir.as_path())));
+        assert_eq!(kept(&dir), [[2], [3], [4], [5], [6]]);
+        for path in backups_in(&dir, crate::skill::FILE) {
+            assert_eq!(crate::tests_support::mode(&path), 0o600);
+        }
+        for folder in [&dir, &skills, &home.dir().join("client-backups")] {
+            assert_eq!(crate::tests_support::mode(folder), 0o700, "{folder:?}");
+        }
+        // Nothing next to the copy.
+        let next_to_it: Vec<_> = std::fs::read_dir(copy.parent().expect("dir"))
+            .expect("dir")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(next_to_it, ["SKILL.md"]);
+
+        // The newest again: the same file.
+        assert_eq!(backup_skill(&home, &copy, &[6]).expect("backup"), paths[6]);
+        assert_eq!(kept(&dir), [[2], [3], [4], [5], [6]]);
+        // An older one again: moved to the front, not copied.
+        let bumped = backup_skill(&home, &copy, &[3]).expect("backup");
+        assert!(!paths[3].exists());
+        assert_eq!(backups_in(&dir, crate::skill::FILE).last(), Some(&bumped));
+        assert_eq!(kept(&dir), [[2], [4], [5], [6], [3]]);
+        // So a new one prunes the oldest one, not the one just kept.
+        backup_skill(&home, &copy, &[7]).expect("backup");
+        assert_eq!(kept(&dir), [[4], [5], [6], [3], [7]]);
+        assert_eq!(std::fs::read(&bumped).expect("read"), [3]);
+    }
+
+    #[test]
+    fn each_skill_copy_has_its_own_backups() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let home = Home::at(root.path().join("klav"));
+        let skills = home.dir().join("client-backups/skills");
+        let copies = [
+            PathBuf::from("/h/.claude/skills/klav/SKILL.md"),
+            PathBuf::from("/h/.agents/skills/klav/SKILL.md"),
+            PathBuf::from("/h/.claude/skills/klav-migrate/SKILL.md"),
+            PathBuf::from("/h/.claude/skills/klav-setup/SKILL.md"),
+            // A path that tries to lead out of the backups stays in them.
+            PathBuf::from("/h/../../../etc/klav/SKILL.md"),
+            PathBuf::from("../../klav/SKILL.md"),
+        ];
+        let dirs: Vec<PathBuf> = copies.iter().map(|c| skill_backup_dir(&home, c)).collect();
+        for (copy, dir) in copies.iter().zip(&dirs) {
+            assert_eq!(dir.parent(), Some(skills.as_path()), "{copy:?}");
+            let name = dir.file_name().and_then(|n| n.to_str()).expect("name");
+            let (skill, digest) = name.rsplit_once('-').expect("digest");
+            assert_eq!(skill, crate::skill::for_path(copy).name);
+            assert_eq!(digest.len(), 64);
+            assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        let distinct: std::collections::BTreeSet<_> = dirs.iter().collect();
+        assert_eq!(distinct.len(), dirs.len());
+        // The same bytes in every copy, seven times: five in each, apart.
+        for i in 0..7u8 {
+            for copy in &copies {
+                backup_skill(&home, copy, &[i]).expect("backup");
+            }
+        }
+        for dir in &dirs {
+            assert_eq!(kept(dir), [[2], [3], [4], [5], [6]], "{dir:?}");
+        }
+        assert_eq!(std::fs::read_dir(&skills).expect("dir").count(), dirs.len());
+    }
+
+    #[test]
+    fn a_new_backup_sorts_last_even_if_the_clock_went_back() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let home = Home::at(root.path().join("klav"));
+        let copy = Path::new("/h/.claude/skills/klav/SKILL.md");
+        let dir = skill_backup_dir(&home, copy);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let future = dir.join("29991231T235959.998Z-SKILL.md");
+        std::fs::write(&future, b"later").expect("future");
+        let first = backup_skill(&home, copy, b"now").expect("backup");
+        assert_eq!(
+            first.file_name().and_then(|n| n.to_str()),
+            Some("29991231T235959.999Z-SKILL.md")
+        );
+        // Bumping an older one also goes after the newest.
+        let bumped = backup_skill(&home, copy, b"later").expect("backup");
+        assert!(!future.exists());
+        assert_eq!(
+            bumped.file_name().and_then(|n| n.to_str()),
+            Some("30000101T000000.000Z-SKILL.md")
+        );
+        assert_eq!(kept(&dir), [b"now".to_vec(), b"later".to_vec()]);
     }
 
     #[test]

@@ -121,6 +121,10 @@ Todo vive en `$KLAV_HOME`. Por defecto es
   recientes por archivo. **Lleva los secretos de otros programas** tal como
   los tiene el original: no se imprime, no se sincroniza y no entra en la
   bitácora.
+- `client-backups/skills/<skill>-<SHA-256 de la ruta>/` (0700, archivos 0600)
+  guarda la copia de una skill que `klav skill install --replace` reemplazó
+  ([la skill](#la-skill-klav-skill)): una carpeta por copia, las 5 más
+  recientes y sin repetir contenido.
 
 Varias cuentas o varios servidores en la misma máquina: usa un `KLAV_HOME`
 distinto para cada uno.
@@ -1830,8 +1834,14 @@ skill. Van en `<carpeta>/<nombre>/SKILL.md`, con modo 0644.
   como `adoptable`.
 - `install` va por defecto a las carpetas de los clientes instalados (todas las
   skills del binario salvo que se pase `--skill`).
-  - Nunca pisa una copia editada o ajena: `--replace` pone la de Klav y deja
-    la otra al lado como `SKILL.md.mine-<fecha>`.
+  - Nunca pisa una copia editada o ajena: `--replace` pone la de Klav y
+    guarda la otra en
+    `$KLAV_HOME/client-backups/skills/<skill>-<SHA-256 de la ruta>/<fecha>-SKILL.md`
+    (carpeta 0700, archivo 0600), nunca en la carpeta de la skill, donde el
+    cliente la leería. Cada copia (cada cliente y cada skill) tiene su
+    carpeta y conserva las 5 más recientes. Si lo reemplazado es idéntico a
+    algo ya guardado, no se copia otra vez: esa copia pasa a ser la más
+    reciente, y `saved_as` la nombra.
   - `--adopt` registra como de Klav una copia ajena idéntica a una publicada.
   - Claude Desktop no tiene carpeta de skills.
 - `update` reemplaza las copias de Klav sin cambios que son más viejas e

@@ -192,6 +192,8 @@ Before writing, the app (and the CLI with `--dry-run`, or without `--yes` in a t
 ### 6. The skill: inside the binary, versioned, and without overwriting the one the person edited
 > Amendment of 2026-11-06 (E3): the skill stays inside the binary and becomes thin. Everything in this section still holds.
 
+> Amendment of 2026-12-18 (approved by Omar): the copy a replace keeps ("Use the new one", "Replace it (keep a copy)", `klav skill install --replace`) no longer goes next to the file as `SKILL.md.mine-<fecha>`, where it piled up in the client's skill folder. It goes to `$KLAV_HOME/client-backups/skills/<skill>-<SHA-256 of the copy's path>/<fecha>-SKILL.md` (directory 0700, file 0600): one folder per copy, so copies in different clients' folders and different skills never prune each other, and the 5 most recent are kept, as with client settings (§3.6). A copy with the same bytes as one already kept isn't written again: that one becomes the most recent.
+
 - **Version in the *frontmatter*,** with the standard's `metadata` field:
 
   ```yaml
@@ -207,7 +209,7 @@ Before writing, the app (and the CLI with `--dry-run`, or without `--yes` in a t
   - **Equal to what Klav wrote** (same SHA-256) **and older** than the binary's: it is replaced (temporary file and `rename`) and the new SHA-256 is noted.
   - **Different from what Klav wrote: someone edited it.** It isn't touched. The app says "There's a new Klav skill; yours in `~/.claude/skills/klav` has changes", with:
     - "See the changes": a *diff* between the installed one and the new one. The skill carries no secrets, so it can be shown in full;
-    - "Use the new one", which keeps yours as `SKILL.md.mine-<fecha>` next to it;
+    - "Use the new one", which keeps yours as `SKILL.md.mine-<fecha>` next to it (in `client-backups/skills/` since the amendment of 2026-12-18 above);
     - "Keep mine", which doesn't ask again until the next version.
   - **Deleted:** the person removed it. It is noted and not reinstalled on its own. `klav skill status` and the app show it as "removed".
   - **Newer than the binary's** (the app went back to an earlier version): it isn't touched.

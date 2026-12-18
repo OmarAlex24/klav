@@ -283,6 +283,16 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+/// The names in `dir`, sorted.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 const CURSOR_SETTINGS: &str = r#"{
   // servers I use
   "mcpServers": {
@@ -1559,8 +1569,8 @@ fn a_klav_link_is_trusted_only_as_the_apps_and_the_lock_never_hangs() {
 }
 
 /// `klav skill`: install, an edited copy never overwritten, keep-mine,
-/// replace with the old one kept aside, a removed copy not put back by
-/// itself, a copy that is not Klav's, uninstall.
+/// replace with the old one kept in `client-backups/skills`, a removed copy
+/// not put back by itself, a copy that is not Klav's, uninstall.
 #[test]
 fn skill_copies_are_klavs_only_while_unchanged() {
     let mac = Mac::new();
@@ -1659,7 +1669,15 @@ fn skill_copies_are_klavs_only_while_unchanged() {
     let aside = PathBuf::from(replaced["copies"][0]["saved_as"].as_str().expect("saved"));
     assert!(read(&aside).contains("My own rule."));
     assert_eq!(read(&copy), SKILL);
-    std::fs::remove_file(&aside).expect("rm aside");
+    // Kept in Klav's backups, private, never next to the copy: the client
+    // would read a stray file in its skill folder.
+    let skill_backups = mac.device.home.join("client-backups/skills");
+    assert!(aside.starts_with(&skill_backups), "{}", aside.display());
+    assert_eq!(common::mode(&aside), 0o600);
+    assert_eq!(common::mode(aside.parent().expect("bucket")), 0o700);
+    assert_eq!(common::mode(&skill_backups), 0o700);
+    assert_eq!(common::mode(&mac.device.home.join("client-backups")), 0o700);
+    assert_eq!(entries(copy.parent().expect("dir")), ["SKILL.md"]);
 
     // Removed: not put back by `update`, only by `install`.
     std::fs::remove_file(&copy).expect("rm");
@@ -1690,6 +1708,160 @@ fn skill_copies_are_klavs_only_while_unchanged() {
     let out = mac.json(&["skill", "uninstall", "--dir", dir_s, "--json"]);
     assert_eq!(out["copies"][0]["action"], "leave");
     assert_eq!(read(&copy), mine);
+}
+
+/// `klav skill install --replace` keeps what it replaces in
+/// `$KLAV_HOME/client-backups/skills` (ADR 0033 §6, amendment of
+/// 2026-12-18): one folder per skill copy, the newest 5 in each, and the same
+/// bytes never twice. Nothing is left in the client's skill folder.
+#[test]
+fn replaced_skill_copies_rotate_and_deduplicate_in_klavs_backups() {
+    let mac = Mac::new();
+    let claude = mac.home.join(".claude/skills");
+    let agents = mac.home.join(".agents/skills");
+    let claude_s = claude.to_str().expect("utf-8");
+    let agents_s = agents.to_str().expect("utf-8");
+    for dir in [claude_s, agents_s] {
+        mac.json(&["skill", "install", "--dir", dir, "--json"]);
+    }
+    let copy = claude.join("klav/SKILL.md");
+    let skill_backups = mac.device.home.join("client-backups/skills");
+    // Puts `text` in `copy` and has Klav put its own back, keeping `text`.
+    let replace = |copy: &Path, dir: &str, skill: &str, text: &str| -> PathBuf {
+        std::fs::write(copy, text).expect("edit");
+        let out = mac.json(&[
+            "skill",
+            "install",
+            "--dir",
+            dir,
+            "--skill",
+            skill,
+            "--replace",
+            "--json",
+        ]);
+        assert_eq!(out["copies"][0]["action"], "replace", "{out}");
+        assert_eq!(
+            read(copy),
+            if skill == "klav" {
+                SKILL
+            } else {
+                MIGRATE_SKILL
+            }
+        );
+        let saved = PathBuf::from(out["copies"][0]["saved_as"].as_str().expect("saved"));
+        assert_eq!(read(&saved), text);
+        assert_eq!(common::mode(&saved), 0o600);
+        assert!(saved.starts_with(&skill_backups), "{}", saved.display());
+        assert!(
+            saved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("-SKILL.md")),
+            "{}",
+            saved.display()
+        );
+        saved
+    };
+    let backups_of = |saved: &Path| -> Vec<String> {
+        let dir = saved.parent().expect("bucket");
+        entries(dir).iter().map(|n| read(&dir.join(n))).collect()
+    };
+    let mine = |i: usize| format!("{SKILL}\nMy rule number {i}.\n");
+
+    // Seven different edits: the newest five are kept, oldest first.
+    let mut saved = Vec::new();
+    for i in 0..7 {
+        saved.push(replace(&copy, claude_s, "klav", &mine(i)));
+    }
+    let bucket = saved[0].parent().expect("bucket").to_path_buf();
+    assert!(saved.iter().all(|p| p.parent() == Some(bucket.as_path())));
+    assert_eq!(backups_of(&saved[6]), (2..7).map(mine).collect::<Vec<_>>());
+    assert!(!saved[0].exists() && !saved[1].exists());
+    assert_eq!(common::mode(&bucket), 0o700);
+    assert_eq!(common::mode(&skill_backups), 0o700);
+    // No `SKILL.md.mine-*` (nor anything else) next to the copy.
+    assert_eq!(entries(copy.parent().expect("dir")), ["SKILL.md"]);
+
+    // The same edit again: no second file, the newest one is reused.
+    let again = replace(&copy, claude_s, "klav", &mine(6));
+    assert_eq!(again, saved[6]);
+    assert_eq!(entries(&bucket).len(), 5);
+
+    // An older edit already kept: not copied again, but moved to the front,
+    // so the next new edit prunes the one after it instead.
+    let bumped = replace(&copy, claude_s, "klav", &mine(2));
+    assert!(!saved[2].exists());
+    assert_eq!(entries(&bucket).len(), 5);
+    assert_eq!(
+        backups_of(&bumped),
+        [3, 4, 5, 6, 2].map(mine).to_vec(),
+        "{}",
+        bumped.display()
+    );
+    replace(&copy, claude_s, "klav", &mine(7));
+    assert_eq!(backups_of(&bumped), [4, 5, 6, 2, 7].map(mine).to_vec());
+    assert_eq!(read(&bumped), mine(2));
+
+    // Another client's folder and another skill keep their own five, and
+    // filling them never prunes the `klav` copy of `.claude/skills`.
+    let other_copy = agents.join("klav/SKILL.md");
+    let migrate = claude.join("klav-migrate/SKILL.md");
+    let mut other = Vec::new();
+    let mut migrated = Vec::new();
+    for i in 0..6 {
+        other.push(replace(&other_copy, agents_s, "klav", &mine(i)));
+        migrated.push(replace(
+            &migrate,
+            claude_s,
+            "klav-migrate",
+            &format!("{MIGRATE_SKILL}\nMine {i}.\n"),
+        ));
+    }
+    let other_bucket = other[0].parent().expect("bucket");
+    let migrate_bucket = migrated[0].parent().expect("bucket");
+    assert_ne!(other_bucket, bucket.as_path());
+    assert_ne!(migrate_bucket, bucket.as_path());
+    assert_ne!(other_bucket, migrate_bucket);
+    assert_eq!(entries(other_bucket).len(), 5);
+    assert_eq!(entries(migrate_bucket).len(), 5);
+    assert_eq!(backups_of(&bumped), [4, 5, 6, 2, 7].map(mine).to_vec());
+    let name = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .expect("name")
+            .to_owned()
+    };
+    assert!(name(&bucket).starts_with("klav-"), "{}", bucket.display());
+    assert!(
+        name(migrate_bucket).starts_with("klav-migrate-"),
+        "{}",
+        migrate_bucket.display()
+    );
+    assert_eq!(entries(&skill_backups).len(), 3);
+    for dir in [
+        &claude.join("klav"),
+        &claude.join("klav-migrate"),
+        &agents.join("klav"),
+    ] {
+        assert_eq!(entries(dir), ["SKILL.md"], "{}", dir.display());
+    }
+
+    // The human output says where the copy is.
+    std::fs::write(&copy, mine(8)).expect("edit");
+    let out = mac
+        .klav(&[
+            "skill",
+            "install",
+            "--dir",
+            claude_s,
+            "--skill",
+            "klav",
+            "--replace",
+        ])
+        .ok();
+    let shown = format!("{}{}", out.stdout, out.stderr);
+    assert!(shown.contains("client-backups/skills/klav-"), "{shown}");
+    assert!(!shown.contains(".mine-"), "{shown}");
 }
 
 /// Upgrading from an older Klav that only installed `klav/SKILL.md`:

@@ -142,7 +142,7 @@ klav skill uninstall
 klav skill show [name]  # print a bundled skill (`klav`, `klav-migrate` or `klav-setup`)
 ```
 
-Klav never overwrites a copy you edited, and never puts back a copy you removed. The Mac app offers the skills in the last step of "Set up this Mac", and keeps them up to date automatically when it starts.
+Klav never overwrites a copy you edited, and never puts back a copy you removed. If you choose to use Klav's anyway (`klav skill install --replace`, or "Use Klav's (keep a copy)" in the Mac app), Klav keeps a copy of yours under `client-backups/skills/` in your Klav folder, not in the client's skills folder: the five most recent for each copy, without keeping the same text twice. The Mac app offers the skills in the last step of "Set up this Mac", and keeps them up to date automatically when it starts.
 
 ## Klav's rules in a repository
 

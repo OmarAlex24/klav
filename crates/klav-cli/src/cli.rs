@@ -315,8 +315,9 @@ pub(crate) struct SkillInstallArgs {
     /// Show what would change and change nothing.
     #[arg(long)]
     pub(crate) dry_run: bool,
-    /// Replace a copy that is not Klav's, or that someone edited: it is
-    /// kept next to it as `SKILL.md.mine-<time>`.
+    /// Replace a copy that is not Klav's, or that someone edited: a copy of
+    /// it is kept in `$KLAV_HOME/client-backups/skills` (the newest 5 of
+    /// each skill copy, without duplicates), not in the skill's folder.
     #[arg(long, conflicts_with = "adopt")]
     pub(crate) replace: bool,
     /// Keep a copy Klav did not write as Klav's, if it is identical to a

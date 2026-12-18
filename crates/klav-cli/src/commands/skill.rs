@@ -16,7 +16,7 @@ use crate::cli::{
     SkillWhere,
 };
 use crate::clients::registry::Registry;
-use crate::clients::{self, ALL, ClientId, Env};
+use crate::clients::{self, ALL, ClientId, Env, files};
 use crate::context::Ctx;
 use crate::error::{CliError, CliResult, usage};
 use crate::output;
@@ -227,12 +227,12 @@ fn status(ctx: &Ctx, flag: &JsonFlag) -> CliResult<()> {
             CopyState::Older => "`klav skill update` replaces it".to_owned(),
             CopyState::Edited if c.copy.kept_mine.is_some() => "kept as you edited it".to_owned(),
             CopyState::Edited => {
-                "Klav does not overwrite it: `klav skill update --keep-mine` keeps it, `klav skill install --replace` puts Klav's back (yours is kept next to it)".to_owned()
+                "Klav does not overwrite it: `klav skill update --keep-mine` keeps it, `klav skill install --replace` puts Klav's back (yours is kept in `$KLAV_HOME/client-backups/skills`)".to_owned()
             }
             CopyState::Unmanaged if c.copy.adoptable => {
                 "it is a skill Klav published: `klav skill install --adopt` lets Klav keep it up to date".to_owned()
             }
-            CopyState::Unmanaged => "Klav leaves it: `klav skill install --replace` puts Klav's there (that one is kept next to it)".to_owned(),
+            CopyState::Unmanaged => "Klav leaves it: `klav skill install --replace` puts Klav's there (that one is kept in `$KLAV_HOME/client-backups/skills`)".to_owned(),
             CopyState::Removed => "Klav does not put it back by itself: `klav skill install` does".to_owned(),
             CopyState::Current | CopyState::Newer => continue,
         };
@@ -256,7 +256,8 @@ struct Step {
     action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<CopyState>,
-    /// Where the copy that was there is kept.
+    /// Where the copy that was there is kept: a backup in
+    /// `$KLAV_HOME/client-backups/skills`, never in the skill's folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     saved_as: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,7 +310,7 @@ fn show_steps(steps: &[Step], json: bool, dry_run: bool) -> CliResult<()> {
             s.path.display(),
             s.saved_as
                 .as_ref()
-                .map(|p| format!(" (the old one is in {})", p.display()))
+                .map(|p| format!(" (a copy of the old one is in {})", p.display()))
                 .unwrap_or_default(),
             s.note
                 .as_ref()
@@ -349,15 +350,12 @@ fn places(
     Ok(out.into_iter().collect())
 }
 
-/// `SKILL.md.mine-<time>` next to `path`, with what `path` has now.
-fn keep_aside(path: &Path) -> CliResult<PathBuf> {
-    let aside = path.with_file_name(format!(
-        "{}.mine-{}",
-        skill::FILE,
-        crate::time::file_stamp(crate::time::now_ms())
-    ));
-    std::fs::copy(path, &aside).map_err(|e| CliError::Other(format!("{}: {e}", path.display())))?;
-    Ok(aside)
+/// Keeps what `path` has now in `$KLAV_HOME/client-backups/skills`, never
+/// in the client's skill folder (ADR 0033 §6).
+fn keep_aside(ctx: &Ctx, path: &Path) -> CliResult<PathBuf> {
+    let bytes =
+        std::fs::read(path).map_err(|e| CliError::Other(format!("{}: {e}", path.display())))?;
+    files::backup_skill(&ctx.home, path, &bytes)
 }
 
 fn install(ctx: &Ctx, args: &SkillInstallArgs) -> CliResult<()> {
@@ -401,17 +399,17 @@ fn install(ctx: &Ctx, args: &SkillInstallArgs) -> CliResult<()> {
                         Step::new(path, "adopt", copy.as_ref())
                     } else {
                         Step::new(path, "leave", copy.as_ref()).note(
-                            "it is not a skill Klav published, so Klav does not adopt it (`--replace` puts Klav's there and keeps it next to it)",
+                            "it is not a skill Klav published, so Klav does not adopt it (`--replace` puts Klav's there and keeps a copy of it in `$KLAV_HOME/client-backups/skills`)",
                         )
                     }
                 }
                 Some(CopyState::Edited) => Step::new(path, "leave", copy.as_ref())
-                    .note("it was edited: Klav does not overwrite it (`--replace` does, keeping yours next to it)"),
+                    .note("it was edited: Klav does not overwrite it (`--replace` does, keeping a copy of yours in `$KLAV_HOME/client-backups/skills`)"),
                 Some(CopyState::Unmanaged) => Step::new(path, "leave", copy.as_ref()).note(
                     if copy.as_ref().is_some_and(|c| c.adoptable) {
                         "it is not Klav's: `--adopt` keeps it as Klav's, `--replace` puts Klav's there"
                     } else {
-                        "it is not Klav's: `--replace` puts Klav's there and keeps it next to it"
+                        "it is not Klav's: `--replace` puts Klav's there and keeps a copy of it in `$KLAV_HOME/client-backups/skills`"
                     },
                 ),
             };
@@ -431,7 +429,7 @@ fn install(ctx: &Ctx, args: &SkillInstallArgs) -> CliResult<()> {
                     copy.as_ref().map(|c| c.state),
                     Some(CopyState::Edited | CopyState::Unmanaged)
                 ) {
-                    step.saved_as = Some(keep_aside(&step.path)?);
+                    step.saved_as = Some(keep_aside(ctx, &step.path)?);
                 }
                 skill::write(&step.path, &mut registry)?;
             }
@@ -534,7 +532,7 @@ fn update(ctx: &Ctx, args: &SkillUpdateArgs) -> CliResult<()> {
                 Step::new(path, "leave", Some(&copy)).note("you kept your edited copy")
             }
             CopyState::Edited => Step::new(path, "leave", Some(&copy)).note(
-                "it was edited: Klav does not overwrite it (`--keep-mine` keeps it; `klav skill install --replace` puts Klav's back, keeping yours next to it)",
+                "it was edited: Klav does not overwrite it (`--keep-mine` keeps it; `klav skill install --replace` puts Klav's back, keeping a copy of yours in `$KLAV_HOME/client-backups/skills`)",
             ),
             CopyState::Removed => Step::new(path, "leave", Some(&copy))
                 .note("it was removed: Klav does not put it back by itself (`klav skill install` does)"),

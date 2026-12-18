@@ -50,6 +50,29 @@ pub(crate) fn file_stamp(ms: i64) -> String {
     )
 }
 
+/// The milliseconds a [`file_stamp`] stands for, `None` if `stamp` is not
+/// one.
+pub(crate) fn parse_file_stamp(stamp: &str) -> Option<i64> {
+    let b = stamp.as_bytes();
+    if !stamp.is_ascii() || b.len() != 20 || b[8] != b'T' || b[15] != b'.' || b[19] != b'Z' {
+        return None;
+    }
+    let digits = |from: usize, to: usize, min: i64, max: i64| {
+        let text = &stamp[from..to];
+        text.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| number(text, min, max))
+            .flatten()
+    };
+    let days = days_from_civil(
+        digits(0, 4, 0, 9999)?,
+        digits(4, 6, 1, 12)?,
+        digits(6, 8, 1, 31)?,
+    );
+    let secs = (digits(9, 11, 0, 23)? * 60 + digits(11, 13, 0, 59)?) * 60 + digits(13, 15, 0, 59)?;
+    Some(days * DAY_MS + secs * 1000 + digits(16, 19, 0, 999)?)
+}
+
 /// `2026-11-02 14:30:05Z`.
 pub(crate) fn format_utc(ms: i64) -> String {
     let days = ms.div_euclid(DAY_MS);
@@ -147,5 +170,24 @@ mod tests {
         assert!((now_ms() - ago - 3_600_000).abs() < 5_000);
         assert!(parse_when("2026-13-01", false).is_err());
         assert!(parse_when("yesterday", false).is_err());
+    }
+
+    #[test]
+    fn file_stamps_round_trip() {
+        for ms in [0, 1, DAY_MS - 1, 1_766_059_810_123, now_ms()] {
+            assert_eq!(parse_file_stamp(&file_stamp(ms)), Some(ms), "{ms}");
+        }
+        for bad in [
+            "",
+            "20261218T101010.123",
+            "20261218T101010.123Z-",
+            "20261318T101010.123Z",
+            "2026121xT101010.123Z",
+            "+0261218T101010.123Z",
+            "20261218 101010.123Z",
+            "2026121éT10101.123Z",
+        ] {
+            assert_eq!(parse_file_stamp(bad), None, "{bad:?}");
+        }
     }
 }
