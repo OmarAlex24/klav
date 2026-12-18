@@ -205,7 +205,7 @@ extension MacModel {
             }
             let id = UUID(), mark = self[keyPath: cache].mark, started = Date()
             let task = Task { @MainActor [weak self] in
-                let result = await Task.detached(priority: priority) { Result { try fetch() } }.value
+                let result = await EngineQueue.value(priority: priority) { Result { try fetch() } }
                 guard let self else { return }
                 // Before the callers waiting on it resume: they see it done.
                 defer { if self.paneReads[read]?.id == id { self.paneReads[read] = nil } }

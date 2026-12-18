@@ -132,7 +132,7 @@ extension MacModel {
     /// The proxy on this Mac, read again (a unix socket: cheap).
     func loadLocalProxy() async {
         let engine = engine
-        let state = await Task.detached(priority: .userInitiated) { engine.localProxy() }.value
+        let state = await EngineQueue.value { engine.localProxy() }
         localProxy = state
     }
 

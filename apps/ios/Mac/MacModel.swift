@@ -749,12 +749,13 @@ final class MacModel: ObservableObject, RequestsModel {
 
     // MARK: Engine calls
 
-    /// Runs `body` on a background thread; reads nobody waits on go at
-    /// `.utility`.
+    /// Runs `body` on an engine queue, never on Swift's cooperative pool
+    /// (`EngineQueue`); reads nobody waits on go at `.utility`, on the
+    /// background queue.
     func run<T: Sendable>(priority: TaskPriority = .userInitiated,
                           _ body: @escaping @Sendable (MacEngine) throws -> T) async throws -> T {
         let engine = engine
-        return try await Task.detached(priority: priority) { try body(engine) }.value
+        return try await EngineQueue.run(priority: priority) { try body(engine) }
     }
 
     // MARK: State
@@ -791,13 +792,13 @@ final class MacModel: ObservableObject, RequestsModel {
         guard activityThrottle.shouldSend(at: now, unlocked: phase == .unlocked, appActive: appActive,
                                           idleLockSecs: info?.idleLockSecs ?? 0) else { return }
         let engine = engine
-        Task.detached(priority: .utility) { _ = try? engine.noteActivity() }
+        EngineQueue.background.async { _ = try? engine.noteActivity() }
     }
 
     func refresh() {
         Task {
             let asked = Date()
-            let info = await Task.detached(priority: .utility) { [engine] in engine.status() }.value
+            let info = await EngineQueue.value(priority: .utility) { [engine] in engine.status() }
             apply(info, askedAt: asked)
         }
     }
@@ -1068,41 +1069,56 @@ final class MacModel: ObservableObject, RequestsModel {
             }
             // The vault's own list first: it is local, these are not.
             _ = await listRead?.value
-            do {
-                // One listing at a time, and no more once a task decision
-                // is under way, even on older daemons. The read after the
-                // decision lists them all again.
-                guard epoch == requestsEpoch, taskDecisions.isEmpty else { return }
-                let secretReqs = (try? await run { try $0.secretRequests() }) ?? []
-                guard epoch == requestsEpoch, taskDecisions.isEmpty else { return }
-                let approvals = try await run { try $0.approvals() }
-                guard epoch == requestsEpoch, taskDecisions.isEmpty else { return }
-                let agents = try await run { try $0.agents() }
-                guard epoch == requestsEpoch, taskDecisions.isEmpty else { return }
-                let tasks = try await run { try $0.tasks() }
-                // Locked or another account meanwhile: none of it shows.
-                guard epoch == requestsEpoch else { return }
-                self.approvals = approvals
-                // The account's credential proxy is never approved with
-                // whole projects (klavd refuses it, ADR 0036 §2), and Klav
-                // Cloud's has no words to compare: its first credential,
-                // allowed from Sentinel › Credentials, approves it. Every
-                // other pending agent is a registration, as before.
-                registrations = Self.registrations(in: agents)
-                knownAgents = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                noteAgents(agents)
-                // Read before a task decided here: the read that follows
-                // that decision shows the tasks.
-                if landed == decisionsLanded {
-                    self.tasks = tasks
-                    let live = Set(tasks.map(\.id))
-                    taskEdits = taskEdits.filter { live.contains($0.key) }
+            // No listing once a task decision is under way, even on older
+            // daemons: the read after the decision lists them all again.
+            guard epoch == requestsEpoch, taskDecisions.isEmpty else { return }
+            // The four lists at once, each shown as it lands: a slow one
+            // never holds up the others (the slow-network regression of
+            // 2026-12-18). Polls nobody waits on: the background queue.
+            let engine = engine
+            var locked = false, failed = false
+            await withTaskGroup(of: RequestsList.self) { group in
+                group.addTask { .secretRequests(await RequestsList.read(engine) { try $0.secretRequests() }) }
+                group.addTask { .approvals(await RequestsList.read(engine) { try $0.approvals() }) }
+                group.addTask { .agents(await RequestsList.read(engine) { try $0.agents() }) }
+                group.addTask { .tasks(await RequestsList.read(engine) { try $0.tasks() }) }
+                for await list in group {
+                    // Locked or another account meanwhile: none of it shows.
+                    guard epoch == requestsEpoch else { continue }
+                    switch list {
+                    case .secretRequests(let read):
+                        // An older klavd without secret requests: none.
+                        self.secretRequests = ((try? read.get()) ?? []).filter { $0.status == "pending" }
+                    case .approvals(.success(let approvals)):
+                        self.approvals = approvals
+                    case .agents(.success(let agents)):
+                        // The account's credential proxy is never approved
+                        // with whole projects (klavd refuses it, ADR 0036
+                        // §2), and Klav Cloud's has no words to compare:
+                        // its first credential, allowed from Sentinel ›
+                        // Credentials, approves it. Every other pending
+                        // agent is a registration, as before.
+                        registrations = Self.registrations(in: agents)
+                        knownAgents = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                        noteAgents(agents)
+                    case .tasks(.success(let tasks)):
+                        // Read before a task decided here: the read that
+                        // follows that decision shows the tasks.
+                        if landed == decisionsLanded {
+                            self.tasks = tasks
+                            let live = Set(tasks.map(\.id))
+                            taskEdits = taskEdits.filter { live.contains($0.key) }
+                        }
+                    case .approvals(.failure(let error)), .agents(.failure(let error)), .tasks(.failure(let error)):
+                        if Self.isLocked(error) { locked = true } else { failed = true }
+                        continue
+                    }
+                    notifyNew()
                 }
-                self.secretRequests = secretReqs.filter { $0.status == "pending" }
-                notifyNew()
-            } catch KlavError.Locked {
+            }
+            if locked {
                 refresh()
-            } catch {
+            } else if failed {
                 macLog.info("requests failed")
             }
         }
@@ -1188,7 +1204,7 @@ final class MacModel: ObservableObject, RequestsModel {
             forgetVaultSnapshot()
             forgetPaneCaches()
             let asked = Date()
-            let info = await Task.detached(priority: .utility) { [engine] in engine.status() }.value
+            let info = await EngineQueue.value(priority: .utility) { [engine] in engine.status() }
             apply(info, askedAt: asked)
             lockAsked = false
             if phase == .unlocked { paneEpoch += 1 }
@@ -1290,7 +1306,7 @@ final class MacModel: ObservableObject, RequestsModel {
         do {
             try await run { try $0.deleteThisCopy(discardUnsent: discardUnsent) }
         } catch {
-            let running = await Task.detached(priority: .userInitiated) { [engine] in engine.status().running }.value
+            let running = await EngineQueue.value { [engine] in engine.status().running }
             if !running { await restart() }
             refresh()
             throw error
@@ -2114,6 +2130,24 @@ final class MacModel: ObservableObject, RequestsModel {
         let center = UNUserNotificationCenter.current()
         for notice in shown {
             center.add(UNNotificationRequest(identifier: notice.id, content: RequestNotices.content(notice), trigger: nil))
+        }
+    }
+}
+
+/// One list of «Requests», as it lands (`MacModel.loadRequests`).
+enum RequestsList: Sendable {
+    case secretRequests(Result<[SecretRequestItem], Error>)
+    case approvals(Result<[ApprovalItem], Error>)
+    case agents(Result<[AgentItem], Error>)
+    case tasks(Result<[TaskItem], Error>)
+
+    /// One listing on the background queue: nobody waits on a poll.
+    static func read<T: Sendable>(_ engine: MacEngine,
+                                  _ body: @escaping @Sendable (MacEngine) throws -> T) async -> Result<T, Error> {
+        do {
+            return .success(try await EngineQueue.run(priority: .utility) { try body(engine) })
+        } catch {
+            return .failure(error)
         }
     }
 }

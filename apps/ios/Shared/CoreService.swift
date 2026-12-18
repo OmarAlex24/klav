@@ -11,16 +11,18 @@ final class CoreService: @unchecked Sendable {
         keystore = Keystores.platform()
     }
 
-    /// Runs `body` on a background thread and re-protects the files it may
-    /// have written.
+    /// Runs `body` on an engine queue, never on Swift's cooperative pool
+    /// (`EngineQueue`), and re-protects the files it may have written.
+    /// Polls nobody waits on go at `.utility`, on the background queue.
     @discardableResult
-    func run<T: Sendable>(_ body: @escaping @Sendable (KlavCore, PlatformKeystore) throws -> T) async throws -> T {
+    func run<T: Sendable>(priority: TaskPriority = .userInitiated,
+                          _ body: @escaping @Sendable (KlavCore, PlatformKeystore) throws -> T) async throws -> T {
         let core = core
         let keystore = keystore
-        return try await Task.detached(priority: .userInitiated) {
+        return try await EngineQueue.run(priority: priority) {
             defer { KlavHome.protect() }
             return try body(core, keystore)
-        }.value
+        }
     }
 }
 

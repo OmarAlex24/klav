@@ -440,7 +440,9 @@ struct WhoUsedIt: View {
         guard let service = model.service, !model.readOnly else { return }
         let id = itemId
         do {
-            let activity = try await service.run { core, _ in try core.itemActivity(item: id) }
+            // The log can take long on a slow link: the background queue,
+            // so search, copy and reveal never queue behind it.
+            let activity = try await service.run(priority: .utility) { core, _ in try core.itemActivity(item: id) }
             if Task.isCancelled { return }
             uses = activity.uses
             problem = nil
