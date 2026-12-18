@@ -361,13 +361,16 @@ final class AppModel: ObservableObject {
         transition(to: .unlocked)
         generation += 1
         showIncoming()
+        // The requests read the server themselves: they do not wait for
+        // the sync, the site offer or push (the slow-network regression of
+        // 2026-12-18).
+        Task { await loadRequests() }
         Task {
             await refreshAutofill()
             await sync()
             await readSiteOffer()
             await Push.prepare()
             await registerPush()
-            await loadRequests()
         }
     }
 
@@ -882,76 +885,101 @@ final class AppModel: ObservableObject {
     // MARK: Agents' requests
 
     /// Re-reads the pending requests and the tasks. A failed read keeps
-    /// the last list.
+    /// the last list. The lists are read at once and each shows as it
+    /// lands: a slow one never holds up the others (the slow-network
+    /// regression of 2026-12-18).
     func loadRequests() async {
         guard let service, phase == .unlocked, !readOnly else { return }
         let epoch = requestsEpoch
-        var loaded = true
-        var listed: [DevAgentInfo]?
-        do {
-            let (pending, agents) = try await service.run { core, _ in
-                (try core.approvals(), try core.devAgents())
+        // No task listing once a decision is under way: the read after it
+        // lists them all again.
+        let readsTasks = taskDecisions.isEmpty
+        let landed = decisionsLanded
+        var loaded = readsTasks
+        var locked = false
+        var pending: [ApprovalItem]?, listed: [DevAgentInfo]?, agentsSettled = 0
+        await withTaskGroup(of: RequestsList.self) { group in
+            group.addTask { .approvals(await RequestsList.read(service) { try $0.approvals() }) }
+            group.addTask { .agents(await RequestsList.read(service) { try $0.devAgents() }) }
+            if readsTasks {
+                group.addTask { .tasks(await RequestsList.read(service) { try $0.tasks() }) }
             }
-            // Locked while the server answered: show nothing of it.
-            guard epoch == requestsEpoch, phase == .unlocked else { return }
-            received(approvals: pending, agents: agents.map(\.agent))
-            listed = agents
-        } catch KlavError.Locked {
-            guard epoch == requestsEpoch else { return }
+            // Secret requests (ADR 0046): apart, so older servers do not
+            // hide approvals and tasks.
+            group.addTask { .secretRequests(await RequestsList.read(service) { try $0.secretRequests() }) }
+            for await list in group {
+                // Locked while the server answered: show nothing of it.
+                guard epoch == requestsEpoch, phase == .unlocked, !locked else { continue }
+                switch list {
+                case .approvals(.success(let read)):
+                    pending = read
+                    agentsSettled += 1
+                case .agents(.success(let read)):
+                    listed = read
+                    agentsSettled += 1
+                case .approvals(.failure(let error)), .agents(.failure(let error)):
+                    if Self.isLocked(error) { locked = true; continue }
+                    loaded = false
+                    agentsSettled += 1
+                    appLog.error("requests: \(describe(error), privacy: .private)")
+                case .tasks(.success(let list)):
+                    if landed == decisionsLanded { showTasks(list) }
+                case .tasks(.failure(let error)):
+                    if Self.isLocked(error) { locked = true; continue }
+                    loaded = false
+                    appLog.error("tasks: \(describe(error), privacy: .private)")
+                case .secretRequests(.success(let list)):
+                    let now = Int64(Date().timeIntervalSince1970 * 1000)
+                    let live = list.filter { $0.status == "pending" && $0.expiresAt > now }
+                    if live != secretRequests { secretRequests = live }
+                case .secretRequests(.failure(let error)):
+                    if Self.isLocked(error) { locked = true; continue }
+                    appLog.error("secret requests: \(describe(error), privacy: .private)")
+                }
+                // Both halves of the agents' list are in: show them, then
+                // this iPhone's own pauses and revocations, as before.
+                if agentsSettled == 2 {
+                    agentsSettled = 0
+                    if let pending, let listed {
+                        received(approvals: pending, agents: listed.map(\.agent))
+                    } else {
+                        loaded = false
+                        listed = nil
+                    }
+                    if await showPauses(listed: listed, epoch: epoch) == false { locked = true; continue }
+                    guard epoch == requestsEpoch else { continue }
+                    await loadRevocations()
+                }
+            }
+        }
+        guard epoch == requestsEpoch else { return }
+        if locked {
             lock()
             return
-        } catch {
-            loaded = false
-            appLog.error("requests: \(describe(error), privacy: .private)")
         }
-        // The pauses are this iPhone's, not the server's: re-read them also
-        // when the server didn't answer, so an ended pause leaves the screen.
+        if loaded { settleRoute() }
+    }
+
+    /// The pauses are this iPhone's, not the server's: re-read also when
+    /// the server didn't answer, so an ended pause leaves the screen.
+    /// `false` when Klav turned out locked.
+    private func showPauses(listed: [DevAgentInfo]?, epoch: Int) async -> Bool {
+        guard let service else { return true }
         do {
             let paused = try await service.run { core, _ in try core.agentsPaused() }
-            guard epoch == requestsEpoch, phase == .unlocked else { return }
+            guard epoch == requestsEpoch, phase == .unlocked else { return true }
             if let listed { received(agents: listed, pauses: paused) } else { keep(paused) }
         } catch KlavError.Locked {
-            guard epoch == requestsEpoch else { return }
-            lock()
-            return
+            return false
         } catch {
             appLog.error("pauses: \(describe(error), privacy: .private)")
         }
-        // This iPhone's own record: also offline, and it may resume a key
-        // change after the unlock.
-        guard epoch == requestsEpoch else { return }
-        await loadRevocations()
-        guard epoch == requestsEpoch, taskDecisions.isEmpty else { return }
-        // Apart: a server without tasks must not hide the approvals.
-        do {
-            let landed = decisionsLanded
-            let list = try await service.run { core, _ in try core.tasks() }
-            guard epoch == requestsEpoch, phase == .unlocked else { return }
-            if landed == decisionsLanded { showTasks(list) }
-        } catch KlavError.Locked {
-            guard epoch == requestsEpoch else { return }
-            lock()
-            return
-        } catch {
-            loaded = false
-            appLog.error("tasks: \(describe(error), privacy: .private)")
-        }
-        // Secret requests (ADR 0046): separate so older servers do not hide approvals/tasks.
-        do {
-            let list = try await service.run { core, _ in try core.secretRequests() }
-            guard epoch == requestsEpoch, phase == .unlocked else { return }
-            let now = Int64(Date().timeIntervalSince1970 * 1000)
-            let pending = list.filter { $0.status == "pending" && $0.expiresAt > now }
-            if pending != secretRequests { secretRequests = pending }
-        } catch KlavError.Locked {
-            guard epoch == requestsEpoch else { return }
-            lock()
-            return
-        } catch {
-            appLog.error("secret requests: \(describe(error), privacy: .private)")
-        }
-        guard epoch == requestsEpoch else { return }
-        if loaded { settleRoute() }
+        return true
+    }
+
+    nonisolated private static func isLocked(_ error: Error) -> Bool {
+        guard let error = error as? KlavError, case .Locked = error else { return false }
+        return true
     }
 
     /// Pending requests still to decide, agents still waiting to join, and
@@ -1539,13 +1567,14 @@ final class AppModel: ObservableObject {
             }
             refreshBiometrics()
             if phase == .unlocked {
+                // The requests do not wait for the sync either.
+                Task { await loadRequests() }
                 Task {
                     // Back from iOS Settings: maybe Klav was turned on.
                     await refreshAutofill()
                     await sync()
                     // Back from Safari: maybe AutoFill left a site to add.
                     await readSiteOffer()
-                    await loadRequests()
                 }
             }
         case .inactive:
@@ -1558,6 +1587,24 @@ final class AppModel: ObservableObject {
             if preferences.autoLock == .immediately, phase == .unlocked { lock(note: AutoLock.immediately.lockNote) }
         @unknown default:
             break
+        }
+    }
+}
+
+/// One list of the phone's «Requests», as it lands (`AppModel.loadRequests`).
+private enum RequestsList: Sendable {
+    case approvals(Result<[ApprovalItem], Error>)
+    case agents(Result<[DevAgentInfo], Error>)
+    case tasks(Result<[TaskItem], Error>)
+    case secretRequests(Result<[SecretRequestItem], Error>)
+
+    /// One listing on the background queue: nobody waits on a poll.
+    static func read<T: Sendable>(_ service: CoreService,
+                                  _ body: @escaping @Sendable (KlavCore) throws -> T) async -> Result<T, Error> {
+        do {
+            return .success(try await service.run(priority: .utility) { core, _ in try body(core) })
+        } catch {
+            return .failure(error)
         }
     }
 }

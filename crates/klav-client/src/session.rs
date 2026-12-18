@@ -681,9 +681,10 @@ pub struct Unlocked {
     /// Serializes audit-chain verifications: they download the chain and
     /// post its head, so two read-only sandbox views must not interleave.
     pub(crate) audit_verify: tokio::sync::Mutex<()>,
-    /// Warnings found by read-only audit work. A later mutable sync folds
-    /// them into `warnings`; keeping them apart is what lets that work run
-    /// under klavd's shared read hold.
+    /// Warnings found by read-only audit work. [`Self::warnings`] shows
+    /// them at once, and a later mutable sync folds them into `warnings`;
+    /// keeping them apart is what lets that work run under klavd's and the
+    /// apps' shared hold.
     pub(crate) delayed_warnings: std::sync::Mutex<Vec<String>>,
     /// An environment being created protected: not in this device's view
     /// yet, but its grants must already name it (ADR 0032 §4.3).
@@ -827,9 +828,20 @@ impl Unlocked {
     }
 
     /// Problems found while decrypting the cache (entries that failed to
-    /// open are skipped, never shown half-decrypted).
-    pub fn warnings(&self) -> &[String] {
-        &self.warnings
+    /// open are skipped, never shown half-decrypted), and those read-only
+    /// work found since the last sync, which folds them in: the audit log's
+    /// views run under klavd's and the apps' shared hold, and what they
+    /// notice (a copy of the chain that does not open) shows at once.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut all = self.warnings.clone();
+        all.extend(
+            self.delayed_warnings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .cloned(),
+        );
+        all
     }
 
     /// Highest revision applied per vault.
@@ -1062,12 +1074,29 @@ impl Unlocked {
     /// about to expire: refresh it first ([`Unlocked::refresh_session`]).
     pub fn sync_plan(&self) -> Option<SyncPlan> {
         let (api, access) = self.bearer()?;
-        Some(SyncPlan {
+        Some(self.plan_with(api, access))
+    }
+
+    /// [`Self::sync_plan`], refreshing an access token about to expire
+    /// first, as any request does ([`Self::authed`]): the refresh owns no
+    /// vault state, so klavd and the apps run it under their shared hold. A
+    /// token just refreshed is used even within the refresh margin (an
+    /// access token that lives less than the margin plans too).
+    pub async fn sync_plan_refreshed(&self) -> ClientResult<SyncPlan> {
+        if let Some(plan) = self.sync_plan() {
+            return Ok(plan);
+        }
+        self.refresh_session().await?;
+        Ok(self.plan_with(self.api.clone(), self.tokens().access.clone()))
+    }
+
+    fn plan_with(&self, api: Api, access: zeroize::Zeroizing<String>) -> SyncPlan {
+        SyncPlan {
             api,
             access,
             generation: self.generation(),
             revisions: sync::revisions(&self.cache),
-        })
+        }
     }
 
     /// The server and the access token, for a request made without the

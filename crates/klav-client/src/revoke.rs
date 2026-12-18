@@ -738,7 +738,7 @@ impl Unlocked {
     /// ([`Self::projects_held`]): the grant's and every project the log
     /// says the account granted it, so the sheet shows what the key change
     /// covers.
-    pub async fn agent_exposure(&mut self, id: AgentId) -> ClientResult<Exposure> {
+    pub async fn agent_exposure(&self, id: AgentId) -> ClientResult<Exposure> {
         let info = self.agent_info(id).await?;
         let view = self.view_lenient(info.clone());
         let mut warnings = Vec::new();
@@ -770,7 +770,7 @@ impl Unlocked {
     }
 
     /// [`Self::agent_exposure`] of `view`, with the log.
-    async fn exposure_of(&mut self, view: AgentView) -> ClientResult<Exposure> {
+    async fn exposure_of(&self, view: AgentView) -> ClientResult<Exposure> {
         let id = view.id;
         let lines = self
             .audit_log(&LogFilter {
@@ -1923,11 +1923,7 @@ impl Unlocked {
     /// Every `agent.granted` of `id` in the account's log whose account
     /// signature checks out here (the log views do not check signatures,
     /// ADR 0033 §8.4): their projects and versions.
-    async fn log_grants(
-        &mut self,
-        id: AgentId,
-        public: &PublicIdentity,
-    ) -> ClientResult<LogGrants> {
+    async fn log_grants(&self, id: AgentId, public: &PublicIdentity) -> ClientResult<LogGrants> {
         let entries = self.audit_entries().await?;
         let mut out = LogGrants::default();
         for entry in entries
@@ -1967,7 +1963,7 @@ impl Unlocked {
     /// T189). No project is left out because its key may have changed
     /// since: in doubt, it changes again.
     async fn projects_held(
-        &mut self,
+        &self,
         info: &AgentInfo,
         view: &AgentView,
         with_log: bool,

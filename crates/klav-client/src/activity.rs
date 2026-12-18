@@ -150,7 +150,7 @@ impl Unlocked {
     /// «Who used it» for an item (reference, title or ID; the ID also
     /// finds one this device no longer has): every event an agent wrote
     /// about it, newest first, with how it went.
-    pub async fn item_activity(&mut self, item: &str) -> ClientResult<ItemActivity> {
+    pub async fn item_activity(&self, item: &str) -> ClientResult<ItemActivity> {
         let item_id = match item.trim().parse::<ItemId>() {
             Ok(id) => id,
             Err(_) => self.find_item(item)?.item,

@@ -42,7 +42,9 @@ struct WhoUsedIt: View {
 
     private func load() async {
         let id = itemId
-        if let activity = try? await model.run({ try $0.itemActivity(item: id) }) {
+        // The log can take long on a slow link: the background queue, so
+        // search, copy and reveal never queue behind it.
+        if let activity = try? await model.run(priority: .utility, { try $0.itemActivity(item: id) }) {
             uses = activity.uses
         }
         loaded = true

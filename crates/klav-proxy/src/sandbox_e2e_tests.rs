@@ -203,7 +203,7 @@ fn refused(e: SandboxError) -> String {
 async fn an_issuer_starts_lists_and_stops_its_sandboxes() {
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
-    let (mut ana, proxy, mut t3) = setup(&server, &dir).await;
+    let (ana, proxy, mut t3) = setup(&server, &dir).await;
     // The key the proxy registered with, which the person paired.
     let proxy_public =
         PublicIdentity::decode(proxy.config().public_identity.as_bytes()).expect("identity");
@@ -562,7 +562,7 @@ async fn a_sandbox_the_proxy_cannot_keep_is_never_handed_out_or_lost() {
     use std::os::unix::fs::PermissionsExt;
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
-    let (mut ana, proxy, mut t3) = setup(&server, &dir).await;
+    let (ana, proxy, mut t3) = setup(&server, &dir).await;
     let stores = dir.path().join("stores");
     std::fs::create_dir(&stores).expect("dir");
     let clock = Arc::new(Manual(AtomicI64::new(real_now())));
@@ -701,7 +701,7 @@ async fn issuers_see_and_stop_only_their_own_and_max_live_holds_at_once() {
 async fn a_start_the_server_may_have_logged_is_ended_once_it_is_back() {
     let mut server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
-    let (mut ana, proxy, t3) = setup(&server, &dir).await;
+    let (ana, proxy, t3) = setup(&server, &dir).await;
     let clock = Arc::new(Manual(AtomicI64::new(real_now())));
     let store = dir.path().join("store.json");
     let (state, port) = serve(proxy, clock, store.clone()).await;

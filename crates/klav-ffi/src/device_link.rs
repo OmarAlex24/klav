@@ -254,7 +254,7 @@ impl KlavCore {
 
     /// Devices of the account, including QR provenance.
     pub fn devices(&self) -> KlavResult<Vec<DeviceInfo>> {
-        self.with(|u| {
+        self.polling(|u| {
             let list = self.runtime.block_on(u.devices())?;
             Ok(list
                 .devices

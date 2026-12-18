@@ -52,6 +52,7 @@ mod environments;
 mod error;
 mod grants;
 mod health;
+mod hold;
 mod hosted;
 mod import;
 #[cfg(feature = "daemon")]
@@ -334,13 +335,15 @@ pub fn site_relation(host: String, urls: Vec<String>) -> Option<SiteRelation> {
 pub struct KlavCore {
     home: Home,
     runtime: tokio::runtime::Runtime,
-    /// The unlocked account while no call is using it. Held only for an
-    /// instant: a call takes the account out for its duration (network
-    /// included), so `status()` and `lock()` never wait for a sync that
-    /// hangs.
-    unlocked: Mutex<Option<Unlocked>>,
-    /// Serialises the calls that use the account.
-    calls: Mutex<()>,
+    /// The unlocked account, shared by the calls that use it ([`Session`]).
+    /// Held only for an instant: a call clones the session out for its
+    /// duration (network included), so `status()` and `lock()` never wait
+    /// for a call stuck on the network.
+    unlocked: Mutex<Option<Arc<Session>>>,
+    /// The calls that change the account go one at a time, and network
+    /// reads let the person's writes go first ([`hold::Queue`]). Local reads
+    /// never wait in it.
+    queue: hold::Queue,
     /// Whether the account is unlocked (also while a call holds it).
     is_unlocked: AtomicBool,
     /// Bumped by every lock: a call in flight does not put the account
@@ -352,6 +355,33 @@ pub struct KlavCore {
     /// Unlocks under way, and the session of a call that ended after a
     /// lock while one was. Taken after [`Self::unlocked`], never before.
     opening: Mutex<Opening>,
+}
+
+/// One unlocked session, and which account and device sign-in it is, to
+/// tell sessions apart without waiting for one in use. Reads share it, and
+/// a write has it to itself once the reads in flight let go; reads that
+/// start meanwhile go ahead ([`hold::Hold`]).
+struct Session {
+    unlocked: hold::Hold<Unlocked>,
+    who: (klav_core::ids::AccountId, klav_core::ids::DeviceId),
+}
+
+impl Session {
+    fn new(unlocked: Unlocked) -> Arc<Self> {
+        Arc::new(Self {
+            who: who(&unlocked),
+            unlocked: hold::Hold::new(unlocked),
+        })
+    }
+
+    fn is(&self, unlocked: &Unlocked) -> bool {
+        self.who == who(unlocked)
+    }
+}
+
+fn who(unlocked: &Unlocked) -> (klav_core::ids::AccountId, klav_core::ids::DeviceId) {
+    let account = unlocked.account();
+    (account.account_id, account.device_id)
 }
 
 /// See [`KlavCore::opening`].
@@ -395,65 +425,113 @@ fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Whether two sessions are of the same account on the same device sign-in.
-fn same_session(a: &Unlocked, b: &Unlocked) -> bool {
-    let (a, b) = (a.account(), b.account());
-    a.account_id == b.account_id && a.device_id == b.device_id
-}
+/// How many times [`KlavCore::split_sync`] plans again when another sync,
+/// or another session of the account, overtook its fetch.
+const REPLANS: usize = 3;
 
 impl KlavCore {
-    fn state(&self) -> MutexGuard<'_, Option<Unlocked>> {
+    fn state(&self) -> MutexGuard<'_, Option<Arc<Session>>> {
         guard(&self.unlocked)
     }
 
-    /// Runs `f` on the unlocked account, without holding the lock that
-    /// `status()` and `lock()` use.
-    fn with<T>(&self, f: impl FnOnce(&mut Unlocked) -> KlavResult<T>) -> KlavResult<T> {
-        let _one = guard(&self.calls);
+    /// The session in place, and the lock generation it is used in.
+    fn current(&self) -> KlavResult<(Arc<Session>, u64)> {
         let generation = self.generation.load(Ordering::SeqCst);
-        let mut unlocked = self.state().take().ok_or(KlavError::Locked)?;
-        let result = f(&mut unlocked);
-        let mut slot = self.state();
-        if self.generation.load(Ordering::SeqCst) != generation {
-            // Locked meanwhile: the result is not handed out. A session
-            // opened since read the files before this call wrote them (a
-            // revocation's record, a key it changed), and a save of its own
-            // would write that stale `cache.bin` back over them. It could
-            // run no call meanwhile (`calls`), so this session holds all it
-            // holds and what this call wrote: it takes its place, or is
-            // handed to the unlock under way. Still locked, the keys go now.
-            if slot
-                .as_ref()
-                .is_some_and(|newer| same_session(newer, &unlocked))
-            {
-                *slot = Some(unlocked);
-            } else if slot.is_none() {
-                let mut opening = guard(&self.opening);
-                if opening.unlocks > 0 {
-                    opening.ended = Some(unlocked);
-                } else {
-                    drop(opening);
-                    drop(unlocked);
-                }
-            } else {
-                drop(unlocked);
-            }
+        let session = self.state().clone().ok_or(KlavError::Locked)?;
+        Ok((session, generation))
+    }
+
+    /// Whether a call on `session`, started in `generation`, may hand out
+    /// its result: not if the person locked meanwhile, nor if another
+    /// account's session took its place.
+    fn still(&self, session: &Session, generation: u64) -> KlavResult<()> {
+        let slot = self.state();
+        if self.generation.load(Ordering::SeqCst) != generation
+            || !slot.as_ref().is_some_and(|now| now.who == session.who)
+        {
             return Err(KlavError::Locked);
         }
-        if let Some(newer) = slot.as_ref() {
-            // Unlocked again while this call ran, with no lock in between
-            // (Face ID turned on, `AppModel.enableFaceID`): that session
-            // read the files before this call wrote them, and could run no
-            // call meanwhile (`calls`). This one holds all it holds and
-            // what this call wrote, so it takes its place. Another
-            // account's session stays, and this call's result goes.
-            if !same_session(newer, &unlocked) {
-                drop(unlocked);
-                return Err(KlavError::Locked);
-            }
-        }
-        *slot = Some(unlocked);
+        Ok(())
+    }
+
+    /// Runs `f` on the unlocked account under the shared hold, without
+    /// holding the lock that `status()` and `lock()` use. It waits for no
+    /// other read or network call, nor for a write waiting for one: search,
+    /// copy and show answer at once whatever is stuck on the network.
+    fn reading<T>(&self, f: impl FnOnce(&Unlocked) -> KlavResult<T>) -> KlavResult<T> {
+        let (session, generation) = self.current()?;
+        let result = {
+            let unlocked = session.unlocked.read();
+            f(unlocked.as_ref().ok_or(KlavError::Locked)?)
+        };
+        self.still(&session, generation)?;
         result
+    }
+
+    /// [`Self::reading`] for a call that waits on the network: the
+    /// person's writes already waiting go first, so overlapping polls never
+    /// starve a decision (as `klavd`'s polls). It holds up no local read.
+    fn polling<T>(&self, f: impl FnOnce(&Unlocked) -> KlavResult<T>) -> KlavResult<T> {
+        self.queue.admit();
+        self.reading(f)
+    }
+
+    /// Runs `f` on the unlocked account with the account to itself, once
+    /// the reads in flight let go, without holding the lock that
+    /// `status()` and `lock()` use. One such call at a time; the network
+    /// reads that come after it wait for it.
+    fn with<T>(&self, f: impl FnOnce(&mut Unlocked) -> KlavResult<T>) -> KlavResult<T> {
+        let _turn = self.queue.person();
+        let (session, generation) = self.current()?;
+        self.exclusive(&session, generation, f)
+    }
+
+    /// [`Self::with`] on `session`, which the caller took in `generation`
+    /// with its place in the writers' queue.
+    fn exclusive<T>(
+        &self,
+        session: &Session,
+        generation: u64,
+        f: impl FnOnce(&mut Unlocked) -> KlavResult<T>,
+    ) -> KlavResult<T> {
+        let mut held = session.unlocked.write();
+        let unlocked = held.as_mut().ok_or(KlavError::Locked)?;
+        let result = f(unlocked);
+        if self.generation.load(Ordering::SeqCst) == generation {
+            drop(held);
+            // Another account's session took its place: this call's result
+            // goes.
+            self.still(session, generation)?;
+            return result;
+        }
+        // Locked meanwhile: the result is not handed out. A session opened
+        // since read the files before this call wrote them (a revocation's
+        // record, a key it changed), and a save of its own would write that
+        // stale `cache.bin` back over them. It could change nothing
+        // meanwhile (the writers' queue), so this session holds all it
+        // holds and what this call wrote: it takes its place, or is handed
+        // to the unlock under way. Still locked, the keys go now.
+        let Some(unlocked) = held.take() else {
+            return Err(KlavError::Locked);
+        };
+        drop(held);
+        let mut slot = self.state();
+        if slot.as_ref().is_some_and(|newer| newer.is(&unlocked)) {
+            *slot = Some(Session::new(unlocked));
+        } else if slot.is_none() {
+            let mut opening = guard(&self.opening);
+            if opening.unlocks > 0 {
+                opening.ended = Some(unlocked);
+            } else {
+                drop(opening);
+                drop(slot);
+                drop(unlocked);
+            }
+        } else {
+            drop(slot);
+            drop(unlocked);
+        }
+        Err(KlavError::Locked)
     }
 
     /// [`Self::with`] for a call that changes the vault. The copy of a
@@ -467,18 +545,76 @@ impl KlavCore {
         })
     }
 
+    /// Pulls every change from the server without the account to itself
+    /// over the network (as `klavd`'s `split_sync`, ADR 0026): plans under
+    /// the shared hold (refreshing an access token about to expire there:
+    /// the refresh owns no vault state), fetches with no hold, and applies
+    /// with the account to itself, with the same checks as any sync (T7).
+    /// Applying waits for the reads in flight, but not in the person's
+    /// turn: the polls do not wait for it. A fetch that another sync or
+    /// another session of the account (a move, ADR 0028 §4) overtook is
+    /// dropped and planned again.
+    fn split_sync(&self) -> KlavResult<klav_client::SyncReport> {
+        let mut refreshed = false;
+        let mut replans = 0;
+        loop {
+            let (planned, generation) = self.current()?;
+            let plan = {
+                let held = planned.unlocked.read();
+                let u = held.as_ref().ok_or(KlavError::Locked)?;
+                self.runtime.block_on(u.sync_plan_refreshed())
+            };
+            self.still(&planned, generation)?;
+            let fetched = self.runtime.block_on(plan?.fetch());
+            self.still(&planned, generation)?;
+            match fetched? {
+                Some(fetched) => {
+                    let applied = {
+                        let _one = self.queue.quiet();
+                        let (now, generation) = self.current()?;
+                        if Arc::ptr_eq(&now, &planned) {
+                            self.exclusive(&now, generation, |u| {
+                                Ok(self.runtime.block_on(u.finish_sync(fetched))?)
+                            })?
+                        } else {
+                            None
+                        }
+                    };
+                    match applied {
+                        Some(report) => return Ok(report),
+                        None if replans < REPLANS => replans += 1,
+                        None => return Ok(klav_client::SyncReport::default()),
+                    }
+                }
+                // The token was refused or rotated meanwhile: refresh it,
+                // still under the shared hold, and plan once more.
+                None if !refreshed => {
+                    refreshed = true;
+                    let held = planned.unlocked.read();
+                    let u = held.as_ref().ok_or(KlavError::Locked)?;
+                    self.runtime.block_on(u.refresh_session_now())?;
+                }
+                None => return Err(klav_client::ClientError::SessionExpired.into()),
+            }
+        }
+    }
+
     /// Publishes a freshly unlocked account, or a newer session of the
-    /// same account: the one already in place (an unlock while unlocked,
-    /// after a call put back what it wrote), or the session of a call that
-    /// ended after the lock while it was opening ([`Opening::ended`]).
+    /// same account: the one already in place (an unlock while unlocked;
+    /// a call that wrote put it back after a lock), or the session of a
+    /// call that ended after the lock while it was opening
+    /// ([`Opening::ended`]).
     fn publish(&self, unlocked: Unlocked) {
+        // Every session kept below is of this account: the same words. Read
+        // before taking the slot, never a session in use under it.
+        let words = unlocked.account_pairing_code();
         let mut slot = self.state();
         let ended = guard(&self.opening).ended.take();
-        let unlocked = match (slot.take(), ended) {
+        let session = match (slot.take(), ended) {
             // Unlocked meanwhile, with no lock in between: what is in place
             // was opened before this, or put back by a call that wrote
             // after this read the files.
-            (Some(current), ended) if same_session(&current, &unlocked) => {
+            (Some(current), ended) if current.is(&unlocked) => {
                 drop(ended);
                 drop(unlocked);
                 current
@@ -486,21 +622,21 @@ impl KlavCore {
             (current, Some(ended)) if same_session(&ended, &unlocked) => {
                 drop(current);
                 drop(unlocked);
-                ended
+                Session::new(ended)
             }
             (current, ended) => {
                 drop(current);
                 drop(ended);
-                unlocked
+                Session::new(unlocked)
             }
         };
-        *guard(&self.words) = Some(unlocked.account_pairing_code());
-        *slot = Some(unlocked);
+        *guard(&self.words) = Some(words);
+        *slot = Some(session);
         self.is_unlocked.store(true, Ordering::SeqCst);
     }
 
     /// Forgets the account now; a call in flight drops it when it ends.
-    fn forget(&self) -> Option<Unlocked> {
+    fn forget(&self) -> Option<Arc<Session>> {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.is_unlocked.store(false, Ordering::SeqCst);
         *guard(&self.words) = None;
@@ -526,6 +662,11 @@ impl KlavCore {
         self.publish(unlocked);
         Ok(enrolled)
     }
+}
+
+/// Whether two sessions are of the same account on the same device sign-in.
+fn same_session(a: &Unlocked, b: &Unlocked) -> bool {
+    who(a) == who(b)
 }
 
 fn item_id(id: &str) -> KlavResult<ItemId> {
@@ -1052,7 +1193,7 @@ impl KlavCore {
             home: Home::at(home_dir),
             runtime,
             unlocked: Mutex::new(None),
-            calls: Mutex::new(()),
+            queue: hold::Queue::default(),
             opening: Mutex::new(Opening::default()),
             is_unlocked: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -1194,10 +1335,10 @@ impl KlavCore {
     /// The vault opens again on the new server. Returns the URL saved.
     pub fn set_server(&self, password: String, server: String) -> KlavResult<String> {
         let password = MasterPassword::new(password);
-        // One call at a time, like those that use the account: one in
-        // flight holds the account with the old URL and would put it back
-        // when it ends.
-        let _one = guard(&self.calls);
+        // One write at a time: one in flight holds the account with the old
+        // URL and would put it back when it ends. A sync in flight holds it
+        // only to apply, and plans again on the moved session.
+        let _turn = self.queue.person();
         let saved = self.runtime.block_on(klav_client::set_server(
             &self.home,
             &password,
@@ -1211,7 +1352,7 @@ impl KlavCore {
             let mut slot = self.state();
             // Not if it was locked meanwhile.
             if self.generation.load(Ordering::SeqCst) == generation && slot.is_some() {
-                *slot = Some(reopened);
+                *slot = Some(Session::new(reopened));
             }
         }
         Ok(saved)
@@ -1325,7 +1466,10 @@ impl KlavCore {
             }),
             AcceptedLoss::Unknown => None,
         };
-        let unlocked = self.forget();
+        // A call in flight keeps its session, and drops it when it ends.
+        let unlocked = self
+            .forget()
+            .and_then(|session| session.unlocked.take_now());
         if let Err(e) = klav_client::passkey_outbox::forget_account_unless_queued(
             &self.home,
             unlocked.as_ref(),
@@ -1363,7 +1507,7 @@ impl KlavCore {
     /// already deleted the account; `None` without one. Read from this
     /// device's copy, without network. Needs the account unlocked.
     pub fn account_deletion(&self) -> KlavResult<Option<AccountDeletionInfo>> {
-        self.with(|u| {
+        self.reading(|u| {
             let device = u.account().device_id;
             let deleted = u.account_deleted();
             Ok(u.account_deletion()
@@ -1413,7 +1557,7 @@ impl KlavCore {
                     .block_on(u.request_account_deletion(&password))?)
             })?
         } else {
-            let _one = guard(&self.calls);
+            let _turn = self.queue.person();
             let (unlocked, asked) =
                 self.runtime
                     .block_on(klav_client::deletion::request_account_deletion(
@@ -1450,14 +1594,29 @@ impl KlavCore {
     /// this device saw the account deleted, it no longer syncs: the answer
     /// is [`KlavError::AccountDeleted`], without network (ADR 0037 §3).
     pub fn sync(&self) -> KlavResult<SyncInfo> {
-        self.with(|u| {
+        // An old server URL moves only if the new host has this account
+        // (ADR 0028 §4): the account to itself only for such a URL.
+        let moves = self.reading(|u| {
             refuse_deleted(u)?;
-            // An old server URL moves only if the new host has this
-            // account (ADR 0028 §4).
-            self.runtime.block_on(u.migrate_server());
-            let report = self.runtime.block_on(u.sync())?;
-            // Generated passwords queued while offline go up now, and the
-            // passkeys the AutoFill extension registered or used (ADR 0020 §11).
+            Ok(klav_client::server::MOVES
+                .iter()
+                .any(|(old, _)| *old == u.account().server))
+        })?;
+        if moves {
+            self.with(|u| {
+                self.runtime.block_on(u.migrate_server());
+                Ok(())
+            })?;
+        }
+        // Search, copy and the polls go on while it waits on the server.
+        let report = self.split_sync()?;
+        // Generated passwords queued while offline go up now, and the
+        // passkeys the AutoFill extension registered or used (ADR 0020 §11).
+        // Without network when there is nothing to send; the polls do not
+        // wait for it.
+        let _one = self.queue.quiet();
+        let (session, generation) = self.current()?;
+        self.exclusive(&session, generation, |u| {
             let _ = self.runtime.block_on(u.flush_generated());
             let mut flushed = self.runtime.block_on(u.flush_passkey_outbox()).ok();
             let waiting = u.passkey_outbox().map_or(0, |o| o.passkeys.len());
@@ -1477,12 +1636,12 @@ impl KlavCore {
 
     /// Vaults, by name.
     pub fn vaults(&self) -> KlavResult<Vec<VaultInfo>> {
-        self.with(|u| Ok(vault_infos(u.vaults())))
+        self.reading(|u| Ok(vault_infos(u.vaults())))
     }
 
     /// Projects of a vault (or of all vaults), by name.
     pub fn projects(&self, vault_id: Option<String>) -> KlavResult<Vec<ProjectInfo>> {
-        self.with(|u| {
+        self.reading(|u| {
             let vault = vault_id
                 .map(|v| VaultId::from_str(v.trim()))
                 .transpose()
@@ -1512,17 +1671,17 @@ impl KlavCore {
 
     /// Items matching `query`, by title.
     pub fn items(&self, query: ItemQuery) -> KlavResult<Vec<ItemInfo>> {
-        self.with(|u| Ok(item_infos(u.list_items(&item_filter(query))?)))
+        self.reading(|u| Ok(item_infos(u.list_items(&item_filter(query))?)))
     }
 
     /// An item, without secret values.
     pub fn item(&self, id: String) -> KlavResult<ItemDetail> {
-        self.with(|u| Ok(u.view_item(&item_id(&id)?.to_string(), false)?.into()))
+        self.reading(|u| Ok(u.view_item(&item_id(&id)?.to_string(), false)?.into()))
     }
 
     /// One field's value (the person asked to reveal or copy it).
     pub fn field_value(&self, id: String, field: String) -> KlavResult<String> {
-        self.with(|u| {
+        self.reading(|u| {
             let loc = location(u, &id)?;
             let item = u.open_item(loc)?;
             let found = item.field(&field).ok_or_else(|| KlavError::NotFound {
@@ -1538,7 +1697,7 @@ impl KlavCore {
 
     /// The item's notes (the person asked to see them).
     pub fn notes(&self, id: String) -> KlavResult<Option<String>> {
-        self.with(|u| {
+        self.reading(|u| {
             let loc = location(u, &id)?;
             Ok(u.open_item(loc)?.notes().map(|n| n.expose().to_owned()))
         })
@@ -1546,7 +1705,7 @@ impl KlavCore {
 
     /// The current one-time password of an item.
     pub fn totp(&self, id: String) -> KlavResult<TotpInfo> {
-        self.with(|u| {
+        self.reading(|u| {
             let loc = location(u, &id)?;
             totp_of(u, loc)
         })
@@ -1597,7 +1756,7 @@ impl KlavCore {
 
     /// The generator history, newest first, without values.
     pub fn generator_history(&self) -> KlavResult<Vec<GeneratedEntryInfo>> {
-        self.with(|u| {
+        self.reading(|u| {
             Ok(u.generator_history()?
                 .into_iter()
                 .map(generated_entry)
@@ -1607,7 +1766,7 @@ impl KlavCore {
 
     /// The value of one generator history entry (to copy it).
     pub fn generated_value(&self, created_at: i64) -> KlavResult<String> {
-        self.with(|u| Ok(u.generated_value(created_at)?.expose().to_owned()))
+        self.reading(|u| Ok(u.generated_value(created_at)?.expose().to_owned()))
     }
 
     /// Deletes the whole generator history (and the versions that held it).
@@ -1622,7 +1781,7 @@ impl KlavCore {
 
     /// One previous password (the person asked to reveal or copy it).
     pub fn previous_password(&self, id: String, index: u32) -> KlavResult<String> {
-        self.with(|u| {
+        self.reading(|u| {
             let loc = location(u, &id)?;
             let index = usize::try_from(index).unwrap_or(usize::MAX);
             Ok(u.previous_password(loc, index)?.expose().to_owned())
@@ -1640,11 +1799,12 @@ impl KlavCore {
 
     /// Pending approval requests from agents, newest first.
     pub fn approvals(&self) -> KlavResult<Vec<ApprovalItem>> {
-        self.with(|u| {
+        self.polling(|u| {
             let list = self.runtime.block_on(u.approvals(false))?;
-            // The profile of an MCP tool call, best effort (ADR 0049 §5.4).
+            // The profile of an MCP tool call, best effort (ADR 0049 §5.4),
+            // from this device's copy: a poll never syncs.
             let status = mcp::approvals_need_names(&list)
-                .then(|| self.runtime.block_on(u.proxy_status()).ok())
+                .then(|| self.runtime.block_on(u.proxy_status_after_sync()).ok())
                 .flatten();
             let names = mcp::McpNames::from_status(status.as_ref());
             Ok(list.into_iter().map(|a| approval_item(a, &names)).collect())
@@ -1677,7 +1837,7 @@ impl KlavCore {
     /// Task requests waiting for a decision and running tasks, newest
     /// first (ADR 0021 §8). Rows come from this device's vault.
     pub fn tasks(&self) -> KlavResult<Vec<TaskItem>> {
-        self.with(|u| {
+        self.polling(|u| {
             let cards = self.runtime.block_on(u.tasks(false))?;
             Ok(cards.into_iter().map(task_item).collect())
         })
@@ -1733,7 +1893,7 @@ impl KlavCore {
     /// proposal is opened locally with the account's X25519 key and verified
     /// against `proposal_digest`.
     pub fn secret_requests(&self) -> KlavResult<Vec<SecretRequestItem>> {
-        self.with(|u| {
+        self.polling(|u| {
             let cards = self.runtime.block_on(u.secret_requests(false))?;
             Ok(cards.into_iter().map(secret_request_item).collect())
         })
@@ -1842,7 +2002,7 @@ impl KlavCore {
 
     /// The account's agents: pending registrations first, then newest.
     pub fn agents(&self) -> KlavResult<Vec<AgentItem>> {
-        self.with(|u| {
+        self.polling(|u| {
             let list = self.runtime.block_on(u.agents())?;
             Ok(agent_items(list))
         })
@@ -1853,7 +2013,7 @@ impl KlavCore {
     /// log says it used, and what changing those keys costs. Read-only.
     pub fn agent_exposure(&self, id: String) -> KlavResult<ExposureInfo> {
         let agent = pause::agent_id(&id)?;
-        self.with(|u| {
+        self.polling(|u| {
             let exposure = self.runtime.block_on(u.agent_exposure(agent))?;
             let projects: Vec<GrantedProjectInfo> =
                 exposure.projects.iter().map(grants::project_info).collect();
@@ -1930,7 +2090,7 @@ impl KlavCore {
     /// The key changes this iPhone still owes, from its sealed record. A
     /// record that does not open is an error, never an empty list.
     pub fn agent_revocations(&self) -> KlavResult<Vec<RevocationInfo>> {
-        self.with(|u| {
+        self.reading(|u| {
             Ok(u.pending_revocations()?
                 .into_iter()
                 .map(grants::pending_revocation_info)
@@ -1975,7 +2135,7 @@ impl KlavCore {
     /// labels (ADR 0047) and pause, for Agents (ADR 0033 §9): pending
     /// registrations first, then newest.
     pub fn dev_agents(&self) -> KlavResult<Vec<DevAgentInfo>> {
-        self.with(|u| {
+        self.polling(|u| {
             let list = self.runtime.block_on(u.agents())?;
             let labels = u.agent_labels().unwrap_or_default();
             Ok(pause::dev_agents(list, &labels))
@@ -2008,7 +2168,7 @@ impl KlavCore {
     /// `Locked` while locked; after an unlock, none until the first sync
     /// brings them (the iPhone does not keep them on disk, as `klavd` does).
     pub fn agents_paused(&self) -> KlavResult<Vec<PauseInfo>> {
-        self.with(|u| {
+        self.reading(|u| {
             Ok(u.agent_pauses()
                 .iter()
                 .map(pause::signed_pause_info)
@@ -2070,7 +2230,7 @@ impl KlavCore {
     /// one this iPhone already accepted is no error: the proxy shows
     /// `ProxyNoSigns::Rollback`, with a warning.
     pub fn sandbox_list(&self, all_proxies: bool) -> KlavResult<SandboxListInfo> {
-        self.with(|u| {
+        self.polling(|u| {
             let list = self.runtime.block_on(u.sandbox_list())?;
             Ok(sandboxes::sandbox_list_info(list, all_proxies))
         })
@@ -2082,7 +2242,7 @@ impl KlavCore {
     /// error. The app shows it as a security problem and offers to set the
     /// proxy again.
     pub fn sandbox_list_flagged(&self, all_proxies: bool) -> KlavResult<SandboxListInfo> {
-        self.with(|u| {
+        self.polling(|u| {
             let list = self.runtime.block_on(u.sandbox_list_flagged())?;
             Ok(sandboxes::sandbox_list_info(list, all_proxies))
         })
@@ -2093,7 +2253,7 @@ impl KlavCore {
     /// heartbeat, or a proxy the server does not list. Any other failure,
     /// a `Security` one included, is the same error.
     pub fn sandbox_list_checked(&self, all_proxies: bool) -> KlavResult<SandboxListCheckedInfo> {
-        self.with(|u| {
+        self.polling(|u| {
             let checked = self.runtime.block_on(u.sandbox_list_checked())?;
             Ok(sandboxes::checked_info(checked, all_proxies))
         })
@@ -2154,11 +2314,12 @@ impl KlavCore {
     /// §8.4); each event says whether it is verified yet.
     pub fn audit_log(&self, filter: LogFilterInput) -> KlavResult<Vec<LogEntryInfo>> {
         let filter = activity::log_filter(filter)?;
-        self.with(|u| {
+        self.polling(|u| {
             let lines = self.runtime.block_on(u.audit_log(&filter))?;
-            // The profile of a proxied MCP call, best effort (ADR 0049 §6).
+            // The profile of a proxied MCP call, best effort (ADR 0049 §6),
+            // from this device's copy: the log never syncs.
             let status = mcp::lines_need_names(&lines)
-                .then(|| self.runtime.block_on(u.proxy_status()).ok())
+                .then(|| self.runtime.block_on(u.proxy_status_after_sync()).ok())
                 .flatten();
             let names = mcp::McpNames::from_status(status.as_ref());
             Ok(mcp::fold_sessions(
@@ -2173,10 +2334,10 @@ impl KlavCore {
     /// «Who used it» for one item (its ID or reference): what the agents
     /// did with it, newest first.
     pub fn item_activity(&self, item: String) -> KlavResult<ItemActivityInfo> {
-        self.with(|u| {
+        self.polling(|u| {
             let activity = self.runtime.block_on(u.item_activity(&item))?;
             let status = activity::uses_need_names(&activity)
-                .then(|| self.runtime.block_on(u.proxy_status()).ok())
+                .then(|| self.runtime.block_on(u.proxy_status_after_sync()).ok())
                 .flatten();
             let names = mcp::McpNames::from_status(status.as_ref());
             Ok(activity::item_activity_info(activity, &names))
@@ -2186,14 +2347,14 @@ impl KlavCore {
     /// How much of the log this iPhone has downloaded and verified, without
     /// contacting the server.
     pub fn audit_status(&self) -> KlavResult<AuditStatusInfo> {
-        self.with(|u| Ok(activity::audit_status_info(&u.audit_status())))
+        self.reading(|u| Ok(activity::audit_status_info(&u.audit_status())))
     }
 
     /// «Verify now»: downloads the whole chain, checks every signature and
     /// that it still holds what this iPhone downloaded before, and signs its
     /// head (`klav log verify`). A failure is `Security`.
     pub fn verify_audit(&self) -> KlavResult<VerifyInfo> {
-        self.with(|u| {
+        self.polling(|u| {
             Ok(activity::verify_info(
                 self.runtime.block_on(u.verify_audit())?,
             ))
@@ -2228,7 +2389,7 @@ impl KlavCore {
     /// for a subdomain of `service`: see [`Self::parent_suggestions`].
     pub fn suggestions(&self, service: String) -> KlavResult<Vec<ItemInfo>> {
         let host = service_host(service)?;
-        self.with(|u| {
+        self.reading(|u| {
             let filter = ItemFilter {
                 kind: Some(ItemKind::Login),
                 ..ItemFilter::default()
@@ -2253,7 +2414,7 @@ impl KlavCore {
     /// ([`Self::password_credential`] with `chosen`). By title.
     pub fn parent_suggestions(&self, service: String) -> KlavResult<Vec<ParentSuggestion>> {
         let host = service_host(service)?;
-        self.with(|u| {
+        self.reading(|u| {
             let filter = ItemFilter {
                 kind: Some(ItemKind::Login),
                 ..ItemFilter::default()
@@ -2290,7 +2451,7 @@ impl KlavCore {
         service: String,
         chosen: bool,
     ) -> KlavResult<PasswordCredential> {
-        self.with(|u| {
+        self.reading(|u| {
             let loc = location(u, &id)?;
             check_site(u, loc, &service, chosen)?;
             let item = u.open_item(loc)?;
@@ -2315,7 +2476,7 @@ impl KlavCore {
     /// The current one-time password of a login, for `service` (same
     /// site check as [`Self::password_credential`]).
     pub fn one_time_code(&self, id: String, service: String, chosen: bool) -> KlavResult<TotpInfo> {
-        self.with(|u| {
+        self.reading(|u| {
             let loc = location(u, &id)?;
             check_site(u, loc, &service, chosen)?;
             totp_of(u, loc)
@@ -2325,7 +2486,7 @@ impl KlavCore {
     /// Identities for the QuickType bar: every live login with a URL the
     /// person confirmed (ADR 0030 §7).
     pub fn credential_identities(&self) -> KlavResult<Vec<CredentialIdentity>> {
-        self.with(|u| {
+        self.reading(|u| {
             let filter = ItemFilter {
                 kind: Some(ItemKind::Login),
                 ..ItemFilter::default()
@@ -2371,7 +2532,7 @@ impl KlavCore {
     /// The passkeys this iPhone can sign with, synced and queued, for
     /// `ASCredentialIdentityStore` (ADR 0020 §11).
     pub fn passkey_identities(&self) -> KlavResult<Vec<PasskeyIdentityInfo>> {
-        self.with(|u| {
+        self.reading(|u| {
             Ok(u.passkey_identities()?
                 .into_iter()
                 .map(|p| PasskeyIdentityInfo {
@@ -2397,7 +2558,7 @@ impl KlavCore {
         credential_id: Vec<u8>,
         client_data_hash: Vec<u8>,
     ) -> KlavResult<PasskeyAssertionInfo> {
-        self.with(|u| {
+        self.reading(|u| {
             let a = u.passkey_assert_hash(&rp_id, &credential_id, &client_data_hash)?;
             Ok(PasskeyAssertionInfo {
                 credential_id: a.credential_id,
@@ -2452,7 +2613,7 @@ impl KlavCore {
 
     /// What waits in the passkey outbox.
     pub fn passkey_outbox(&self) -> KlavResult<PasskeyOutboxInfo> {
-        self.with(|u| {
+        self.reading(|u| {
             let o = u.passkey_outbox()?;
             Ok(PasskeyOutboxInfo {
                 passkeys: o

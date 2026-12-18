@@ -29,7 +29,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 async fn the_person_lists_and_revokes_through_the_local_socket() {
     let server = ServerProcess::start(900);
     let dir = tempfile::tempdir().expect("tempdir");
-    let (mut ana, proxy, mut t3) = setup(&server, &dir).await;
+    let (ana, proxy, mut t3) = setup(&server, &dir).await;
     let proxy_id = proxy.id();
     drop(proxy);
     let socket = dir.path().join("p.sock");

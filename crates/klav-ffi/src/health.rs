@@ -444,7 +444,7 @@ impl KlavCore {
     /// so a slow answer never holds up the rest of the app.
     pub fn vault_health(&self) -> KlavResult<VaultHealthInfo> {
         let generation = self.generation.load(Ordering::SeqCst);
-        let scan = self.with(|u| Ok(u.health_scan(now_ms())))?;
+        let scan = self.reading(|u| Ok(u.health_scan(now_ms())))?;
         let settings = HealthSettings::load(&self.home)?;
         let report = self
             .runtime
@@ -477,7 +477,7 @@ impl KlavCore {
     /// The previous passwords of an item, newest first, without values,
     /// and whether an assisted change left a new one pending.
     pub fn password_history(&self, id: String) -> KlavResult<PasswordHistoryInfo> {
-        self.with(|u| {
+        self.reading(|u| {
             let loc = location(u, &id)?;
             Ok(history_info(u.password_history(loc)?))
         })

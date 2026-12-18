@@ -3142,7 +3142,12 @@ impl Unlocked {
     /// ([`extend_chain`]), and the chain must reach the head this device
     /// verified ([`reaches_pin`]), also when there was no copy. Signatures
     /// are checked by [`Self::verify_audit`], not here.
-    pub async fn audit_entries(&mut self) -> ClientResult<Vec<Entry>> {
+    ///
+    /// Read-only on the account (`&self`): klavd and the apps run it under
+    /// a shared hold, so a log that downloads slowly never holds up the
+    /// vault's local reads. What it notices for later goes to the delayed
+    /// warnings, which the next sync folds in.
+    pub async fn audit_entries(&self) -> ClientResult<Vec<Entry>> {
         let mut chain = self.cached_chain();
         let known = chain.len();
         // One event of overlap on the first request, to see that the
@@ -3161,7 +3166,6 @@ impl Unlocked {
         if chain.len() != known {
             self.keep_chain(&chain);
         }
-        self.drain_delayed_warnings();
         Ok(chain)
     }
 
@@ -3197,18 +3201,6 @@ impl Unlocked {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(warning);
-    }
-
-    /// Folds warnings read-only audit work remembered into the session's
-    /// ordinary list. Mutable entry points do it before returning; klavd's
-    /// shared reads leave the rest for the next sync.
-    fn drain_delayed_warnings(&mut self) {
-        self.warnings.extend(
-            self.delayed_warnings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .drain(..),
-        );
     }
 
     fn chain_path(&self) -> std::path::PathBuf {
@@ -3267,10 +3259,12 @@ impl Unlocked {
             });
         match read {
             Ok(chain) => {
-                *self
-                    .audit_chain
+                // A view running beside this one may have kept a longer
+                // copy since the check above: that one stays.
+                self.audit_chain
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chain);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_or_insert(chain);
             }
             Err(why) => self.warn_later(format!(
                 "{CHAIN_FILE}: {why}; downloading the audit log again"
@@ -3280,11 +3274,20 @@ impl Unlocked {
 
     /// Keeps `chain` as this device's copy, in memory and sealed on disk.
     /// A failed write is a warning: the views still work, downloading more.
+    ///
+    /// Views run side by side under a shared hold, each downloading from
+    /// the copy it started with: the copy in memory and on disk only ever
+    /// grows, and both change together, so a view that ends last with
+    /// less never puts back a shorter copy.
     fn keep_chain(&self, chain: &[Entry]) {
-        *self
+        let mut kept = self
             .audit_chain
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chain.to_vec());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.as_ref().is_some_and(|k| k.len() > chain.len()) {
+            return;
+        }
+        *kept = Some(chain.to_vec());
         let file = ChainFile {
             v: CHAIN_VERSION,
             account_id: self.account.account_id,
@@ -3308,6 +3311,7 @@ impl Unlocked {
                 )?)
             })
             .and_then(|blob| crate::home::write_private(&self.chain_path(), &blob));
+        drop(kept);
         if let Err(e) = saved {
             self.warn_later(format!("cannot save {CHAIN_FILE}: {e}"));
         }
@@ -3403,10 +3407,8 @@ impl Unlocked {
     /// and checks it from the first event with the rules of ADR 0030 §4.
     /// Then it holds it to this device's copy too ([`CHAIN_FILE`], which
     /// may go past the last verified head) and keeps it as the new copy.
-    pub async fn verify_audit(&mut self) -> ClientResult<VerifyReport> {
-        let verified = self.verify_audit_with_agents().await;
-        self.drain_delayed_warnings();
-        Ok(verified?.0)
+    pub async fn verify_audit(&self) -> ClientResult<VerifyReport> {
+        Ok(self.verify_audit_with_agents().await?.0)
     }
 
     /// [`Self::verify_audit`], with the agents (name and identity) it
@@ -3499,14 +3501,14 @@ impl Unlocked {
 
     /// The log, filtered and with names resolved on this device, newest
     /// first.
-    pub async fn audit_log(&mut self, filter: &LogFilter) -> ClientResult<Vec<LogLine>> {
+    pub async fn audit_log(&self, filter: &LogFilter) -> ClientResult<Vec<LogLine>> {
         let entries = self.audit_entries().await?;
         let agents = self.agent_names().await?;
         self.log_lines(&entries, &agents, filter)
     }
 
     /// The agents the server lists, by ID, with their names.
-    pub(crate) async fn agent_names(&mut self) -> ClientResult<HashMap<AgentId, String>> {
+    pub(crate) async fn agent_names(&self) -> ClientResult<HashMap<AgentId, String>> {
         Ok(self
             .agent_identities()
             .await?

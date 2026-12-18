@@ -268,7 +268,7 @@ impl KlavCore {
     /// The environments of a project, or of every project (ADR 0032 §6).
     pub fn environments(&self, project_id: Option<String>) -> KlavResult<Vec<EnvironmentInfo>> {
         let project = project_arg(project_id);
-        self.with(|u| {
+        self.reading(|u| {
             Ok(u.environments(project.as_deref())?
                 .into_iter()
                 .map(EnvironmentInfo::from)
@@ -284,7 +284,7 @@ impl KlavCore {
         name: String,
     ) -> KlavResult<Option<EnvironmentDetailInfo>> {
         let project = project_arg(Some(project_id));
-        self.with(|u| {
+        self.polling(|u| {
             Ok(self
                 .runtime
                 .block_on(u.environment_detail(project.as_deref(), &name))?
@@ -304,7 +304,7 @@ impl KlavCore {
         keystore: std::sync::Arc<dyn PlatformKeystore>,
     ) -> KlavResult<String> {
         let references = vec![reference];
-        self.with(|u| {
+        self.polling(|u| {
             u.variable_environments(&references)?;
             if protection(u, &references)?.is_some() {
                 confirm(keystore.as_ref(), reason)?;
@@ -317,7 +317,7 @@ impl KlavCore {
     /// time (ADR 0032 §3.1), in words for the prompt; `None` when it does
     /// not. The item page asks before `field_value`, `notes` and `totp`.
     pub fn value_protection(&self, id: String) -> KlavResult<Option<String>> {
-        self.with(|u| {
+        self.reading(|u| {
             let loc = crate::location(u, &id)?;
             Ok(u.protection_reason(&[loc]))
         })

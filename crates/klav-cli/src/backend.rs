@@ -298,7 +298,7 @@ pub(crate) async fn direct(home: &Home, input: &mut Input) -> CliResult<Backend>
         Err(e) => return Err(e.into()),
     }
     for w in unlocked.warnings() {
-        output::warn(w);
+        output::warn(&w);
     }
     Ok(Backend::Direct(Box::new(unlocked)))
 }
@@ -309,7 +309,7 @@ impl Backend {
             Backend::Direct(u) => {
                 let report = u.reset_cache().await?;
                 for w in u.warnings() {
-                    output::warn(w);
+                    output::warn(&w);
                 }
                 Ok(report)
             }

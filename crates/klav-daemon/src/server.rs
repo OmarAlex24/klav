@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use klav_client::health::{BREACH_API, HealthSettings};
 use klav_client::proxy_admin::PairingCheck;
-use klav_client::{ClientError, Home, Unlocked, unlock_with_password};
+use klav_client::{ClientError, Home, SyncReport, Unlocked, unlock_with_password};
 use klav_core::crypto::kdf::MasterPassword;
 use klav_core::crypto::token;
 use klav_core::ids::{AgentId, ItemId, TaskId};
@@ -28,7 +28,7 @@ use crate::protocol::{
     MAX_LINE, PROTOCOL_VERSION, PasskeyArmed, PauseInEffect, PresenceAsk, PresenceKey,
     PresencePurpose, Request, RequestEnvelope, ResponseEnvelope, RevocationProgress,
 };
-use crate::shared::RwMutex;
+use crate::shared::{RwMutex, WriteGuard};
 use crate::touchid::{self, Biometric};
 use crate::uv;
 
@@ -2667,16 +2667,19 @@ impl Session {
 /// `vault_health` (ADR 0022 §4): the local part under the session lock,
 /// and the breach check, a network call made only if the person turned it
 /// on, after releasing it, so it never holds up other requests.
-async fn vault_health(state: &State) -> Reply {
+async fn vault_health(state: &Arc<State>) -> Reply {
     let Some(slot) = state.current() else {
         return Err(locked());
     };
     let (scan, warnings) = state
         .unless_locked(slot.generation, async {
-            let mut session = slot.session.lock().await;
-            let refreshed = refresh(state, &mut session, false).await;
-            track(state, &session);
-            let warnings = refreshed?;
+            // A stale copy syncs first, without the exclusive hold over the
+            // network: search, reveal and the polls go on meanwhile.
+            let warnings = refresh_split(state, &slot).await?;
+            let session = slot.session.read().await;
+            if let Some(error) = &session.sync_error {
+                return Err(error.clone());
+            }
             let unlocked = &session.unlocked;
             let now = SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3794,6 +3797,9 @@ async fn handle(
     let Some(slot) = checked.map(|c| c.slot).or_else(|| state.current()) else {
         return Err(locked());
     };
+    if matches!(request, Request::Sync) {
+        return explicit_sync(state, &slot).await;
+    }
     let poll = network_poll(&request);
     if poll || other_shared_read(&request) {
         return state
@@ -4603,10 +4609,22 @@ fn other_shared_read(request: &Request) -> bool {
 
 /// Repeated refreshes of Requests, Agents and Sentinel can overlap on a
 /// slow link. Once a decision is queued, later polls must let it run first.
+///
+/// The audit log's views are here too: opening an item asks for its
+/// activity, and the log can take long to download on a slow link. Under
+/// the exclusive hold they froze search, reveal and copy, and every poll
+/// of Requests, until the log arrived (the slow-network regression of
+/// 2026-12-18). They take only `&Unlocked`; `verify_audit` serializes its
+/// own downloads and head posts.
 fn network_poll(request: &Request) -> bool {
     matches!(
         request,
         Request::Agents
+            | Request::AuditLog { .. }
+            | Request::ItemActivity { .. }
+            | Request::VerifyAudit
+            | Request::TaskLog { .. }
+            | Request::AgentExposure { .. }
             | Request::Approvals { .. }
             | Request::Devices
             | Request::Tasks { .. }
@@ -4709,6 +4727,11 @@ async fn dispatch_read(session: &Session, request: Request, warnings: Vec<String
         Request::Agents => ok(u.agents().await.map_err(e)?, warnings),
         Request::AgentLabels => ok(u.agent_labels().map_err(e)?, warnings),
         Request::Devices => ok(u.devices().await.map_err(e)?, warnings),
+        Request::AuditLog { filter } => ok(u.audit_log(&filter).await.map_err(e)?, warnings),
+        Request::ItemActivity { item } => ok(u.item_activity(&item).await.map_err(e)?, warnings),
+        Request::VerifyAudit => ok(u.verify_audit().await.map_err(e)?, warnings),
+        Request::TaskLog { task } => ok(u.task_log(&task).await.map_err(e)?, warnings),
+        Request::AgentExposure { agent } => ok(u.agent_exposure(agent).await.map_err(e)?, warnings),
         Request::Approvals { all } => ok(u.approvals(all).await.map_err(e)?, warnings),
         Request::Tasks { all } => ok(u.tasks(all).await.map_err(e)?, warnings),
         Request::SecretRequests { all } => ok(u.secret_requests(all).await.map_err(e)?, warnings),
@@ -4777,10 +4800,16 @@ async fn dispatch(
     let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
     let e = |e: ClientError| error_body(&e);
     match request {
-        // Concurrent reads are answered in `dispatch_read` above.
-        Request::Devices => unreachable!("concurrent_read and dispatch disagree"),
-        request @ (Request::Sync
-        | Request::ResetCache
+        // Concurrent reads are answered in `dispatch_read` above, and
+        // `sync` in `explicit_sync`.
+        Request::Devices
+        | Request::AuditLog { .. }
+        | Request::ItemActivity { .. }
+        | Request::VerifyAudit
+        | Request::TaskLog { .. }
+        | Request::AgentExposure { .. }
+        | Request::Sync => unreachable!("concurrent_read and dispatch disagree"),
+        request @ (Request::ResetCache
         | Request::Vaults
         | Request::Projects { .. }
         | Request::CreateVault { .. }
@@ -4834,11 +4863,9 @@ async fn dispatch(
         | Request::DecideTask { .. }
         | Request::AddToTask { .. }
         | Request::EndTask { .. }
-        | Request::TaskLog { .. }
         | Request::SecretRequests { .. }
         | Request::FulfillSecretRequest { .. }
         | Request::DenySecretRequest { .. }
-        | Request::AgentExposure { .. }
         | Request::AgentRevocations
         | Request::GrantEditor { .. }
         | Request::GrantChangePrepare { .. }
@@ -4991,8 +5018,6 @@ async fn dispatch(
             state.learn_pauses(u);
             ok(serde_json::json!({ "canceled": canceled }), warnings)
         }
-        Request::AuditLog { filter } => ok(u.audit_log(&filter).await.map_err(e)?, warnings),
-        Request::VerifyAudit => ok(u.verify_audit().await.map_err(e)?, warnings),
         Request::SandboxList => ok(u.sandbox_list().await.map_err(e)?, warnings),
         Request::SandboxListFlagged => ok(u.sandbox_list_flagged().await.map_err(e)?, warnings),
         Request::SandboxListChecked => ok(
@@ -5006,7 +5031,6 @@ async fn dispatch(
                 warnings,
             )
         }
-        Request::ItemActivity { item } => ok(u.item_activity(&item).await.map_err(e)?, warnings),
         Request::AuditStatus => ok(u.audit_status(), warnings),
         Request::DenyAgent { agent } => {
             u.deny_agent(agent).await.map_err(e)?;
@@ -5141,21 +5165,10 @@ async fn dispatch_vault(
     let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
     let e = |e: ClientError| error_body(&e);
     match request {
-        // `klav sync` reports every failure, a rollback included (exit 3).
-        Request::Sync => match u.sync().await {
-            Ok(report) => {
-                session.synced();
-                ok(report, session.unlocked.warnings().to_vec())
-            }
-            Err(err) => {
-                session.sync_failed(&err);
-                Err(error_body(&err))
-            }
-        },
         Request::ResetCache => match u.reset_cache().await {
             Ok(report) => {
                 session.synced();
-                ok(report, session.unlocked.warnings().to_vec())
+                ok(report, session.unlocked.warnings())
             }
             Err(err) => {
                 session.sync_failed(&err);
@@ -5734,7 +5747,6 @@ async fn dispatch_agents(
             let id = klav_client::tasks::find_task(&live, &task).map_err(e)?.id;
             ok(u.end_task(id).await.map_err(e)?, warnings)
         }
-        Request::TaskLog { task } => ok(u.task_log(&task).await.map_err(e)?, warnings),
         Request::SecretRequests { all } => ok(u.secret_requests(all).await.map_err(e)?, warnings),
         Request::FulfillSecretRequest {
             request,
@@ -5821,7 +5833,6 @@ async fn dispatch_agents(
                 warnings,
             )
         }
-        Request::AgentExposure { agent } => ok(u.agent_exposure(agent).await.map_err(e)?, warnings),
         Request::AgentRevocations => {
             let pending = u.pending_revocations();
             state.note_revocations(&pending);
@@ -6536,7 +6547,7 @@ impl Session {
         let mut warnings: Vec<String> = self.deleted.iter().cloned().collect();
         warnings.extend(self.rollback.iter().cloned());
         warnings.extend(self.offline.iter().cloned());
-        warnings.extend(self.unlocked.warnings().iter().cloned());
+        warnings.extend(self.unlocked.warnings());
         warnings
     }
 }
@@ -6600,74 +6611,20 @@ async fn refresh(
 }
 
 /// [`refresh`] without holding the session's exclusive hold over the sync's
-/// network round trips: plan with it, fetch without it, and apply with the
-/// same generation check as [`background_sync`]. Used by network reads whose
-/// answer depends on a fresh local copy; while they fetch, local vault reads
-/// still take the shared hold.
+/// network round trips ([`split_sync`]). Used by network reads whose answer
+/// depends on a fresh local copy; while they fetch, local vault reads still
+/// take the shared hold.
 async fn refresh_split(state: &Arc<State>, slot: &Arc<Slot>) -> Result<Vec<String>, ErrorBody> {
-    let mut retried = false;
-    let mut plan = {
+    {
         let session = slot.session.read().await;
         if !is_stale(state, &session) {
             state.learn_pauses(&session.unlocked);
             return Ok(session.warnings());
         }
-        if session.unlocked.sync_plan().is_none()
-            && let Err(e) = session.unlocked.refresh_session().await
-        {
-            drop(session);
-            let mut session = slot.session.lock().await;
-            if let Some(error) = session.sync_failed(&e) {
-                return Err(error);
-            }
-            track(state, &session);
-            return Ok(session.warnings());
-        }
-        session
-            .unlocked
-            .sync_plan()
-            .ok_or_else(|| error_body(&ClientError::SessionExpired))?
-    };
-    let fetched = loop {
-        match plan.fetch().await {
-            // The token was refused or rotated meanwhile: refresh it without
-            // the exclusive hold (the refresh owns no vault state), plan once
-            // more, and fetch again without it.
-            Ok(None) if !retried => {
-                retried = true;
-                let session = slot.session.read().await;
-                if let Err(e) = session.unlocked.refresh_session_now().await {
-                    drop(session);
-                    let mut session = slot.session.lock().await;
-                    if let Some(error) = session.sync_failed(&e) {
-                        return Err(error);
-                    }
-                    track(state, &session);
-                    return Ok(session.warnings());
-                }
-                drop(session);
-                let session = slot.session.read().await;
-                plan = session
-                    .unlocked
-                    .sync_plan()
-                    .ok_or_else(|| error_body(&ClientError::SessionExpired))?;
-            }
-            other => break other,
-        }
-    };
-    let mut session = slot.session.lock().await;
-    let result = match fetched {
-        Ok(Some(fetched)) => match session.unlocked.finish_sync(fetched).await {
-            Ok(Some(_)) => Ok(()),
-            // Another sync changed the cache meanwhile: it is at least as new.
-            Ok(None) => Ok(()),
-            Err(e) => Err(e),
-        },
-        Ok(None) => Err(ClientError::SessionExpired),
-        Err(e) => Err(e),
-    };
+    }
+    let (mut session, result) = split_sync(slot).await;
     match result {
-        Ok(()) => session.synced(),
+        Ok(_) => session.synced(),
         Err(e) => {
             if let Some(error) = session.sync_failed(&e) {
                 return Err(error);
@@ -6677,6 +6634,88 @@ async fn refresh_split(state: &Arc<State>, slot: &Arc<Slot>) -> Result<Vec<Strin
     track(state, &session);
     state.learn_pauses(&session.unlocked);
     Ok(session.warnings())
+}
+
+/// `klav sync`, and the apps' «Sync now»: [`split_sync`], reporting every
+/// failure, a rollback included (exit 3). It never holds the session's
+/// exclusive hold over the network, so search, reveal and the polls go on
+/// while it waits on a slow server (the slow-network regression of
+/// 2026-12-18); locking cancels it.
+async fn explicit_sync(state: &Arc<State>, slot: &Arc<Slot>) -> Reply {
+    state
+        .unless_locked(slot.generation, async {
+            let (mut session, result) = split_sync(slot).await;
+            let reply = match result {
+                Ok(report) => {
+                    session.synced();
+                    ok(report, session.unlocked.warnings())
+                }
+                Err(err) => {
+                    session.sync_failed(&err);
+                    Err(error_body(&err))
+                }
+            };
+            track(state, &session);
+            reply
+        })
+        .await
+}
+
+/// How many times [`split_sync`] plans again when another sync changed the
+/// copy between its fetch and its apply.
+const REPLANS: usize = 3;
+
+/// One sync without the session's exclusive hold over the network (ADR
+/// 0026): plan under the shared hold (refreshing an access token about to
+/// expire there: the refresh owns no vault state), fetch without any hold,
+/// and apply under the exclusive hold with the same checks as any sync
+/// (T7). A fetch that another sync overtook is dropped and planned again.
+/// Returns the exclusive hold with the outcome, for the caller to record.
+/// That hold is [`RwMutex::lock_quietly`]'s: waiting for a slow network
+/// read to let go, it holds up no poll.
+async fn split_sync(slot: &Slot) -> (WriteGuard<'_, Session>, Result<SyncReport, ClientError>) {
+    let mut refreshed = false;
+    let mut replans = 0;
+    loop {
+        let plan = {
+            let session = slot.session.read().await;
+            session.unlocked.sync_plan_refreshed().await
+        };
+        let fetched = match plan {
+            Ok(plan) => plan.fetch().await,
+            Err(e) => Err(e),
+        };
+        match fetched {
+            Ok(Some(fetched)) => {
+                let mut session = slot.session.lock_quietly().await;
+                match session.unlocked.finish_sync(fetched).await {
+                    Ok(Some(report)) => return (session, Ok(report)),
+                    // Another sync changed the copy meanwhile: plan again
+                    // from it, and take its word once it keeps moving.
+                    Ok(None) if replans < REPLANS => replans += 1,
+                    Ok(None) => return (session, Ok(SyncReport::default())),
+                    Err(e) => return (session, Err(e)),
+                }
+            }
+            // The token was refused or rotated meanwhile: refresh it, still
+            // without the exclusive hold, and plan once more.
+            Ok(None) if !refreshed => {
+                refreshed = true;
+                let session = slot.session.read().await;
+                if let Err(e) = session.unlocked.refresh_session_now().await {
+                    drop(session);
+                    return (slot.session.lock_quietly().await, Err(e));
+                }
+            }
+            Ok(None) => {
+                return (
+                    slot.session.lock_quietly().await,
+                    Err(ClientError::SessionExpired),
+                );
+            }
+            Err(e) => return (slot.session.lock_quietly().await, Err(e)),
+        }
+    }
 }
 
 /// Stale-while-revalidate for the reads of [`reads_without_syncing`]
@@ -6762,61 +6801,23 @@ fn log_passkey_use(
 }
 
 /// One background sync, cancelled if klavd locks (the slot's lock
-/// generation moves). It holds the session only to plan and to apply, and
-/// the slot only through a [`Weak`] in between, so locking wipes the keys
-/// at once.
+/// generation moves): [`split_sync`], which holds the session only to plan
+/// and to apply. Locking drops it, half-way if need be, so the keys go at
+/// once.
 async fn background_sync(state: Arc<State>, slot: Weak<Slot>, since: u64) {
     let _ = state
         .unless_locked(since, background_steps(&state, &slot))
         .await;
 }
 
-/// [`background_sync`]: plan with the account, fetch without it, apply with
-/// it. Applying runs the same rollback checks as any sync (T7) and is
-/// skipped if another sync changed the cache in between.
+/// [`background_sync`]: applying runs the same rollback checks as any sync
+/// (T7), and a fetch another sync overtook is planned again.
 async fn background_steps(state: &State, slot: &Weak<Slot>) -> Result<(), ErrorBody> {
-    let plan = {
-        let Some(slot) = slot.upgrade() else {
-            return Ok(());
-        };
-        let session = slot.session.read().await;
-        if session.unlocked.sync_plan().is_none()
-            && let Err(e) = session.unlocked.refresh_session().await
-        {
-            drop(session);
-            let mut session = slot.session.lock().await;
-            finish(state, &mut session, Err(e));
-            return Ok(());
-        }
-        match session.unlocked.sync_plan() {
-            Some(plan) => plan,
-            None => {
-                drop(session);
-                let mut session = slot.session.lock().await;
-                // Still no usable token: sync holding the account.
-                let result = session.unlocked.sync().await.map(|_| ());
-                finish(state, &mut session, result);
-                return Ok(());
-            }
-        }
-    };
-    let fetched = plan.fetch().await;
     let Some(slot) = slot.upgrade() else {
         return Ok(());
     };
-    let mut session = slot.session.lock().await;
-    let result = match fetched {
-        Ok(Some(fetched)) => match session.unlocked.finish_sync(fetched).await {
-            Ok(Some(_)) => Ok(()),
-            // Another sync changed the cache meanwhile: it stands.
-            Ok(None) => return Ok(()),
-            Err(e) => Err(e),
-        },
-        // The token was refused (rotated meanwhile): sync holding the account.
-        Ok(None) => session.unlocked.sync().await.map(|_| ()),
-        Err(e) => Err(e),
-    };
-    finish(state, &mut session, result);
+    let (mut session, result) = split_sync(&slot).await;
+    finish(state, &mut session, result.map(drop));
     Ok(())
 }
 
