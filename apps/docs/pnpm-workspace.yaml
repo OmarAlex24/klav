@@ -27,8 +27,8 @@ ignoredBuiltDependencies: # pnpm 10
   - sharp
   - workerd
 
-# Advisories the audit ignores (ADR 0039 §2): by GHSA ID only, each with its
-# reason. Check each again on every upgrade and delete it once a fix exists.
+# Recheck these overrides on every upgrade and remove each when the upstream
+# package resolves a patched version (ADR 0039 §2).
 overrides:
   # miniflare pins ws 8.21.0, which is vulnerable to GHSA-37g9-w4hg-h9qr
   # (patched in >=8.23.0; 8.23.0 was published 2026-11-12, past minimumReleaseAge).
@@ -41,11 +41,10 @@ overrides:
   # GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff
   # (patched in >=8.1.0; 8.1.0 was published 2026-12-02, past minimumReleaseAge).
   css-what: 8.1.0
-
-auditConfig:
-  ignoreGhsas:
-    # picomatch <= 4.0.7, ReDoS through repeated extglobs; no patched version
-    # exists (2026-11-17). The build tools (Astro, Vite, Nimbus) use it, on
-    # this project's own globs; the deployed site is static files and runs none
-    # of it.
-    - GHSA-fc5q-39xc-vjpf
+  # astro resolves vite 8.3.6, which is vulnerable to GHSA-p4f5-76q4-ffq7
+  # (patched in >=8.3.7; 8.3.8 was published 2026-11-11, past minimumReleaseAge).
+  vite: 8.3.8
+  # @astrojs/astro2tsx pins @emnapi/core 1.11.3. Keep its runtime peer in
+  # sync or astro check fails with setLastError when pnpm picks Rolldown's
+  # @emnapi/runtime 2.0.0-beta.2.
+  '@napi-rs/wasm-runtime@1.2.4>@emnapi/runtime': 1.11.3
