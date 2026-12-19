@@ -27,9 +27,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{ApprovalView, GrantView, check_shown};
 use crate::api::Body;
-use crate::audit::{LogFilter, LogLine, log_unreadable};
+use crate::audit::{AuditRead, LogFilter, LogLine, log_unreadable};
 use crate::error::{ClientError, ClientResult};
-use crate::session::{ItemLocation, Unlocked, now_ms};
+use crate::session::{ItemLocation, SessionRead, Unlocked, now_ms};
 
 /// Agents whose grant one task listing asks the server for.
 const MAX_GRANT_LOOKUPS: usize = 64;
@@ -669,8 +669,33 @@ impl Unlocked {
     }
 
     pub(crate) async fn grant_of(&self, agent: AgentId) -> ClientResult<Option<GrantView>> {
+        self.audit_read(self).grant_of(agent).await
+    }
+
+    pub(crate) async fn card(&self, info: &TaskInfo) -> ClientResult<TaskCard> {
+        self.audit_read(self).card(info).await
+    }
+
+    pub(crate) async fn task_info(&self, id: TaskId) -> ClientResult<TaskInfo> {
+        self.audit_read(self).task_info(id).await
+    }
+
+    /// The account's tasks, newest first: pending and running ones, or all
+    /// recent ones.
+    pub async fn tasks(&self, all: bool) -> ClientResult<Vec<TaskCard>> {
+        self.audit_read(self).tasks(all).await
+    }
+
+    /// One task, by ID or a unique ID prefix (6+ characters).
+    pub async fn task(&self, wanted: &str) -> ClientResult<TaskCard> {
+        self.audit_read(self).task(wanted).await
+    }
+}
+
+impl<S: SessionRead> AuditRead<'_, S> {
+    pub(crate) async fn grant_of(&self, agent: AgentId) -> ClientResult<Option<GrantView>> {
         let info = self.agent_info(agent).await?;
-        Ok(self.view(info)?.grant)
+        Ok(self.read_session().await?.as_ref().view(info)?.grant)
     }
 
     pub(crate) async fn card(&self, info: &TaskInfo) -> ClientResult<TaskCard> {
@@ -684,11 +709,19 @@ impl Unlocked {
         info: &TaskInfo,
         grants: &mut HashMap<AgentId, Option<GrantView>>,
     ) -> ClientResult<TaskCard> {
-        self.remember_task_agent(info);
-        let decision = self.verified_decision(info)?;
+        let decision = {
+            let held = self.read_session().await?;
+            let u = held.as_ref();
+            u.remember_task_agent(info);
+            u.verified_decision(info)?
+        };
         let request = request_of(info, decision.as_ref())?;
         let rows = match (&decision, info.status) {
-            (Some(decision), _) => self.decision_rows(&request, decision),
+            (Some(decision), _) => self
+                .read_session()
+                .await?
+                .as_ref()
+                .decision_rows(&request, decision),
             (None, TaskStatus::Pending) => {
                 let grant = match grants.get(&info.agent_id) {
                     Some(g) => g.clone(),
@@ -706,12 +739,16 @@ impl Unlocked {
                         g
                     }
                 };
-                let proposal = self.proposal(&request, grant.as_ref());
-                self.proposal_rows(&request, &proposal)
+                let held = self.read_session().await?;
+                let u = held.as_ref();
+                let proposal = u.proposal(&request, grant.as_ref());
+                u.proposal_rows(&request, &proposal)
             }
             (None, _) => {
-                let proposal = self.proposal(&request, None);
-                let mut rows = self.proposal_rows(&request, &proposal);
+                let held = self.read_session().await?;
+                let u = held.as_ref();
+                let proposal = u.proposal(&request, None);
+                let mut rows = u.proposal_rows(&request, &proposal);
                 for row in &mut rows {
                     row.missing = false;
                 }
@@ -740,19 +777,18 @@ impl Unlocked {
     }
 
     pub(crate) async fn task_info(&self, id: TaskId) -> ClientResult<TaskInfo> {
-        let res = self
-            .authed(Method::GET, &format!("/v1/tasks/{id}"), &Body::Empty)
-            .await?;
-        let info: TaskInfo = crate::api::json(res).await?;
-        self.remember_task_agent(&info);
+        let info = self.get(&format!("/v1/tasks/{id}")).await?;
+        self.read_session()
+            .await?
+            .as_ref()
+            .remember_task_agent(&info);
         Ok(info)
     }
 
     /// The account's tasks, newest first: pending and running ones, or all
     /// recent ones.
-    pub async fn tasks(&self, all: bool) -> ClientResult<Vec<TaskCard>> {
-        let res = self.authed(Method::GET, "/v1/tasks", &Body::Empty).await?;
-        let list: TaskList = crate::api::json(res).await?;
+    async fn tasks(&self, all: bool) -> ClientResult<Vec<TaskCard>> {
+        let list: TaskList = self.get("/v1/tasks").await?;
         let shown: Vec<&TaskInfo> = list
             .tasks
             .iter()
@@ -767,7 +803,11 @@ impl Unlocked {
     }
 
     async fn exact_card(&self, id: TaskId) -> ClientResult<TaskCard> {
-        let hinted_agent = self.pending_task_agent_hint(id);
+        let hinted_agent = self
+            .read_session()
+            .await?
+            .as_ref()
+            .pending_task_agent_hint(id);
         let task_read = async move {
             match self.task_info(id).await {
                 Err(ClientError::Api { status: 404, .. }) => {
@@ -801,14 +841,16 @@ impl Unlocked {
     }
 
     /// One task, by ID or a unique ID prefix (6+ characters).
-    pub async fn task(&self, wanted: &str) -> ClientResult<TaskCard> {
+    async fn task(&self, wanted: &str) -> ClientResult<TaskCard> {
         if let Ok(id) = wanted.trim().parse::<TaskId>() {
             return self.exact_card(id).await;
         }
         let cards = self.tasks(true).await?;
         find_task(&cards, wanted).cloned()
     }
+}
 
+impl Unlocked {
     /// The proposal for pending task `id` with the person's changes.
     fn chosen(
         &self,
@@ -991,6 +1033,13 @@ impl Unlocked {
     /// card the server lists, with no events and
     /// [`TaskLog::log_warning`] saying why.
     pub async fn task_log(&self, wanted: &str) -> ClientResult<TaskLog> {
+        self.audit_read(self).task_log(wanted).await
+    }
+}
+
+impl<S: SessionRead> AuditRead<'_, S> {
+    /// Audit events and the task card, including the fallback when the log fails.
+    pub async fn task_log(&self, wanted: &str) -> ClientResult<TaskLog> {
         let mut events = match self
             .audit_log(&LogFilter {
                 task: Some(wanted.to_owned()),
@@ -1010,11 +1059,18 @@ impl Unlocked {
         let (card, decision) = match self.task_info(task_id).await.ok() {
             Some(info) => (
                 Some(self.card(&info).await?),
-                self.verified_decision(&info)?,
+                self.read_session()
+                    .await?
+                    .as_ref()
+                    .verified_decision(&info)?,
             ),
             None => (None, None),
         };
-        let sites = self.sites_of(card.as_ref(), decision.as_ref(), &events);
+        let sites =
+            self.read_session()
+                .await?
+                .as_ref()
+                .sites_of(card.as_ref(), decision.as_ref(), &events);
         let agent = events.iter().find_map(|l| l.agent_id);
         let started = events
             .iter()
@@ -1084,7 +1140,9 @@ impl Unlocked {
             log_warning: Some(log_unreadable("The task is shown", &why)),
         })
     }
+}
 
+impl Unlocked {
     /// The account's running tasks, newest first, with their decisions
     /// verified.
     pub(crate) async fn live_tasks(&self) -> ClientResult<Vec<LiveTask>> {

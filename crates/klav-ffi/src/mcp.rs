@@ -41,6 +41,33 @@ impl McpNames {
         }
     }
 
+    /// Activity only needs the proxy's verified grant. Looking up the
+    /// full proxy status would also contact the hosted proxy.
+    pub(crate) fn from_agents(agents: Vec<klav_client::agents::AgentView>) -> Self {
+        let Some(agent) = agents.into_iter().find(|a| a.credential_proxy) else {
+            return Self::default();
+        };
+        let Some(grant) = agent.grant else {
+            return Self::default();
+        };
+        let profiles = grant
+            .items
+            .iter()
+            .filter_map(|item| {
+                grant
+                    .profiles
+                    .iter()
+                    .find(|p| p.item_id == Some(item.item_id))
+                    .filter(|p| p.mcp.is_some())
+                    .map(|p| (item.item_id, p.name.clone()))
+            })
+            .collect();
+        Self {
+            proxy: Some(agent.id),
+            profiles,
+        }
+    }
+
     /// The MCP profile of `item`, when `agent` is the account's proxy.
     pub(crate) fn profile(&self, agent: Option<AgentId>, item: Option<ItemId>) -> Option<String> {
         if agent.is_none() || agent != self.proxy {

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::audit::{Entry, LogFilter, LogLine};
 use crate::error::ClientResult;
 use crate::session::Unlocked;
+use crate::{SessionRead, audit::AuditRead};
 
 /// How an agent's use of an item went, for the app to say in words: «allowed
 /// by your policy», «approved once», «approved for 15 min», «inside the task
@@ -151,13 +152,22 @@ impl Unlocked {
     /// finds one this device no longer has): every event an agent wrote
     /// about it, newest first, with how it went.
     pub async fn item_activity(&self, item: &str) -> ClientResult<ItemActivity> {
+        self.audit_read(self).item_activity(item).await
+    }
+}
+
+impl<S: SessionRead> AuditRead<'_, S> {
+    /// Resolve the item before the download and its activity afterwards.
+    pub async fn item_activity(&self, item: &str) -> ClientResult<ItemActivity> {
         let item_id = match item.trim().parse::<ItemId>() {
             Ok(id) => id,
-            Err(_) => self.find_item(item)?.item,
+            Err(_) => self.read_session().await?.as_ref().find_item(item)?.item,
         };
         let entries = self.audit_entries().await?;
         let agents = self.agent_names().await?;
-        let lines = self.log_lines(
+        let held = self.read_session().await?;
+        let u = held.as_ref();
+        let lines = u.log_lines(
             &entries,
             &agents,
             &LogFilter {
@@ -165,9 +175,11 @@ impl Unlocked {
                 ..LogFilter::default()
             },
         )?;
-        Ok(self.activity_of(item_id, &entries, lines))
+        Ok(u.activity_of(item_id, &entries, lines))
     }
+}
 
+impl Unlocked {
     /// [`Self::item_activity`] over what is already downloaded.
     pub(crate) fn activity_of(
         &self,

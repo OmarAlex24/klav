@@ -15,8 +15,10 @@
 //!   also hold the polls' turn, so a network read that comes after one
 //!   waits for it ([`Queue::admit`]) and overlapping polls never starve a
 //!   decision. A sync applying what it fetched ([`Queue::quiet`]) takes
-//!   only the writers' queue: it may wait long for a slow read (the audit
-//!   log) to let go, and the polls do not wait with it.
+//!   only the writers' queue. The polls can run while it waits.
+//! - Audit and sandbox polls release the hold after admission. Each
+//!   local step borrows it again, including token renewal. Locking
+//!   retires the session and cancels outstanding downloads.
 //!
 //! No `unsafe`: a `Condvar` wakes the writer.
 
@@ -209,7 +211,7 @@ mod tests {
     #[test]
     fn polls_wait_for_a_decision_but_not_for_a_sync_applying() {
         let (hold, queue) = (Arc::new(Hold::new(0)), Arc::new(Queue::default()));
-        // A network read stuck on a slow server: the audit log.
+        // A network read stuck on a slow server: an approvals poll.
         let stuck = hold.read();
         // A sync that fetched, waiting to apply.
         let apply = {

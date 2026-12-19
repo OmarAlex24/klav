@@ -26,15 +26,27 @@ stuck calls could hold every thread. They also read the four lists of
 Requests one after the other, and showed none of them until the last one
 answered.
 
+On 2026-12-18 the shared hold still blocked every writer in production.
+Opening Sentinel started a sandbox poll that downloaded thousands of events
+from the beginning. A poll could outlast the caller's timeout, blocking
+issuer changes, decisions and the apply step of a sync. Unlocking started
+another poll.
+
 ## Decision
 
-1. **The audit log's views are network reads.** `audit_log`,
-   `item_activity`, `verify_audit`, `task_log` and `agent_exposure` take
-   `&Unlocked`. They go through `klavd`'s shared hold as the polls do. They
-   answer from the local copy, and a stale copy syncs in the background
-   (ADR 0026 §1). The chain copy they share only grows, and memory and disk
-   change together. What they notice (a copy of the chain that does not open)
-   shows at once in `Unlocked::warnings()`, and the next sync folds it in.
+1. **Audit and sandbox reads release the session for HTTP** (amended
+   2026-12-19). After poll admission, both engines use the same client
+   reader for log views, task and agent reports, verification, all three
+   sandbox lists and secret request cards that need the log. It borrows
+   the current session briefly for an API handle and a zeroizing access
+   token, refreshing if due. It drops
+   the hold before sending or reading a response, including agent and
+   task lookups, heartbeat state and the signed head upload. On a 401
+   it refreshes under a shared hold and retries once. No vault or signing
+   key goes into a download. Views still resolve names from the local
+   copy and refresh stale vaults in the background (ADR 0026 §1).
+   Warnings about the local chain appear in `Unlocked::warnings()`
+   immediately and the next sync folds them in.
 2. **A sync holds the vault only to apply.** `klav sync`, a stale copy
    before `vault_health`, the background sync and the reads that need a
    fresh copy all plan under the shared hold, fetch with no hold, and apply
@@ -48,14 +60,13 @@ answered.
 3. **Polls let decisions go first, not syncs.** The writers' queue has two
    parts. The person's writes (`lock`) hold the polls' turn: a poll that
    comes after one waits for it, as before. A sync that applies what it
-   fetched (`lock_quietly`) waits only behind the other writers. It may
-   wait long for a slow network read to let go, and the polls don't wait
-   with it.
+   fetched (`lock_quietly`) queues only with other writers. Polls can
+   proceed while it waits.
 4. **`KlavCore` follows the same rules** (`klav-ffi`, `hold.rs`). Local reads
    share the session and never wait for a network call, or for a writer
-   waiting for one. Network reads also share it, after the person's writes
-   already waiting. The person's writes run one at a time. `sync()` plans,
-   fetches and applies as `klavd` does. It applies only to the session it
+   waiting for one. Network reads first wait for the person's queued
+   writes. The person's writes run one at a time. `sync()` plans, fetches
+   and applies as `klavd` does. It applies only to the session it
    planned on, so a move (ADR 0028 §4) or a new unlock plans again. `lock()`
    still never waits. A call in flight on a locked session still gives
    nothing back, and its keys still go when it ends.
@@ -65,23 +76,55 @@ answered.
    together, and each shows as it lands. Requests no longer wait for the
    sync, the site offer or push after an unlock.
 
+### Audit verification and publication
+
+- A sandbox poll reads heartbeat watermarks before `/v1/sync`, then
+  extends the account's sealed copy as log views do (ADR 0033 §8.4).
+  Ask for `after = last_verified_seq - 1` so even an idle server must
+  return the pinned event byte for byte with the same hash. Compare any
+  later events already downloaded by a view too. Check page positions,
+  advertised length and hash continuity. Start at zero without a pin or
+  a usable copy that reaches it. An inconsistent tail triggers a full
+  reread and remains evidence of tampering even if the reread succeeds.
+- Only the download is incremental. Replay the entire verifier with one
+  fresh agent list and the signed heads on every poll (ADR 0030 §4).
+  This includes grants, nonces across the boundary, sandbox lifecycles
+  and store epochs. Use those same identities for the heartbeat (ADR 0036
+  E3.3). The cache can contain events a view has never verified.
+  Explicit `klav log verify` always downloads from zero. Only that full
+  read can expose a server serving different historical bytes on earlier
+  pages while replaying the correct overlap.
+- Serialize sandbox polls and explicit verifications with a separate
+  mutex. A secret request decision can already hold the session
+  exclusively. If a verifier is active, the card still checks the full
+  chain but leaves head publication to that verifier. Waiting for it
+  here could deadlock when it needs the session again.
+- Recheck the current copy and pin before publication. The copy only
+  grows and an unchanged copy needs no resealing. Sign locally, release
+  for the upload and pin only after acknowledgement. In `klavd`,
+  `unless_locked` covers the entire request. In `KlavCore`, retiring a
+  session cancels its pending downloads. Replacing the verification
+  mutex on log reset invalidates earlier readers before they can write
+  the copy, pin or heartbeat watermark.
+
 **Rejected:**
 
 - **Shorter HTTP timeouts.** 10 s to connect and 60 s per request are bounded
   already, and a slow link needs them for large log pages. A local read must
   not wait for the network at all, however short the wait.
-- **Downloading the log without the session**, as a sync does. It would
-  free writers too, but it needs the session's token renewal outside
-  `Unlocked`. The shared hold is enough to stop holding up reads.
+- **A shared hold across the download.** This protected local reads but
+  left writes waiting behind every background poll.
+- **Trusting a cached verification result.** It would miss changes to the
+  agent list or signed heads and lose checks that span multiple pages.
 
 ## Consequences
 
 - An item added on another device seconds ago can show by ID in the log
   until the background sync brings it, as every other read already does
   (ADR 0026, «one read of delay»).
-- A person's write still waits for the network reads already in flight on
-  that session, and the polls that come after it wait for the write. Local
-  reads never wait for either.
+- A person's write can still wait for token renewal and other network
+  reads that share the session. Audit downloads and sandbox polls no
+  longer delay it or a sync applying its changes.
 - Writes that talk to the server keep the vault to themselves while they
   do (create, edit, decide). That includes uploading the outboxes after a
   sync, which only uses the network when something is queued.

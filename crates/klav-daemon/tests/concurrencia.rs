@@ -496,6 +496,16 @@ async fn stuck_on_the_network_holds_up_no_reads_and_no_polls(
     let listener = hang(&mut server).await;
     let mut held = Vec::new();
     let stuck_home = home.clone();
+    let audit = matches!(
+        stuck,
+        Request::AuditLog { .. }
+            | Request::ItemActivity { .. }
+            | Request::VerifyAudit
+            | Request::SandboxListChecked
+            | Request::TaskLog { .. }
+            | Request::AgentExposure { .. }
+            | Request::SecretRequests { .. }
+    );
     let what = format!("{stuck:?}");
     let stuck = tokio::spawn(async move {
         client(&stuck_home)
@@ -541,6 +551,15 @@ async fn stuck_on_the_network_holds_up_no_reads_and_no_polls(
         assert!(!stuck.is_finished(), "{what} is still in flight");
     }
 
+    // AuditReset takes the person's exclusive hold and needs no network.
+    // It must finish even while the audit or sandbox request is stalled.
+    if audit {
+        quick(app.call::<Vec<String>>(Request::AuditReset))
+            .await
+            .expect("reset while downloading");
+        assert!(!stuck.is_finished(), "{what} is still in flight");
+    }
+
     // The Requests tab's poll does not queue behind it either.
     let poll_home = home.clone();
     let poll = tokio::spawn(async move {
@@ -568,6 +587,75 @@ async fn stuck_on_the_network_holds_up_no_reads_and_no_polls(
 /// Below this, [`stuck_on_the_network_holds_up_no_reads_and_no_polls`]
 /// waits for the copy to go stale first.
 const SHORT: Duration = Duration::from_secs(1);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sandbox_list_stuck_on_the_network_holds_up_no_writes() {
+    stuck_on_the_network_holds_up_no_reads_and_no_polls(
+        Request::SandboxListChecked,
+        "/v1/sync",
+        klav_daemon::SYNC_AFTER,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_applies_while_audit_verification_is_waiting_for_a_page() {
+    let mut server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    drop(account(&server, &home).await);
+    let _stop = daemon(&home).await;
+    assert!(unlock(&home).await.0.unlocked);
+
+    let listener = hang(&mut server).await;
+    let mut held = Vec::new();
+    let mut verifier = client(&home).await;
+    let stuck = tokio::spawn(async move {
+        verifier
+            .call::<serde_json::Value>(Request::VerifyAudit)
+            .await
+    });
+    assert!(reaches(&listener, &mut held, "/v1/audit").await);
+
+    // Keep the accepted connection stalled. The real server now takes
+    // new connections on the same port, so sync can fetch and apply.
+    drop(listener);
+    server.restart();
+    quick(client(&home).await.call::<SyncReport>(Request::Sync))
+        .await
+        .expect("sync");
+    assert!(!stuck.is_finished());
+    quick(client(&home).await.call::<DaemonStatus>(Request::Lock))
+        .await
+        .unwrap();
+    let error = quick(stuck).await.unwrap().expect_err("cancelled");
+    assert_eq!(error.code, ErrorCode::Locked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_audit_reads_stuck_on_the_network_hold_up_no_writes() {
+    for (request, path) in [
+        (
+            Request::TaskLog {
+                task: "abcdef".into(),
+            },
+            "/v1/audit",
+        ),
+        (
+            Request::AgentExposure {
+                agent: klav_core::ids::AgentId::generate(),
+            },
+            "/v1/agents/",
+        ),
+        (
+            Request::SecretRequests { all: false },
+            "/v1/secret-requests",
+        ),
+    ] {
+        stuck_on_the_network_holds_up_no_reads_and_no_polls(request, path, klav_daemon::SYNC_AFTER)
+            .await;
+    }
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn item_activity_stuck_on_the_network_holds_up_no_reads_and_no_polls() {

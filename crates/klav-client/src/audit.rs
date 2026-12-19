@@ -13,6 +13,7 @@
 //! the chain, signed by the account, vouches for it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use klav_core::crypto::agent::{
     self, ApprovalToSign, GrantToSign, PauseScope, PauseToSign, SecretRequestDecisionToSign,
@@ -54,7 +55,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::Body;
 use crate::error::{ClientError, ClientResult};
-use crate::session::Unlocked;
+use crate::session::{Authenticated, SessionRead, Unlocked};
 
 /// Local file with the last head this device verified and signed.
 const PIN_FILE: &str = "audit-head.json";
@@ -2649,7 +2650,13 @@ fn accept_page(after: u64, page: AuditPage) -> AuditResult<(Vec<Entry>, bool)> {
         last = entry.seq;
         entries.push(parse_entry(entry)?);
     }
-    Ok((entries, last >= page.head_seq))
+    if last > page.head_seq {
+        return Err(tampered(format!(
+            "event {last} is past the advertised head {}",
+            page.head_seq
+        )));
+    }
+    Ok((entries, last == page.head_seq))
 }
 
 /// One stored event as the server (or this device's copy) holds it.
@@ -2678,7 +2685,7 @@ fn parse_entry(entry: AuditEntry) -> AuditResult<Entry> {
 /// before it, so a rewrite of anything earlier shows there), a new one must
 /// follow the copy's last hash, and the server's chain cannot end before
 /// the copy does.
-fn extend_chain(chain: &mut Vec<Entry>, after: u64, page: AuditPage) -> AuditResult<bool> {
+fn extend_chain(chain: &mut Arc<Vec<Entry>>, after: u64, page: AuditPage) -> AuditResult<bool> {
     let head = page.head_seq;
     let (entries, done) = accept_page(after, page)?;
     let have = chain.last().map_or(0, |e| e.seq);
@@ -2708,7 +2715,7 @@ fn extend_chain(chain: &mut Vec<Entry>, after: u64, page: AuditPage) -> AuditRes
                 entry.seq
             )));
         }
-        chain.push(entry);
+        Arc::make_mut(chain).push(entry);
     }
     Ok(done)
 }
@@ -3134,66 +3141,131 @@ pub(crate) fn find_task_in(entries: &[Entry], wanted: &str) -> ClientResult<Task
     }
 }
 
-impl Unlocked {
-    /// Every event of the account's log, in order: this device's copy
-    /// ([`CHAIN_FILE`]) and what the server added since (ADR 0033 §8.4).
-    /// Each page must go on from the previous one without gaps (ADR 0030
-    /// §4.7), the server must still hold the copy as it was
-    /// ([`extend_chain`]), and the chain must reach the head this device
-    /// verified ([`reaches_pin`]), also when there was no copy. Signatures
-    /// are checked by [`Self::verify_audit`], not here.
-    ///
-    /// Read-only on the account (`&self`): klavd and the apps run it under
-    /// a shared hold, so a log that downloads slowly never holds up the
-    /// vault's local reads. What it notices for later goes to the delayed
-    /// warnings, which the next sync folds in.
-    pub async fn audit_entries(&self) -> ClientResult<Vec<Entry>> {
-        let mut chain = self.cached_chain();
-        let known = chain.len();
-        // One event of overlap on the first request, to see that the
-        // server still has this device's last event as it was.
-        let mut after = chain.last().map_or(0, |e| e.seq.saturating_sub(1));
-        loop {
-            let page = self.chain_page(after).await?;
-            let done = extend_chain(&mut chain, after, page)?;
-            after = chain.last().map_or(0, |e| e.seq);
-            if done {
-                break;
-            }
-        }
-        let pin = choose_pin(self.account.account_id, self.load_pin(), false).0;
-        reaches_pin(&chain, pin)?;
-        if chain.len() != known {
-            self.keep_chain(&chain);
-        }
-        Ok(chain)
-    }
+/// A read tied to one session and one audit reset generation. Only a
+/// handle to the session is borrowed. No guard or vault key travels with
+/// a download (ADR 0066).
+pub struct AuditRead<'a, S> {
+    source: &'a S,
+    pub(crate) verification: Arc<tokio::sync::Mutex<()>>,
+}
 
-    async fn chain_page(&self, after: u64) -> ClientResult<AuditPage> {
-        let res = self
-            .authed(
-                Method::GET,
-                &format!("/v1/audit?after={after}"),
-                &Body::Empty,
-            )
-            .await?;
+impl<S: SessionRead> SessionRead for AuditRead<'_, S> {
+    async fn read_session(&self) -> ClientResult<impl AsRef<Unlocked>> {
+        let held = self.source.read_session().await?;
+        if !Arc::ptr_eq(&self.verification, &held.as_ref().audit_verify) {
+            return Err(ClientError::Invalid(
+                "the audit log was reset during the request".into(),
+            ));
+        }
+        Ok(held)
+    }
+}
+
+impl<S: SessionRead> AuditRead<'_, S> {
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> ClientResult<T> {
+        let res = self.request(Method::GET, path, &Body::Empty).await?;
         crate::api::json(res).await
     }
 
-    /// The whole chain as the server serves it now, from the first event:
-    /// what [`Self::verify_audit`] checks.
-    async fn download_chain(&self) -> AuditResult<Vec<Entry>> {
-        let mut entries: Vec<Entry> = Vec::new();
+    /// The first page overlaps by one, even when nothing has changed.
+    /// A later page may announce more events, never fewer.
+    async fn download(
+        &self,
+        mut chain: Arc<Vec<Entry>>,
+        mut after: u64,
+    ) -> AuditResult<Arc<Vec<Entry>>> {
+        let mut head = 0;
         loop {
-            let after = entries.last().map_or(0, |e| e.seq);
-            let page = self.chain_page(after).await?;
-            let (mut page, done) = accept_page(after, page)?;
-            entries.append(&mut page);
-            if done {
-                break;
+            let page: AuditPage = self.get(&format!("/v1/audit?after={after}")).await?;
+            if page.head_seq < head {
+                return Err(tampered(format!(
+                    "the chain was truncated while reading it (was {head}, now {})",
+                    page.head_seq
+                )));
             }
+            head = page.head_seq;
+            let next = page.entries.last().map_or(after, |e| e.seq);
+            if extend_chain(&mut chain, after, page)? {
+                return Ok(chain);
+            }
+            after = next;
         }
-        Ok(entries)
+    }
+
+    async fn entries(&self, mode: Download) -> AuditResult<Arc<Vec<Entry>>> {
+        let (copy, pin) = {
+            let held = self.read_session().await?;
+            let u = held.as_ref();
+            (
+                u.cached_chain(),
+                choose_pin(u.account.account_id, u.load_pin(), false).0,
+            )
+        };
+        // The first verification needs the whole log, even if a view
+        // already downloaded it. A restored copy can also lag its pin.
+        if matches!(mode, Download::Full)
+            || (matches!(mode, Download::Sandbox) && pin.is_none())
+            || copy.is_empty()
+            || reaches_pin(&copy, pin).is_err()
+        {
+            return self.download(Arc::default(), 0).await;
+        }
+        // A view can be ahead of the pin. Re-request all those events
+        // too, comparing each one with the copy as its page comes in.
+        let overlap = match mode {
+            Download::Sandbox => pin.map_or(0, |p| p.seq),
+            _ => copy.last().map_or(0, |e| e.seq),
+        };
+        let after = overlap.saturating_sub(1);
+        match self.download(Arc::clone(&copy), after).await {
+            Err(why @ AuditError::Tampered(_))
+                if matches!(mode, Download::Sandbox) && after > 0 =>
+            {
+                // Check the full response against the original prefix. A
+                // server that changes its story on retry still fails.
+                if let Ok(full) = self.download(Arc::default(), 0).await {
+                    holds_copy(&copy, &full)?;
+                }
+                Err(why)
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) async fn audit_entries(&self) -> ClientResult<Arc<Vec<Entry>>> {
+        let chain = self.entries(Download::View).await?;
+        self.read_session()
+            .await?
+            .as_ref()
+            .keep_chain(&chain, Download::View)?;
+        Ok(chain)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Download {
+    View,
+    Sandbox,
+    Full,
+}
+
+impl Unlocked {
+    /// Bind an audit read to the session that admitted it. Reacquire
+    /// through `source` only for local work and token renewal.
+    pub fn audit_read<'a, S: SessionRead>(&self, source: &'a S) -> AuditRead<'a, S> {
+        AuditRead {
+            source,
+            verification: Arc::clone(&self.audit_verify),
+        }
+    }
+
+    /// Every event in order. Checks continuity and the pin (ADR 0033
+    /// §8.4). Only verification and sandbox lists check signatures.
+    pub async fn audit_entries(&self) -> ClientResult<Vec<Entry>> {
+        self.audit_read(self)
+            .audit_entries()
+            .await
+            .map(Arc::unwrap_or_clone)
     }
 
     fn warn_later(&self, warning: String) {
@@ -3211,7 +3283,7 @@ impl Unlocked {
     /// [`CHAIN_FILE`]. A copy of another account is none; one that does
     /// not open is none too, with a warning, and the chain is downloaded
     /// again (the pinned head still holds it to what was verified).
-    fn cached_chain(&self) -> Vec<Entry> {
+    fn cached_chain(&self) -> Arc<Vec<Entry>> {
         self.load_chain();
         self.audit_chain
             .lock()
@@ -3264,7 +3336,7 @@ impl Unlocked {
                 self.audit_chain
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_or_insert(chain);
+                    .get_or_insert_with(|| Arc::new(chain));
             }
             Err(why) => self.warn_later(format!(
                 "{CHAIN_FILE}: {why}; downloading the audit log again"
@@ -3275,19 +3347,35 @@ impl Unlocked {
     /// Keeps `chain` as this device's copy, in memory and sealed on disk.
     /// A failed write is a warning: the views still work, downloading more.
     ///
-    /// Views run side by side under a shared hold, each downloading from
-    /// the copy it started with: the copy in memory and on disk only ever
-    /// grows, and both change together, so a view that ends last with
-    /// less never puts back a shorter copy.
-    fn keep_chain(&self, chain: &[Entry]) {
+    /// Each view loaded its starting copy before the download. Check
+    /// against any newer copy and pin before committing to memory and
+    /// disk together. An unchanged overlap needs no copy or disk write.
+    fn keep_chain(&self, chain: &Arc<Vec<Entry>>, mode: Download) -> AuditResult<()> {
         let mut kept = self
             .audit_chain
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if kept.as_ref().is_some_and(|k| k.len() > chain.len()) {
-            return;
+        reaches_pin(
+            chain,
+            choose_pin(self.account.account_id, self.load_pin(), false).0,
+        )?;
+        if let Some(copy) = &*kept {
+            if Arc::ptr_eq(copy, chain) {
+                return Ok(());
+            }
+            // The download already had to reach its starting copy.
+            // A concurrent view can have added more since then. Keep
+            // that extension if both agree on the entire overlap.
+            // A verifier about to sign must still reach the latest copy.
+            if matches!(mode, Download::View) && copy.len() > chain.len() {
+                return holds_copy(chain, copy);
+            }
+            holds_copy(copy, chain)?;
+            if copy.len() == chain.len() {
+                return Ok(());
+            }
         }
-        *kept = Some(chain.to_vec());
+        *kept = Some(Arc::clone(chain));
         let file = ChainFile {
             v: CHAIN_VERSION,
             account_id: self.account.account_id,
@@ -3315,6 +3403,7 @@ impl Unlocked {
         if let Err(e) = saved {
             self.warn_later(format!("cannot save {CHAIN_FILE}: {e}"));
         }
+        Ok(())
     }
 
     /// The last event this device verified, if it pinned one for this
@@ -3329,6 +3418,7 @@ impl Unlocked {
     /// the next view downloads the chain again instead of holding the
     /// server to it.
     pub fn forget_audit_copy(&mut self) -> ClientResult<Vec<&'static str>> {
+        self.audit_verify = Arc::default();
         *self
             .audit_chain
             .lock()
@@ -3351,23 +3441,6 @@ impl Unlocked {
             events,
             verified: self.verified_seq(),
         }
-    }
-
-    async fn agent_identities(&self) -> ClientResult<HashMap<AgentId, (String, PublicIdentity)>> {
-        let res = self.authed(Method::GET, "/v1/agents", &Body::Empty).await?;
-        let list: klav_proto::agent::AgentList = crate::api::json(res).await?;
-        list.agents
-            .into_iter()
-            .map(|a| {
-                Ok((
-                    a.id,
-                    (
-                        a.name,
-                        PublicIdentity::decode(a.public_identity.as_bytes())?,
-                    ),
-                ))
-            })
-            .collect()
     }
 
     fn pin_path(&self) -> std::path::PathBuf {
@@ -3408,27 +3481,50 @@ impl Unlocked {
     /// Then it holds it to this device's copy too ([`CHAIN_FILE`], which
     /// may go past the last verified head) and keeps it as the new copy.
     pub async fn verify_audit(&self) -> ClientResult<VerifyReport> {
-        Ok(self.verify_audit_with_agents().await?.0)
+        self.audit_read(self).verify_audit().await
     }
 
-    /// [`Self::verify_audit`], with the agents (name and identity) it
-    /// checked the chain against: a later check of an agent's signature
-    /// must use these, never a second answer of the server.
-    pub(crate) async fn verify_audit_with_agents(
+    /// The log, filtered and with names resolved on this device, newest first.
+    pub async fn audit_log(&self, filter: &LogFilter) -> ClientResult<Vec<LogLine>> {
+        self.audit_read(self).audit_log(filter).await
+    }
+}
+
+impl<S: SessionRead> AuditRead<'_, S> {
+    async fn agent_identities(&self) -> ClientResult<HashMap<AgentId, (String, PublicIdentity)>> {
+        let list: klav_proto::agent::AgentList = self.get("/v1/agents").await?;
+        list.agents
+            .into_iter()
+            .map(|a| {
+                Ok((
+                    a.id,
+                    (
+                        a.name,
+                        PublicIdentity::decode(a.public_identity.as_bytes())?,
+                    ),
+                ))
+            })
+            .collect()
+    }
+
+    /// Re-download and verify the whole chain for an explicit check.
+    pub async fn verify_audit(&self) -> ClientResult<VerifyReport> {
+        let _one = self.verification.lock().await;
+        Ok(self.verify_log(Download::Full, true).await?.0)
+    }
+
+    /// Replay every event even on a cache hit. The returned identities
+    /// are the only ones the sandbox heartbeat may be checked against.
+    pub(crate) async fn verify_log(
         &self,
+        mode: Download,
+        post: bool,
     ) -> AuditResult<(VerifyReport, HashMap<AgentId, (String, PublicIdentity)>)> {
-        // Downloading, checking, caching and posting the head is one
-        // operation even though the account itself is shared read-only:
-        // two of them must not interleave or post duplicate heads.
-        let _one = self.audit_verify.lock().await;
-        let entries = self.download_chain().await?;
+        let entries = self.entries(mode).await?;
         let listed = self.agent_identities().await?;
         let agents: HashMap<AgentId, PublicIdentity> =
             listed.iter().map(|(id, (_, p))| (*id, p.clone())).collect();
-        let res = self
-            .authed(Method::GET, "/v1/audit/heads", &Body::Empty)
-            .await?;
-        let heads: AuditHeads = crate::api::json(res).await?;
+        let heads: AuditHeads = self.get("/v1/audit/heads").await?;
         let heads: Vec<(Pin, Signature)> = heads
             .heads
             .iter()
@@ -3446,65 +3542,68 @@ impl Unlocked {
                 ))
             })
             .collect::<AuditResult<_>>()?;
-        let (pin, unpinned) = choose_pin(
-            self.account.account_id,
-            self.load_pin(),
-            !entries.is_empty(),
-        );
-        let mut report = verify_chain(
-            self.account.account_id,
-            self.identity.public(),
-            &agents,
-            &entries,
-            &heads,
-            pin,
-        )?;
+        let (account, public, stored) = {
+            let held = self.read_session().await?;
+            let u = held.as_ref();
+            (
+                u.account.account_id,
+                u.identity.public().clone(),
+                u.load_pin(),
+            )
+        };
+        let (pin, unpinned) = choose_pin(account, stored, !entries.is_empty());
+        let mut report = verify_chain(account, &public, &agents, &entries, &heads, pin)?;
         report.warnings.extend(unpinned.map(Unpinned::warning));
         report.unpinned = unpinned;
-        let mine = self.cached_chain();
-        holds_copy(&mine, &entries)?;
-        self.keep_chain(&entries);
-        if let Some(last) = entries
-            .last()
-            .filter(|last| !self.posted_head(last.seq, &last.hash))
-        {
-            let signature = sign_head(
-                &self.identity,
-                self.account.account_id,
-                last.seq,
-                &last.hash,
-            );
+        let signed = {
+            let held = self.read_session().await?;
+            let u = held.as_ref();
+            u.keep_chain(&entries, mode)?;
+            entries
+                .last()
+                .filter(|e| post && !u.posted_head(e.seq, &e.hash))
+                .map(|last| {
+                    let signature = sign_head(&u.identity, account, last.seq, &last.hash);
+                    (
+                        SignHead {
+                            seq: last.seq,
+                            hash: Blob::new(last.hash.to_vec()),
+                            signature: Blob::new(signature.to_bytes().to_vec()),
+                        },
+                        PinFile {
+                            account_id: Some(account),
+                            seq: last.seq,
+                            hash: last.hash,
+                        },
+                    )
+                })
+        };
+        if let Some((head, pin)) = signed {
             let res = self
-                .authed(
-                    Method::POST,
-                    "/v1/audit/heads",
-                    &Body::json(&SignHead {
-                        seq: last.seq,
-                        hash: Blob::new(last.hash.to_vec()),
-                        signature: Blob::new(signature.to_bytes().to_vec()),
-                    })?,
-                )
+                .request(Method::POST, "/v1/audit/heads", &Body::json(&head)?)
                 .await?;
             crate::api::empty(res).await?;
-            let pin = PinFile {
-                account_id: Some(self.account.account_id),
-                seq: last.seq,
-                hash: last.hash,
-            };
+            let held = self.read_session().await?;
+            let u = held.as_ref();
+            reaches_pin(&entries, choose_pin(account, u.load_pin(), false).0)?;
             let json = serde_json::to_vec(&pin)
                 .map_err(|e| ClientError::Invalid(format!("audit pin: {e}")))?;
-            crate::home::write_private(&self.pin_path(), &json)?;
+            crate::home::write_private(&u.pin_path(), &json)?;
         }
-        report.signed_head = entries.last().map(|last| last.seq);
+        if post {
+            report.signed_head = entries.last().map(|last| last.seq);
+        }
         Ok((report, listed))
     }
 
-    /// The log, filtered and with names resolved on this device, newest
-    /// first.
+    /// A filtered view, resolving names after the network reads.
     pub async fn audit_log(&self, filter: &LogFilter) -> ClientResult<Vec<LogLine>> {
         let entries = self.audit_entries().await?;
         let agents = self.agent_names().await?;
-        self.log_lines(&entries, &agents, filter)
+        self.read_session()
+            .await?
+            .as_ref()
+            .log_lines(&entries, &agents, filter)
     }
 
     /// The agents the server lists, by ID, with their names.
@@ -3516,7 +3615,9 @@ impl Unlocked {
             .map(|(id, (name, _))| (id, name))
             .collect())
     }
+}
 
+impl Unlocked {
     /// [`Self::audit_log`] over `entries`, already downloaded.
     pub(crate) fn log_lines(
         &self,
@@ -3647,6 +3748,7 @@ impl Unlocked {
 
 #[cfg(test)]
 mod tests {
+    mod download;
     use klav_core::crypto::identity::IdentityKeyPair;
     use klav_proto::audit::ActorKind;
 
@@ -3729,7 +3831,7 @@ mod tests {
     fn the_copy_on_this_device_holds_the_server_to_what_it_sent() {
         let full = chain(6);
         // Nothing on this device: the whole chain comes in.
-        let mut mine = Vec::new();
+        let mut mine = Arc::default();
         assert!(extend_chain(&mut mine, 0, chain_of(&full[..4], 4)).expect("first"));
         assert_eq!(mine.len(), 4);
         // Later, one event of overlap and the new ones.
@@ -3740,7 +3842,7 @@ mod tests {
         assert_eq!(mine.len(), 6);
 
         // Truncated: the server's chain ends before this device's copy.
-        let mut copy = full.clone();
+        let mut copy = Arc::new(full.clone());
         let why = security(extend_chain(&mut copy, 5, chain_of(&[], 5)));
         assert!(why.contains("truncated"), "{why}");
         let why = security(extend_chain(&mut copy, 5, chain_of(&[], 2)));
@@ -3756,19 +3858,19 @@ mod tests {
             e.hash = chain_hash(e.seq, &previous, &e.bytes);
             previous = e.hash;
         }
-        let mut copy = full[..4].to_vec();
+        let mut copy = Arc::new(full[..4].to_vec());
         let why = security(extend_chain(&mut copy, 3, chain_of(&forked[3..], 6)));
         assert!(why.contains("event 4 is not what the server sent"), "{why}");
 
         // A new event that does not follow the copy's last hash.
-        let mut copy = full[..4].to_vec();
+        let mut copy = Arc::new(full[..4].to_vec());
         let why = security(extend_chain(&mut copy, 4, chain_of(&forked[4..], 6)));
         assert!(why.contains("event 5 does not follow"), "{why}");
         assert_eq!(copy.len(), 4, "nothing taken from a refused page");
         // An altered event (its hash left as it was).
         let mut altered = full.clone();
         altered[4].bytes = b"{}".to_vec();
-        let mut copy = full[..4].to_vec();
+        let mut copy = Arc::new(full[..4].to_vec());
         security(extend_chain(&mut copy, 4, chain_of(&altered[4..], 6)));
     }
 

@@ -86,8 +86,8 @@ pub use error::{ClientError, ClientResult};
 pub use home::Home;
 pub use server::DEFAULT_SERVER;
 pub use session::{
-    ItemFilter, ItemLocation, ItemSummary, ProjectSummary, Resolved, SyncFetch, SyncPlan, Unlocked,
-    VaultSummary,
+    ItemFilter, ItemLocation, ItemSummary, ProjectSummary, Resolved, SessionRead, SyncFetch,
+    SyncPlan, Unlocked, VaultSummary,
 };
 pub use state::AccountFile;
 pub use sync::SyncReport;
