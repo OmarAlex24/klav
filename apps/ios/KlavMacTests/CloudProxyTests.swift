@@ -59,6 +59,19 @@ final class CloudProxyTests: XCTestCase {
 
     // MARK: The actions
 
+    func testProgressNamesTheActionInBothLanguages() throws {
+        let spanish = try es()
+        let labels: [(HostedProxyAction, String, String)] = [
+            (.use, "Enabling Klav Cloud Sentinel…", "Activando Klav Cloud Sentinel…"),
+            (.reset, "Setting it up again…", "Configurándolo de nuevo…"),
+            (.stop, "Stopping…", "Deteniendo…"),
+        ]
+        for (action, english, translation) in labels {
+            XCTAssertEqual(CloudProxyWords.busyLabel(action), english)
+            XCTAssertEqual(say(spanish, english), translation)
+        }
+    }
+
     func testUseStopAndResetNeedPresence() throws {
         let engine = SampleEngine(locked: false, touchID: false)
         engine.cloudProxyInfo = SampleCloud.notUsed()
@@ -81,27 +94,81 @@ final class CloudProxyTests: XCTestCase {
         XCTAssertThrowsError(try engine.hostedProxyActWithPassword(action: .stop, password: "sample"))
     }
 
-    /// Without Touch ID, «Stop using it» asks for the master password, and
-    /// nothing changes before it.
     @MainActor
-    func testStoppingAsksForThePasswordFirst() async throws {
-        let engine = SampleEngine(locked: false, touchID: false)
-        engine.cloudProxyInfo = SampleCloud.failing(.unverified, reason: "image_revoked")
+    private func unlocked(_ engine: SampleEngine) async throws -> MacModel {
         let model = MacModel.sample(engine)
         model.refresh()
         for _ in 0..<100 where model.phase != .unlocked {
             try await Task.sleep(for: .milliseconds(30))
         }
         XCTAssertEqual(model.phase, .unlocked)
+        return model
+    }
+
+    @MainActor
+    private func waitForPassword(_ model: MacModel) async throws -> PasswordPrompt {
+        for _ in 0..<100 where model.passwordPrompt == nil {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        return try XCTUnwrap(model.passwordPrompt)
+    }
+
+    /// Without Touch ID, progress spans the password prompt and retry.
+    @MainActor
+    func testStoppingAsksForThePasswordFirst() async throws {
+        let engine = SampleEngine(locked: false, touchID: false)
+        engine.cloudProxyInfo = SampleCloud.failing(.unverified, reason: "image_revoked")
+        let model = try await unlocked(engine)
         await model.loadCloudProxy()
         XCTAssertEqual(model.cloudProxy?.state, .unverified)
-        await model.actOnCloudProxy(.stop)
-        let prompt = try XCTUnwrap(model.passwordPrompt)
+        XCTAssertFalse(model.cloudProxyBusy)
+        let stopping = Task { await model.actOnCloudProxy(.stop) }
+        let prompt = try await waitForPassword(model)
         XCTAssertEqual(prompt.reason, CloudProxyWords.reasonFor(.stop))
+        XCTAssertEqual(model.cloudProxyBusyAction, .stop)
+        XCTAssertTrue(model.cloudProxyBusy)
         XCTAssertEqual(try engine.hostedProxy().state, .unverified, "nothing before the password")
         try await prompt.retry("sample")
+        await stopping.value
+        XCTAssertFalse(model.cloudProxyBusy)
         XCTAssertEqual(model.cloudProxy?.state, .notUsed)
         XCTAssertFalse(model.cloudProxyNotes.isEmpty)
+    }
+
+    @MainActor
+    func testResetKeepsItsProgressUntilCancelledAndCanBeRetried() async throws {
+        let engine = SampleEngine(locked: false, touchID: false)
+        engine.cloudProxyInfo = SampleCloud.failing(.lostKeys, reason: "lost_keys")
+        let model = try await unlocked(engine)
+        await model.loadCloudProxy()
+        let resetting = Task { await model.actOnCloudProxy(.reset) }
+        let prompt = try await waitForPassword(model)
+        XCTAssertEqual(model.cloudProxyBusyAction, .reset)
+        await model.actOnCloudProxy(.stop)
+        XCTAssertEqual(model.passwordPrompt?.id, prompt.id, "a second press cannot replace the reset")
+        XCTAssertEqual(model.cloudProxyBusyAction, .reset)
+        model.passwordPrompt = nil
+        await resetting.value
+        XCTAssertNil(model.cloudProxyBusyAction)
+        XCTAssertNil(model.cloudProxyProblem)
+        XCTAssertEqual(model.cloudProxy?.state, .lostKeys)
+
+        let retry = Task { await model.actOnCloudProxy(.reset) }
+        let next = try await waitForPassword(model)
+        try await next.retry("sample")
+        await retry.value
+        XCTAssertFalse(model.cloudProxyBusy)
+        XCTAssertEqual(model.cloudProxy?.state, .verified)
+    }
+
+    @MainActor
+    func testFailedUseClearsProgress() async {
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.cloudProxyInfo = SampleCloud.verified(agent: "6f1c")
+        let model = MacModel.sample(engine)
+        await model.actOnCloudProxy(.use)
+        XCTAssertNotNil(model.cloudProxyProblem)
+        XCTAssertFalse(model.cloudProxyBusy)
     }
 
     /// The row loads itself when it appears, also while it shows nothing
@@ -110,11 +177,7 @@ final class CloudProxyTests: XCTestCase {
     func testTheRowLoadsWhenItAppears() async throws {
         let engine = SampleEngine(locked: false, touchID: true)
         engine.cloudProxyInfo = SampleCloud.verified(agent: "6f1c")
-        let model = MacModel.sample(engine)
-        model.refresh()
-        for _ in 0..<100 where model.phase != .unlocked {
-            try await Task.sleep(for: .milliseconds(30))
-        }
+        let model = try await unlocked(engine)
         XCTAssertNil(model.cloudProxy)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300),
                               styleMask: [.titled], backing: .buffered, defer: false)

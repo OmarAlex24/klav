@@ -11,8 +11,9 @@ struct CloudProxySection: View {
     @State private var info: HostedProxyInfo?
     @State private var notes: [String] = []
     @State private var problem: String?
-    @State private var busy = false
+    @State private var busyAction: HostedProxyAction?
     @State private var checking = false
+    private var busy: Bool { busyAction != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -79,6 +80,7 @@ struct CloudProxySection: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 8)
+        CloudProxyProgress(action: busyAction)
         VStack(spacing: 8) {
             switch info.state {
             case .notUsed:
@@ -120,9 +122,9 @@ struct CloudProxySection: View {
 
     private func act(_ action: HostedProxyAction) {
         guard !checking, !busy, let service = model.service else { return }
-        busy = true
+        busyAction = action
         Task {
-            defer { busy = false }
+            defer { busyAction = nil }
             guard await model.confirmPresence(CloudProxyWords.reasonFor(action)),
                   model.service === service, model.phase == .unlocked else { return }
             problem = nil

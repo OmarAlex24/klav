@@ -1086,6 +1086,8 @@ final class AgentGrantsTests: XCTestCase {
         await model.loadAgents(force: true)
         model.chooseFirstIssuer("ag1")
         XCTAssertEqual(model.managingIssuer?.agentId, "ag1")
+        XCTAssertEqual(model.managingIssuer?.plan(proxy: model.credentialProxy),
+                       .add(IssuerTarget(try XCTUnwrap(model.credentialProxy)), moving: false, from: nil))
         model.chooseFirstIssuer("ag2")
         XCTAssertEqual(model.managingIssuer?.agentId, "ag1")
         model.allowInSentinel()
@@ -1095,6 +1097,77 @@ final class AgentGrantsTests: XCTestCase {
         try await settle { model.phase == .locked }
         XCTAssertNil(model.managingIssuer)
         XCTAssertTrue(model.firstIssuerCandidates.isEmpty)
+    }
+
+    func testOnlyDetachedIssuersCanBeChosenAfterACloudReset() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.string(forKey: "KlavSampleCloud")
+        defaults.set("lost", forKey: "KlavSampleCloud")
+        let engine = SampleEngine(locked: false, touchID: true)
+        defaults.set(previous, forKey: "KlavSampleCloud")
+        engine.sandboxScenario = "empty"
+        let id = SandboxSamples.t3code
+        XCTAssertNotNil(try engine.devAgents().first { $0.agent.id == id }?.targetProxyName)
+        _ = try engine.hostedProxyActWithPassword(action: .reset, password: "sample")
+        let model = try await unlocked(engine)
+        model.section = .proxies
+        await model.loadCloudProxy()
+        await model.loadAgents()
+        let proxy = try XCTUnwrap(model.credentialProxy)
+        XCTAssertTrue(proxy.issuers.isEmpty)
+
+        // A reset leaves sandbox.proxy empty in the issuer's signed grant.
+        let detached = try XCTUnwrap(model.firstIssuerCandidates.first { $0.agent.id == id })
+        XCTAssertEqual(detached.role, .sandboxIssuer)
+        XCTAssertNil(detached.proxyHost)
+        XCTAssertNil(detached.targetProxyName)
+        var own = detached
+        own.agent.id = "own-issuer"
+        own.targetProxyName = "klav-proxy"
+        own.proxyHost = "proxy.home"
+        var hostOnly = own
+        hostOnly.agent.id = "host-only"
+        hostOnly.targetProxyName = nil
+        var nameOnly = own
+        nameOnly.agent.id = "name-only"
+        nameOnly.proxyHost = nil
+        var paused = detached
+        paused.agent.id = "paused"
+        paused.paused = AgentPauseInfo(everyone: false, sinceMs: 1, untilMs: nil)
+        var holding = detached
+        holding.agent.id = "holding"
+        holding.itemCount = 1
+        func show(_ agents: [DevAgentInfo]) {
+            model.agentsCache.land(AgentsRead(agents: agents, revocations: []),
+                                   mark: model.agentsCache.mark, at: Date())
+        }
+        show([own, hostOnly, nameOnly, paused, holding, detached])
+        XCTAssertEqual(model.firstIssuerCandidates.map(\.agent.id), [id])
+        model.chooseFirstIssuer(own.agent.id)
+        XCTAssertNil(model.managingIssuer)
+        XCTAssertEqual(IssuerProfilesRequest(agent: own).plan(proxy: proxy),
+                       .add(IssuerTarget(proxy), moving: true, from: "klav-proxy"))
+
+        model.chooseFirstIssuer(id)
+        let request = try XCTUnwrap(model.managingIssuer)
+        XCTAssertEqual(request.agentId, id)
+        XCTAssertNil(request.adding)
+        XCTAssertEqual(request.plan(proxy: proxy), .add(IssuerTarget(proxy), moving: true, from: nil))
+        var draft = IssuerDraft.new(url: IssuerTarget(proxy).startURL(nil))
+        draft.toggle("northflank")
+        let preview = try engine.proxyIssuerPreview(agent: id, spec: XCTUnwrap(draft.spec()))
+        XCTAssertEqual(preview.issuerId, id)
+        XCTAssertEqual(preview.url, "tls://a9a2e.proxy.klav.dev:443")
+        XCTAssertFalse(preview.pending)
+        XCTAssertTrue(engine.issuerAddCalls.isEmpty)
+
+        // The same ID is no longer eligible if it attaches before review.
+        own.agent.id = id
+        show([own])
+        XCTAssertTrue(model.firstIssuerCandidates.isEmpty)
+        model.managingIssuer = nil
+        model.chooseFirstIssuer(id)
+        XCTAssertNil(model.managingIssuer)
     }
 
     func testFirstIssuerFailsClosedAndRecoversOnFreshReads() async throws {
@@ -1176,6 +1249,8 @@ final class AgentGrantsTests: XCTestCase {
         func say(_ key: String) -> String { es.localizedString(forKey: key, value: "∅", table: nil) }
         XCTAssertEqual(say("Allow starting sandboxes…"), "Permitir que inicie sandboxes…")
         XCTAssertEqual(say("Move to %@…"), "Pasar a %@…")
+        XCTAssertEqual(say("This agent is already a sandbox issuer. Choose which profiles it can use with %@."),
+                       "Este agente ya es emisor de sandboxes. Elige qué perfiles puede usar con %@.")
         XCTAssertEqual(say("Proxy address"), "Dirección del proxy")
         XCTAssertEqual(say("Open Sentinel"), "Abrir Sentinel")
     }

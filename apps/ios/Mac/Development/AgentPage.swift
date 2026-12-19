@@ -77,7 +77,7 @@ struct AgentPage: View {
         .sheet(item: $model.managingIssuer) { request in
             // Sizes itself (the editor, or a compact notice). A change
             // there changes the agent's role and grant: read both again.
-            IssuerProfilesSheet(agentId: request.agentId, plan: issuerPlan(request.agentId)) {
+            IssuerProfilesSheet(agentId: request.agentId, plan: request.plan(proxy: model.credentialProxy)) {
                 Task {
                     if await readAgent() { await readGrant() }
                 }
@@ -232,13 +232,6 @@ struct AgentPage: View {
         savingLabel = false
     }
 
-    /// The issuer sheet for this agent and the account's proxy as last read.
-    private func issuerPlan(_ id: String) -> IssuerSheetPlan {
-        let issuer = agent?.role == .sandboxIssuer
-        return IssuerSheetPlan(proxy: model.credentialProxy, agentId: id, wasIssuer: issuer,
-                               formerProxy: issuer ? agent?.targetProxyName : nil)
-    }
-
     @ViewBuilder
     private func actions(_ item: DevAgentInfo, grant: GrantEditorInfo?) -> some View {
         let agent = item.agent
@@ -249,7 +242,7 @@ struct AgentPage: View {
             if item.role != .proxy, !agent.credentialProxy,
                let title = IssuerSheetPlan.buttonTitle(proxy: model.credentialProxy, agentId: agent.id,
                                                        wasIssuer: item.role == .sandboxIssuer) {
-                Button(title) { model.managingIssuer = IssuerProfilesRequest(agentId: agent.id) }
+                Button(title) { model.managingIssuer = IssuerProfilesRequest(agent: item) }
                     .buttonStyle(SecondaryButtonStyle(compact: true))
                     .fixedSize()
             }
