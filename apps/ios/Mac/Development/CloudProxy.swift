@@ -35,23 +35,25 @@ extension MacModel {
     /// «Use Klav Cloud Sentinel», «Stop using it» or «Set it up again»:
     /// Touch ID in klavd, or the master password here.
     func actOnCloudProxy(_ action: HostedProxyAction) async {
-        cloudProxyBusy = true
-        defer { cloudProxyBusy = false }
+        guard !cloudProxyBusy else { return }
+        let epoch = paneEpoch
+        cloudProxyBusyAction = action
+        defer { if epoch == paneEpoch { cloudProxyBusyAction = nil } }
         do {
-            try await withPresenceResult(CloudProxyWords.reasonFor(action)) { engine, password in
+            // Keep the action in flight through a master password retry.
+            let outcome = try await presenceResult(CloudProxyWords.reasonFor(action)) { engine, password in
                 try engine.hostedProxyActWithPassword(action: action, password: password)
-            } done: { [weak self] outcome in
-                guard let self else { return }
-                // The account's proxy changed with it: the panes read it again.
-                self.invalidate(PaneRead.proxyStatus)
-                self.cloudProxy = outcome.info
-                self.cloudProxyNotes = CloudProxyWords.notes(outcome)
-                self.cloudProxyProblem = nil
-                Task { await self.loadSandboxes(maxAge: 0) }
             }
+            guard epoch == paneEpoch else { return }
+            // The account's proxy changed with it: the panes read it again.
+            invalidate(PaneRead.proxyStatus)
+            cloudProxy = outcome.info
+            cloudProxyNotes = CloudProxyWords.notes(outcome)
+            cloudProxyProblem = nil
+            Task { await self.loadSandboxes(maxAge: 0) }
         } catch is CancellationError {
         } catch {
-            cloudProxyProblem = describe(error)
+            if epoch == paneEpoch { cloudProxyProblem = describe(error) }
         }
     }
 }
@@ -91,6 +93,7 @@ struct CloudProxyRow: View {
                     Spacer(minLength: 8)
                     actions(info)
                 }
+                CloudProxyProgress(action: model.cloudProxyBusyAction)
                 if info.state == .notUsed {
                     Text(verbatim: CloudProxyWords.useNote(replacesOwn: info.replacesOwn))
                         .font(.ui(12)).foregroundStyle(Palette.gris)
@@ -144,6 +147,7 @@ struct CloudProxyRow: View {
                     }
                 }
                 .padding(.top, 4)
+                CloudProxyProgress(action: model.cloudProxyBusyAction)
                 footer
             }
             .padding(14)

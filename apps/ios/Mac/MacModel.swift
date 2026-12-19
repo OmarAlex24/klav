@@ -397,7 +397,8 @@ final class MacModel: ObservableObject, RequestsModel {
     @Published var cloudProxy: HostedProxyInfo?
     @Published var cloudProxyNotes: [String] = []
     @Published var cloudProxyProblem: String?
-    @Published var cloudProxyBusy = false
+    @Published var cloudProxyBusyAction: HostedProxyAction?
+    var cloudProxyBusy: Bool { cloudProxyBusyAction != nil }
     /// The account's credential proxy and what it holds, read with Klav
     /// Cloud's row: Sentinel › Credentials and an item's «Sentinel» row.
     /// The enclave limits attestations, so one read stands for

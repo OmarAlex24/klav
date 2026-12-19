@@ -479,6 +479,7 @@ extension MacModel {
         cloudProxy = nil
         cloudProxyNotes = []
         cloudProxyProblem = nil
+        cloudProxyBusyAction = nil
         agentsFingerprint = nil
         topologyReady = false
     }

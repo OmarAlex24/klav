@@ -13,8 +13,30 @@ extension CredentialProxyInfo {
 /// the draft when the issuer has room.
 struct IssuerProfilesRequest: Identifiable, Equatable {
     let agentId: String
-    var adding: String? = nil
+    let adding: String?
+    private let wasIssuer: Bool
+    private let formerProxy: String?
     var id: String { agentId }
+
+    /// An issuer listed by the account's proxy.
+    init(agentId: String, adding: String? = nil) {
+        self.agentId = agentId
+        self.adding = adding
+        wasIssuer = true
+        formerProxy = nil
+    }
+
+    /// Setup and Agents start from the agent's own verified grant.
+    init(agent item: DevAgentInfo) {
+        agentId = item.agent.id
+        adding = nil
+        wasIssuer = item.role == .sandboxIssuer
+        formerProxy = wasIssuer ? item.targetProxyName : nil
+    }
+
+    func plan(proxy: CredentialProxyInfo?) -> IssuerSheetPlan {
+        IssuerSheetPlan(proxy: proxy, agentId: agentId, wasIssuer: wasIssuer, formerProxy: formerProxy)
+    }
 }
 
 /// Where the issuer sheet stands for one agent and the account's proxy
@@ -30,8 +52,8 @@ enum IssuerSheetPlan: Equatable {
     case cloudUnverified
     /// Already an issuer of the proxy: edit its profiles and limits, or remove it.
     case manage(ProxyIssuerRowInfo, IssuerTarget)
-    /// Not an issuer of it yet. `moving`: it starts sandboxes through
-    /// another proxy (named `from` when known), which this replaces.
+    /// Not an issuer of it yet. `moving`: already an issuer, possibly
+    /// detached after reset. `from` names its previous proxy when known.
     case add(IssuerTarget, moving: Bool, from: String?)
 
     /// `wasIssuer`/`formerProxy` come from the agent's verified role and
@@ -358,7 +380,7 @@ struct IssuerProfilesSheet: View {
             return String(localized: "This agent starts sandboxes through \(from), which the account no longer uses. Choose the profiles it may use with \(target.proxy) to move it there.")
         }
         if moving {
-            return String(localized: "This agent starts sandboxes through an older proxy. Choose the profiles it may use with \(target.proxy) to move it there.")
+            return String(localized: "This agent is already a sandbox issuer. Choose which profiles it can use with \(target.proxy).")
         }
         return String(localized: "Allow this agent to start sandboxes through \(target.proxy). Choose the profiles its sandboxes may use.")
     }
@@ -1060,11 +1082,8 @@ struct SmallMenu<Content: View>: View {
 }
 
 extension View {
-    /// An issuer of the account's proxy in its own «Manage sandbox
-    /// profiles», with `adding` checked when it has room: the one owner of
-    /// «Allow in sandboxes…», from a credential's or an MCP server's row and
-    /// from «GitHub in sandboxes». The person still reviews klavd's preview
-    /// and confirms with Touch ID or the master password.
+    /// Setup's first issuer or «Allow in sandboxes…» for an existing
+    /// issuer. Only the latter starts with a profile to add.
     func proxyIssuerSheet(_ request: Binding<IssuerProfilesRequest?>) -> some View {
         modifier(ProxyIssuerSheet(request: request))
     }
@@ -1081,8 +1100,7 @@ private struct ProxyIssuerSheet: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(item: $request) { request in
             IssuerProfilesSheet(agentId: request.agentId,
-                                plan: IssuerSheetPlan(proxy: model.credentialProxy, agentId: request.agentId,
-                                                      wasIssuer: true, formerProxy: nil),
+                                plan: request.plan(proxy: model.credentialProxy),
                                 adding: request.adding)
                 .environmentObject(model)
         }

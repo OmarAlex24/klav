@@ -8376,6 +8376,22 @@
         }
       }
     },
+    "Enabling Klav Cloud Sentinel…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabling Klav Cloud Sentinel…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activando Klav Cloud Sentinel…"
+          }
+        }
+      }
+    },
     "Enclave · %@": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -20656,6 +20672,22 @@
         }
       }
     },
+    "Setting it up again…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setting it up again…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configurándolo de nuevo…"
+          }
+        }
+      }
+    },
     "Setting up…": {
       "localizations": {
         "es": {
@@ -21627,6 +21659,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Detenido: otra copia de este puente está conectada."
+          }
+        }
+      }
+    },
+    "Stopping…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stopping…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deteniendo…"
           }
         }
       }
@@ -23530,6 +23578,22 @@
         }
       }
     },
+    "This agent is already a sandbox issuer. Choose which profiles it can use with %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This agent is already a sandbox issuer. Choose which profiles it can use with %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente ya es emisor de sandboxes. Elige qué perfiles puede usar con %@."
+          }
+        }
+      }
+    },
     "This agent isn’t in your account any more.": {
       "localizations": {
         "es": {
@@ -23546,16 +23610,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este agente inicia sandboxes a través de %@, que la cuenta ya no usa. Elige qué perfiles puede usar con %@ para pasarlo allí."
-          }
-        }
-      }
-    },
-    "This agent starts sandboxes through an older proxy. Choose the profiles it may use with %@ to move it there.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este agente inicia sandboxes a través de un proxy anterior. Elige qué perfiles puede usar con %@ para pasarlo allí."
           }
         }
       }

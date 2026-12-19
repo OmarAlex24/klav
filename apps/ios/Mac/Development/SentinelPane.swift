@@ -64,16 +64,20 @@ extension MacModel {
         return .choose
     }
 
-    /// The first issuer must be distinct from the proxy. Only offer
-    /// registrations and agents that can go through the standard review.
+    /// Reset clears the issuer's signed proxy but keeps its role. Either
+    /// a host or a target name still ties it to a proxy (ADR 0051 Q5).
     var firstIssuerCandidates: [DevAgentInfo] {
         guard firstIssuerStep == .choose, everyonePaused == nil,
               agentsCache.landed, let read = agentsCache.value else { return [] }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let board = AgentsBoard(read.agents)
-        return (board.waiting + board.agents).filter { item in
+        let detached = board.infrastructure.filter {
+            $0.role == .sandboxIssuer && $0.proxyHost == nil && $0.targetProxyName == nil
+        }
+        let registrations = board.waiting.filter { $0.role == .standard }
+        return (registrations + board.agents + detached).filter { item in
             let agent = item.agent
-            return item.role == .standard && !agent.credentialProxy && agent.id != credentialProxy?.agentId
+            return !agent.credentialProxy && agent.id != credentialProxy?.agentId
                 && item.itemCount == 0 && item.paused == nil && pause(ofAgent: agent.id) == nil
                 && (agent.status == "active" || agent.expiresAt > now)
         }
@@ -81,8 +85,8 @@ extension MacModel {
 
     func chooseFirstIssuer(_ id: String) {
         guard section == .proxies, canChangeItems, !sheetOpen,
-              firstIssuerCandidates.contains(where: { $0.agent.id == id }) else { return }
-        managingIssuer = IssuerProfilesRequest(agentId: id)
+              let candidate = firstIssuerCandidates.first(where: { $0.agent.id == id }) else { return }
+        managingIssuer = IssuerProfilesRequest(agent: candidate)
     }
 }
 
@@ -365,6 +369,7 @@ private struct SentinelChoice: View {
                     EmptyView()
                 }
             }
+            CloudProxyProgress(action: model.cloudProxyBusyAction)
             switch offer {
             case .reading:
                 paragraph(SentinelWords.cloudManaged)
@@ -549,12 +554,7 @@ private struct IssuersBlock: View {
             }
         }
         .padding(.top, 28)
-        .sheet(item: $model.managingIssuer) { request in
-            IssuerProfilesSheet(agentId: request.agentId,
-                                plan: IssuerSheetPlan(proxy: model.credentialProxy, agentId: request.agentId,
-                                                      wasIssuer: false, formerProxy: nil))
-                .environmentObject(model)
-        }
+        .proxyIssuerSheet($model.managingIssuer)
     }
 
     private var candidates: some View {
@@ -573,7 +573,7 @@ private struct IssuersBlock: View {
                     FieldBlock {
                         ForEach(Array(choices.enumerated()), id: \.element.agent.id) { index, item in
                             if index > 0 { Rule() }
-                            candidate(item.agent)
+                            candidate(item)
                         }
                     }
                 }
@@ -587,15 +587,20 @@ private struct IssuersBlock: View {
         .padding(.top, 6)
     }
 
-    private func candidate(_ agent: AgentItem) -> some View {
-        HStack(spacing: 10) {
+    private func candidate(_ item: DevAgentInfo) -> some View {
+        let agent = item.agent
+        return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: "“\(AgentText.line(agent.name, max: 64))”")
                     .font(.ui(13, .medium)).lineLimit(1)
                 HStack {
                     Text(verbatim: AgentText.idPrefix(agent.id)).font(.mono(11))
-                    Text(agent.status == "pending" ? "Pending approval" : "Active").font(.ui(12))
-                }.foregroundStyle(Palette.gris)
+                    if item.role == .sandboxIssuer {
+                        Text(verbatim: ActivityWords.roleBadge(item))
+                    } else {
+                        Text(agent.status == "pending" ? "Pending approval" : "Active")
+                    }
+                }.font(.ui(12)).foregroundStyle(Palette.gris)
             }
             Spacer(minLength: 4)
             SmallAction(title: "Choose profiles…",

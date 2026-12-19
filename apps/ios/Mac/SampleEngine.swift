@@ -467,8 +467,9 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             agentList.append(SampleCloud.pendingAgent("6f1c", now: now))
         }
         grants = Self.makeGrants(now: now)
-        // The GitHub row opens each issuer's real detail view by agent ID.
-        if ["granted", "ungranted", "api"].contains(scenario) {
+        // GitHub opens each issuer by ID. After a Cloud reset, Setup
+        // needs the same agents even though the new proxy lists none.
+        if ["granted", "ungranted", "api"].contains(scenario) || cloudProxyInfo.state == .lostKeys {
             for issuer in sampleIssuers {
                 agentList.append(issuerAgent(issuer.agentId, name: issuer.name))
                 grants[issuer.agentId] = SampleGrant(projects: [], editor: nil, readOnly: .issuer, version: 1)
@@ -2062,8 +2063,11 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                 default: .standard
                 }
                 let person = sampleAgentLabels[agent.id]
-                return DevAgentInfo(agent: agent, role: role, proxyProfiles: [], proxyHost: nil,
-                                    targetProxyName: nil, issuerCount: 0, itemCount: 0,
+                let issuer = role == .sandboxIssuer ? sampleIssuers.first { $0.agentId == agent.id } : nil
+                return DevAgentInfo(agent: agent, role: role, proxyProfiles: [],
+                                    proxyHost: issuer.flatMap { URLComponents(string: $0.url)?.host },
+                                    targetProxyName: issuer == nil ? nil : proxyNow().agentName,
+                                    issuerCount: 0, itemCount: 0,
                                     personLabel: person?.label, personHost: person?.host,
                                     lastSeenMs: seen,
                                     approvedMs: agent.status == "active" ? agent.createdAt + 60_000 : nil,
@@ -3519,6 +3523,8 @@ extension SampleEngine {
                     ? ["rotate these provider tokens at each provider: Klav can't do it for you (ADR 0036 §18): Northflank"]
                     : [])
             case .reset:
+                // The old issuers keep their role but lose the channel.
+                sampleIssuers = []
                 cloudProxyInfo = SampleCloud.verified(agent: "9a2e",
                                                       credentials: UInt32(max(sampleProxy.cloud.count, 1)))
                 return HostedProxyOutcomeInfo(info: cloudProxyInfo,

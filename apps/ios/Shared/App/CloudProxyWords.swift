@@ -78,6 +78,14 @@ enum CloudProxyWords {
 }
 
 extension CloudProxyWords {
+    static func busyLabel(_ action: HostedProxyAction) -> String {
+        switch action {
+        case .use: return String(localized: "Enabling Klav Cloud Sentinel…")
+        case .stop: return String(localized: "Stopping…")
+        case .reset: return String(localized: "Setting it up again…")
+        }
+    }
+
     /// What the master-password sheet says it's for.
     static func reasonFor(_ action: HostedProxyAction) -> String {
         switch action {
