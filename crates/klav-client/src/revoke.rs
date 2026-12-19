@@ -20,10 +20,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{AgentView, GrantedProjectView};
 use crate::api::Body;
-use crate::audit::{LogFilter, log_unreadable};
+use crate::audit::{AuditRead, Entry, LogFilter, LogLine, log_unreadable};
 use crate::error::{ClientError, ClientResult};
 use crate::home::{Home, write_private};
-use crate::session::{Unlocked, now_ms};
+use crate::session::{SessionRead, Unlocked, now_ms};
 
 /// `$KLAV_HOME/revocations.bin`: the key changes this device still owes,
 /// and what it signed for each agent (ADR 0033, amendment of 2026-11-10,
@@ -739,48 +739,68 @@ impl Unlocked {
     /// says the account granted it, so the sheet shows what the key change
     /// covers.
     pub async fn agent_exposure(&self, id: AgentId) -> ClientResult<Exposure> {
+        self.audit_read(self).agent_exposure(id).await
+    }
+}
+
+impl<S: SessionRead> AuditRead<'_, S> {
+    /// Read the grant and use a single chain for both the projects and
+    /// the item accesses. A broken chain must not hide the grant.
+    pub async fn agent_exposure(&self, id: AgentId) -> ClientResult<Exposure> {
         let info = self.agent_info(id).await?;
-        let view = self.view_lenient(info.clone());
-        let mut warnings = Vec::new();
-        // The grants this device signed for it count too; a record that
-        // does not open only says so here (revoking says it louder).
-        let signed = match self.load_progress() {
-            Ok(file) => file.signed.get(&id).cloned(),
-            Err(e) => {
-                warnings.push(e.to_string());
-                None
-            }
+        let entries = self.audit_entries().await;
+        let names = match &entries {
+            Ok(_) => Some(self.agent_names().await?),
+            Err(_) => None,
         };
-        let held = self
-            .projects_held(&info, &view, true, signed.as_ref(), &mut warnings)
-            .await;
-        let mut exposure = match self.exposure_of(view.clone()).await {
+        let session = self.read_session().await?;
+        let u = session.as_ref();
+        let view = u.view_lenient(info.clone());
+        let signed = u
+            .load_progress()
+            .ok()
+            .and_then(|f| f.signed.get(&id).cloned());
+        let held = u.projects_held(
+            &info,
+            &view,
+            Some(entries.as_deref().map(Vec::as_slice)),
+            signed.as_ref(),
+            &mut Vec::new(),
+        );
+        let lines = entries.and_then(|entries| {
+            u.log_lines(&entries, &names.unwrap_or_default(), &agent_filter(view.id))
+        });
+        let mut exposure = match lines {
+            Ok(lines) => u.exposure_lines(view, &lines),
             Err(e @ ClientError::Security(_)) => {
                 Exposure::of_grant(view, Some(log_unreadable("What it saw is shown", &e)))
             }
-            other => other?,
+            Err(e) => return Err(e),
         };
-        exposure.projects = held
-            .projects
-            .iter()
-            .map(|p| self.project_view(*p))
-            .collect();
+        exposure.projects = held.projects.iter().map(|p| u.project_view(*p)).collect();
         exposure.projects_unknown = held.projects.is_empty() && (held.log_failed || !held.known);
         Ok(exposure)
     }
+}
 
+fn agent_filter(id: AgentId) -> LogFilter {
+    LogFilter {
+        agent: Some(id.to_string()),
+        ..LogFilter::default()
+    }
+}
+
+impl Unlocked {
     /// [`Self::agent_exposure`] of `view`, with the log.
     async fn exposure_of(&self, view: AgentView) -> ClientResult<Exposure> {
-        let id = view.id;
-        let lines = self
-            .audit_log(&LogFilter {
-                agent: Some(id.to_string()),
-                ..LogFilter::default()
-            })
-            .await?;
+        let lines = self.audit_log(&agent_filter(view.id)).await?;
+        Ok(self.exposure_lines(view, &lines))
+    }
+
+    fn exposure_lines(&self, view: AgentView, lines: &[LogLine]) -> Exposure {
         let mut items: BTreeMap<ItemId, SeenItem> = BTreeMap::new();
         let mut denied = 0;
-        for line in &lines {
+        for line in lines {
             // The agent's own events, told apart by who wrote them, never
             // by the name (an agent may be called `you`).
             if !line.action.starts_with("agent.") || !line.by_agent {
@@ -835,11 +855,11 @@ impl Unlocked {
             seen.secret |= seen.attachments > 0;
         }
         items.sort_by_key(|i| std::cmp::Reverse(i.last_at));
-        Ok(Exposure {
+        Exposure {
             items,
             denied,
             ..Exposure::of_grant(view, None)
-        })
+        }
     }
 
     /// Revokes an agent (signed by the account, effective on its next
@@ -934,9 +954,22 @@ impl Unlocked {
         // Its projects, as far as this device can verify them; with the key
         // change, also every project the log says it was granted, and every
         // project of a grant this device signed for it.
-        let mut held = self
-            .projects_held(&info, &view, rotate, signed.as_ref(), &mut warnings)
-            .await;
+        let log = if rotate && PublicIdentity::decode(info.public_identity.as_bytes()).is_ok() {
+            Some(self.audit_entries().await)
+        } else {
+            None
+        };
+        let mut held = self.projects_held(
+            &info,
+            &view,
+            log.as_ref().map(Result::as_deref),
+            signed.as_ref(),
+            &mut warnings,
+        );
+        if rotate && log.is_none() {
+            held.log_failed = true;
+            warnings.push("the agent's public key does not decode".into());
+        }
         if unreadable.is_some() && rotate {
             // Without the record, this device cannot tell whether the log
             // holds its last grant.
@@ -1925,6 +1958,10 @@ impl Unlocked {
     /// ADR 0033 §8.4): their projects and versions.
     async fn log_grants(&self, id: AgentId, public: &PublicIdentity) -> ClientResult<LogGrants> {
         let entries = self.audit_entries().await?;
+        Ok(self.grants_in(id, public, &entries))
+    }
+
+    fn grants_in(&self, id: AgentId, public: &PublicIdentity, entries: &[Entry]) -> LogGrants {
         let mut out = LogGrants::default();
         for entry in entries
             .iter()
@@ -1943,13 +1980,13 @@ impl Unlocked {
                 out.versions.insert(found.version);
             }
         }
-        Ok(out)
+        out
     }
 
     /// The projects whose keys agent `id` held, as far as this device can
     /// tell: the grant the server sends (verified, or read loosely when
     /// only its signature checks out), every project of every grant this
-    /// device signed for it (`signed`), and, with `with_log`, every project
+    /// device signed for it (`signed`), and, with `log`, every project
     /// of every `agent.granted` in the log chain the server presents.
     ///
     /// The server decides which grant it sends and where the chain ends:
@@ -1962,11 +1999,11 @@ impl Unlocked {
     /// the log: its projects can be missed (docs/modelo-de-amenazas.md,
     /// T189). No project is left out because its key may have changed
     /// since: in doubt, it changes again.
-    async fn projects_held(
+    fn projects_held(
         &self,
         info: &AgentInfo,
         view: &AgentView,
-        with_log: bool,
+        log: Option<Result<&[Entry], &ClientError>>,
         signed: Option<&SignedGrants>,
         warnings: &mut Vec<String>,
     ) -> Held {
@@ -2011,12 +2048,11 @@ impl Unlocked {
                 held.known = true;
             }
         }
-        if !with_log {
-            return held;
-        }
+        let Some(log) = log else { return held };
         match public.as_ref() {
-            Some(public) => match self.log_grants(id, public).await {
-                Ok(found) => {
+            Some(public) => match log {
+                Ok(entries) => {
+                    let found = self.grants_in(id, public, entries);
                     if let Some(why) = log_misses_signed(signed, &found) {
                         held.log_failed = true;
                         warnings.push(why);

@@ -10,12 +10,12 @@
 //! into a barrier for later readers. No `unsafe`; the waking below uses
 //! only `tokio::sync::Notify`. Network polls join the person's writes'
 //! queue (`turn`) just for admission, so they can overlap without starving
-//! a pending decision.
+//! a pending decision. Audit and sandbox polls then drop the shared hold
+//! before HTTP and borrow it again only for local work and token renewal.
 //!
 //! A sync applying what it fetched ([`RwMutex::lock_quietly`]) waits in
-//! `writers` only, never in `turn`: it may wait long for a slow network
-//! read (the audit log) to let go, and the polls of Requests must not wait
-//! with it (the slow-network regression of 2026-12-18).
+//! `writers` only, never in `turn`. Polls of Requests can still run while
+//! it waits for another reader (the slow-network regression of 2026-12-18).
 
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -246,7 +246,7 @@ mod tests {
         assert!(*ready(next.as_mut()).await.expect("poll resumes"));
     }
 
-    /// A sync that fetched while a network read (the audit log) is stuck
+    /// A sync that fetched while a network read is stuck
     /// waits for that read to apply, but the polls and the local reads do
     /// not wait for the sync; a decision still goes before later polls.
     #[tokio::test]

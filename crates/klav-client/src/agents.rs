@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::Body;
 use crate::error::{ClientError, ClientResult};
 use crate::item_grants::sealed_versions;
-use crate::session::{Unlocked, now_ms};
+use crate::session::{SessionRead, Unlocked, now_ms};
 
 /// An agent of the account, with what the person needs to decide.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,8 +226,20 @@ impl Unlocked {
     /// An agent whose grant this device cannot read is listed with
     /// [`AgentView::grant_error`], not dropped, and does not fail the list.
     pub async fn agents(&self) -> ClientResult<Vec<AgentView>> {
-        let res = self.authed(Method::GET, "/v1/agents", &Body::Empty).await?;
-        let list: AgentList = crate::api::json(res).await?;
+        self.audit_read(self).agents().await
+    }
+}
+
+impl<S: SessionRead> crate::audit::AuditRead<'_, S> {
+    pub(crate) async fn agent_info(&self, id: AgentId) -> ClientResult<AgentInfo> {
+        self.get(&format!("/v1/agents/{id}")).await
+    }
+
+    /// Verified grant views for the audit log's MCP names and exposure cost.
+    pub async fn agents(&self) -> ClientResult<Vec<AgentView>> {
+        let list: AgentList = self.get("/v1/agents").await?;
+        let held = self.read_session().await?;
+        let u = held.as_ref();
         // The inherited rules of every verified grant feed the protected
         // set (ADR 0032 §3.1): another device's protection arrives here
         // before its environment does.
@@ -244,22 +256,24 @@ impl Unlocked {
             // Only checked: a `revocations.bin` that does not load costs no
             // protection here, and `view_lenient` below, which writes the
             // grant down, says why.
-            if let Ok(payload) = self.check_grant(info.id, &public, grant) {
-                self.note_grant_protection(&payload);
+            if let Ok(payload) = u.check_grant(info.id, &public, grant) {
+                u.note_grant_protection(&payload);
             }
         }
-        let proxy = proxy_agent(&self.preferences());
+        let proxy = proxy_agent(&u.preferences());
         Ok(list
             .agents
             .into_iter()
             .map(|a| {
-                let mut view = self.view_lenient(a);
+                let mut view = u.view_lenient(a);
                 view.credential_proxy = proxy == Some(view.id);
                 view
             })
             .collect())
     }
+}
 
+impl Unlocked {
     /// One agent, by ID, name or a unique prefix of its ID.
     pub async fn agent(&self, wanted: &str) -> ClientResult<AgentView> {
         let agents = self.agents().await?;
@@ -267,10 +281,7 @@ impl Unlocked {
     }
 
     pub(crate) async fn agent_info(&self, id: AgentId) -> ClientResult<AgentInfo> {
-        let res = self
-            .authed(Method::GET, &format!("/v1/agents/{id}"), &Body::Empty)
-            .await?;
-        crate::api::json(res).await
+        self.audit_read(self).agent_info(id).await
     }
 
     /// [`share_recipient`] for agent `id`, whose v1 identity this device

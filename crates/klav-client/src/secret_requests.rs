@@ -42,12 +42,12 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
 use crate::api::Body;
-use crate::audit::SandboxRecord;
+use crate::audit::{AuditRead, Download, SandboxRecord};
 use crate::error::{ClientError, ClientResult};
 use crate::ops::{FieldInput, ItemPatch, NewItem, SecretText};
 use crate::proxy_admin::{PairingCheck, ProxyCredentialSpec};
 use crate::sandboxes::SandboxStatus;
-use crate::session::{ItemSummary, Unlocked, now_ms};
+use crate::session::{ItemSummary, SessionRead, Unlocked, now_ms};
 
 /// The sandbox a credential proxy asked for (ADR 0053 §3.3), as this
 /// device's verified audit chain shows it: never the server's copy (T299).
@@ -618,26 +618,12 @@ pub(crate) fn build_fulfillment_decision(
     Ok(decision)
 }
 
-impl Unlocked {
-    async fn secret_request_info(
-        &mut self,
-        id: SecretRequestId,
-    ) -> ClientResult<SecretRequestInfo> {
-        let res = self
-            .authed(
-                Method::GET,
-                &format!("/v1/secret-requests/{id}"),
-                &Body::Empty,
-            )
-            .await?;
-        crate::api::json(res).await
-    }
-
+impl<S: SessionRead> AuditRead<'_, S> {
     /// What the cards of `infos` are built against (see [`CardContext`]).
     /// The audit chain is verified only when one of them names a sandbox,
     /// once for all of them; a chain that does not verify fails only the
     /// sandbox cards.
-    async fn card_context(&self, infos: &[&SecretRequestInfo]) -> CardContext {
+    async fn card_context(&self, infos: &[&SecretRequestInfo]) -> ClientResult<CardContext> {
         let mut ctx = CardContext {
             now: now_ms(),
             ..CardContext::default()
@@ -668,18 +654,57 @@ impl Unlocked {
                 }
             }
         }
-        if let Ok(crate::preferences::PreferencesRead::Read(p)) = self.read_preferences() {
+        if let Ok(crate::preferences::PreferencesRead::Read(p)) =
+            self.read_session().await?.as_ref().read_preferences()
+        {
             ctx.current_proxy = p.proxy().agent_id;
         }
         if infos.iter().any(|i| i.sandbox_id.is_some()) {
+            // A decision may already hold the session exclusively. Never
+            // wait for a verifier that needs to borrow it to finish. If
+            // busy, still verify every event and leave posting to it.
+            let turn = self.verification.try_lock().ok();
             ctx.sandboxes = Some(
-                self.verify_audit_with_agents()
+                self.verify_log(Download::Full, turn.is_some())
                     .await
                     .map(|(report, _)| report.sandboxes)
                     .map_err(|e| ClientError::from(e).to_string()),
             );
         }
-        ctx
+        Ok(ctx)
+    }
+
+    /// Lists secret requests for this account (newest first). When `all` is
+    /// `false`, returns only pending requests.
+    pub async fn secret_requests(&self, all: bool) -> ClientResult<Vec<SecretRequestCard>> {
+        let list: SecretRequestList = self.get("/v1/secret-requests").await?;
+        let shown: Vec<&SecretRequestInfo> = list
+            .secret_requests
+            .iter()
+            .filter(|info| all || info.status == SecretRequestState::Pending)
+            .collect();
+        let ctx = self.card_context(&shown).await?;
+        let held = self.read_session().await?;
+        shown
+            .into_iter()
+            .map(|info| held.as_ref().build_secret_request_card(info, &ctx))
+            .collect()
+    }
+}
+
+impl Unlocked {
+    async fn secret_request_info(
+        &mut self,
+        id: SecretRequestId,
+    ) -> ClientResult<SecretRequestInfo> {
+        let res = self
+            .authed(
+                Method::GET,
+                &format!("/v1/secret-requests/{id}"),
+                &Body::Empty,
+            )
+            .await?;
+        crate::api::json(res).await
     }
 
     /// Resolves a proposal's `env_link` against the project the card starts
@@ -829,30 +854,16 @@ impl Unlocked {
         })
     }
 
-    /// Lists secret requests for this account (newest first). When `all` is
-    /// `false`, returns only pending requests.
+    /// Lists secret requests for this account, newest first.
     pub async fn secret_requests(&self, all: bool) -> ClientResult<Vec<SecretRequestCard>> {
-        let res = self
-            .authed(Method::GET, "/v1/secret-requests", &Body::Empty)
-            .await?;
-        let list: SecretRequestList = crate::api::json(res).await?;
-        let shown: Vec<&SecretRequestInfo> = list
-            .secret_requests
-            .iter()
-            .filter(|info| all || info.status == SecretRequestState::Pending)
-            .collect();
-        let ctx = self.card_context(&shown).await;
-        shown
-            .into_iter()
-            .map(|info| self.build_secret_request_card(info, &ctx))
-            .collect()
+        self.audit_read(self).secret_requests(all).await
     }
 
     /// Loads one secret request by full ID or unique prefix.
     pub async fn secret_request(&mut self, wanted: &str) -> ClientResult<SecretRequestCard> {
         if let Ok(id) = wanted.trim().parse::<SecretRequestId>() {
             let info = self.secret_request_info(id).await?;
-            let ctx = self.card_context(&[&info]).await;
+            let ctx = self.audit_read(self).card_context(&[&info]).await?;
             return self.build_secret_request_card(&info, &ctx);
         }
         let cards = self.secret_requests(true).await?;
@@ -936,7 +947,7 @@ impl Unlocked {
         if let Some(version) = newer_proposal_version(&info) {
             return Err(ClientError::UnsupportedVersion(version));
         }
-        let ctx = self.card_context(&[&info]).await;
+        let ctx = self.audit_read(self).card_context(&[&info]).await?;
         let card = self.build_secret_request_card(&info, &ctx)?;
         if let Some(err) = card.proposal_error.clone() {
             return Err(ClientError::Security(format!(
@@ -1177,7 +1188,7 @@ impl Unlocked {
                 "secret request {id} changed since it was shown; reload and review it again"
             )));
         }
-        let ctx = self.card_context(&[&info]).await;
+        let ctx = self.audit_read(self).card_context(&[&info]).await?;
         let decision = SecretRequestDecision {
             v: SECRET_REQUEST_FORMAT_VERSION,
             request_id: id,
@@ -1227,7 +1238,7 @@ impl Unlocked {
                 "the server answered with another secret request than {id}"
             )));
         }
-        let ctx = self.card_context(&[&info]).await;
+        let ctx = self.audit_read(self).card_context(&[&info]).await?;
         match ctx.sandbox_of(&info) {
             Some(Ok(sandbox)) => Ok((info.agent_id, sandbox)),
             Some(Err(why)) => Err(ClientError::Security(why)),

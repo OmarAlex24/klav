@@ -928,7 +928,17 @@ fn reads_and_polls_do_not_wait_for_a_call_stuck_on_the_network() {
     let id = core.items(ItemQuery::default()).unwrap()[0].id.clone();
 
     type Call = Box<dyn Fn(&KlavCore) + Send + Sync>;
-    let calls: [(&str, &str, Call); 3] = [
+    let calls: [(&str, &str, Call); 5] = [
+        (
+            "sandbox_list_checked",
+            "/v1/sync",
+            Box::new(|core| drop(core.sandbox_list_checked(false))),
+        ),
+        (
+            "verify_audit",
+            "/v1/audit",
+            Box::new(|core| drop(core.verify_audit())),
+        ),
         (
             "item_activity",
             "/v1/audit",
@@ -976,6 +986,14 @@ fn reads_and_polls_do_not_wait_for_a_call_stuck_on_the_network() {
             assert!(!stuck.is_finished(), "{name} is still on the network");
         }
 
+        // This takes the exclusive hold. Both outboxes are empty.
+        let writer = Arc::clone(&core);
+        within(&format!("sign_out_check() during {name}"), move || {
+            writer.sign_out_check()
+        })
+        .expect("the writer completed");
+        assert!(!stuck.is_finished(), "{name} is still on the network");
+
         // The Requests poll reaches the server without waiting for it.
         let poll = {
             let core = Arc::clone(&core);
@@ -995,6 +1013,24 @@ fn reads_and_polls_do_not_wait_for_a_call_stuck_on_the_network() {
         core.items(ItemQuery::default())
             .expect("still unlocked after the stuck call");
     }
+
+    proxy.set(HANG);
+    let stalled = {
+        let core = Arc::clone(&core);
+        stuck_at(&proxy, "/v1/audit", move || core.verify_audit())
+    };
+    // Forward only new connections. The sync has to apply its changes
+    // under the quiet writer's hold while verification is still stuck.
+    proxy.mode.store(FORWARD, Ordering::SeqCst);
+    let syncing = Arc::clone(&core);
+    within("sync during verification", move || syncing.sync()).unwrap();
+    assert!(!stalled.is_finished());
+    core.lock();
+    assert!(matches!(
+        within("cancel verification", move || stalled.join().unwrap()),
+        Err(KlavError::Locked)
+    ));
+    proxy.set(REFUSE);
 }
 
 /// Moving the account (ADR 0028 §4) while another call holds it on the

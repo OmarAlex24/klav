@@ -26,6 +26,8 @@ An agent that works in a disposable sandbox, such as a cloud virtual machine sta
 - **Every call in your log,** with the name of the sandbox that made it.
 - **Revoke from the Mac app or the terminal.** "Active sandboxes" in the Mac app lists them and lets you revoke one, and so does `klav proxy sandboxes` in the CLI. The same panel on the iPhone is still on the way.
 
+You can approve requests and change issuers while the sandbox list downloads. Each refresh checks the whole activity log. Once your device has verified a copy, it asks the server for the last verified event and everything since. To download and check every event again, run [`klav log verify`](/agents/activity-log/#check-that-nobody-rewrote-it).
+
 You can run the proxy yourself today, or use Klav Cloud's. Either one is your Sentinel: the only part of Klav outside your devices that uses a credential for you, and only the ones you share with it.
 
 ## Klav Cloud Sentinel

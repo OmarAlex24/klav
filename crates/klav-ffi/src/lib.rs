@@ -28,7 +28,7 @@ use klav_client::passkey_outbox::PasskeyQueuedOutcome;
 use klav_client::passkeys::PasskeyCreateRequest;
 use klav_client::secret_requests::{FulfillSecretRequest, FulfillSecretResult, SecretRequestCard};
 use klav_client::tasks::{TaskCard, TaskChoice};
-use klav_client::{Home, ItemFilter, ItemLocation, LoginRequest, Unlocked};
+use klav_client::{Home, ItemFilter, ItemLocation, LoginRequest, SessionRead, Unlocked};
 use klav_core::crypto::invite::InviteCode;
 use klav_core::crypto::kdf::MasterPassword;
 use klav_core::crypto::secret_key::SecretKey;
@@ -363,6 +363,8 @@ pub struct KlavCore {
 /// start meanwhile go ahead ([`hold::Hold`]).
 struct Session {
     unlocked: hold::Hold<Unlocked>,
+    /// Cancels audit downloads on lock or session replacement.
+    retired: tokio::sync::watch::Sender<bool>,
     who: (klav_core::ids::AccountId, klav_core::ids::DeviceId),
 }
 
@@ -371,11 +373,38 @@ impl Session {
         Arc::new(Self {
             who: who(&unlocked),
             unlocked: hold::Hold::new(unlocked),
+            retired: tokio::sync::watch::Sender::new(false),
         })
     }
 
     fn is(&self, unlocked: &Unlocked) -> bool {
         self.who == who(unlocked)
+    }
+}
+
+struct AuditGuard<'a>(hold::Reading<'a, Unlocked>);
+
+impl AsRef<Unlocked> for AuditGuard<'_> {
+    fn as_ref(&self) -> &Unlocked {
+        self.0
+            .as_ref()
+            .expect("checked while acquiring the session")
+    }
+}
+
+impl SessionRead for Session {
+    async fn read_session(&self) -> klav_client::ClientResult<impl AsRef<Unlocked>> {
+        let held = self.unlocked.read();
+        if held.is_none() || *self.retired.borrow() {
+            return Err(klav_client::ClientError::NotLoggedIn);
+        }
+        Ok(AuditGuard(held))
+    }
+}
+
+fn retire(session: &Option<Arc<Session>>) {
+    if let Some(session) = session {
+        session.retired.send_replace(true);
     }
 }
 
@@ -454,6 +483,35 @@ impl KlavCore {
         Ok(())
     }
 
+    /// Admit once, then borrow the session only for local steps. A lock
+    /// or move drops the pending HTTP future even on a silent connection.
+    fn audit<T>(
+        &self,
+        work: impl AsyncFnOnce(klav_client::audit::AuditRead<'_, Session>) -> KlavResult<T>,
+    ) -> KlavResult<T> {
+        self.queue.admit();
+        let (session, generation) = self.current()?;
+        let mut retired = session.retired.subscribe();
+        let reader = {
+            let held = session.unlocked.read();
+            held.as_ref()
+                .ok_or(KlavError::Locked)?
+                .audit_read(session.as_ref())
+        };
+        let result = self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = retired.wait_for(|&gone| gone) => Err(KlavError::Locked),
+                result = work(reader) => result,
+            }
+        });
+        self.still(&session, generation)?;
+        if *retired.borrow() {
+            return Err(KlavError::Locked);
+        }
+        result
+    }
+
     /// Runs `f` on the unlocked account under the shared hold, without
     /// holding the lock that `status()` and `lock()` use. It waits for no
     /// other read or network call, nor for a write waiting for one: search,
@@ -517,6 +575,7 @@ impl KlavCore {
         drop(held);
         let mut slot = self.state();
         if slot.as_ref().is_some_and(|newer| newer.is(&unlocked)) {
+            retire(&slot);
             *slot = Some(Session::new(unlocked));
         } else if slot.is_none() {
             let mut opening = guard(&self.opening);
@@ -620,11 +679,13 @@ impl KlavCore {
                 current
             }
             (current, Some(ended)) if same_session(&ended, &unlocked) => {
+                retire(&current);
                 drop(current);
                 drop(unlocked);
                 Session::new(ended)
             }
             (current, ended) => {
+                retire(&current);
                 drop(current);
                 drop(ended);
                 Session::new(unlocked)
@@ -640,7 +701,9 @@ impl KlavCore {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.is_unlocked.store(false, Ordering::SeqCst);
         *guard(&self.words) = None;
-        self.state().take()
+        let mut slot = self.state();
+        retire(&slot);
+        slot.take()
     }
 
     /// Keeps `unlocked` and, with a keystore, (re)enrols Face ID.
@@ -1352,6 +1415,7 @@ impl KlavCore {
             let mut slot = self.state();
             // Not if it was locked meanwhile.
             if self.generation.load(Ordering::SeqCst) == generation && slot.is_some() {
+                retire(&slot);
                 *slot = Some(Session::new(reopened));
             }
         }
@@ -1392,7 +1456,9 @@ impl KlavCore {
 
     /// Locks: drops every key from memory.
     pub fn lock(&self) {
-        drop(self.forget());
+        if let Some(session) = self.forget() {
+            drop(session.unlocked.take_now());
+        }
     }
 
     /// What signing out (or deleting the copy of a deleted account) now
@@ -1893,8 +1959,8 @@ impl KlavCore {
     /// proposal is opened locally with the account's X25519 key and verified
     /// against `proposal_digest`.
     pub fn secret_requests(&self) -> KlavResult<Vec<SecretRequestItem>> {
-        self.polling(|u| {
-            let cards = self.runtime.block_on(u.secret_requests(false))?;
+        self.audit(async |audit| {
+            let cards = audit.secret_requests(false).await?;
             Ok(cards.into_iter().map(secret_request_item).collect())
         })
     }
@@ -2013,10 +2079,13 @@ impl KlavCore {
     /// log says it used, and what changing those keys costs. Read-only.
     pub fn agent_exposure(&self, id: String) -> KlavResult<ExposureInfo> {
         let agent = pause::agent_id(&id)?;
-        self.polling(|u| {
-            let exposure = self.runtime.block_on(u.agent_exposure(agent))?;
+        self.audit(async |audit| {
+            let exposure = audit.agent_exposure(agent).await?;
             let projects: Vec<GrantedProjectInfo> =
                 exposure.projects.iter().map(grants::project_info).collect();
+            let agents = audit.agents().await.map_err(KlavError::from);
+            let held = audit.read_session().await?;
+            let u = held.as_ref();
             let mut listings = Vec::new();
             for p in &projects {
                 for trash in [false, true] {
@@ -2032,7 +2101,6 @@ impl KlavCore {
                     );
                 }
             }
-            let agents = self.runtime.block_on(u.agents()).map_err(KlavError::from);
             let cost = grants::cost_of(&agent.to_string(), &projects, &listings, agents);
             Ok(grants::exposure_info(exposure, cost))
         })
@@ -2230,8 +2298,8 @@ impl KlavCore {
     /// one this iPhone already accepted is no error: the proxy shows
     /// `ProxyNoSigns::Rollback`, with a warning.
     pub fn sandbox_list(&self, all_proxies: bool) -> KlavResult<SandboxListInfo> {
-        self.polling(|u| {
-            let list = self.runtime.block_on(u.sandbox_list())?;
+        self.audit(async |audit| {
+            let list = audit.sandbox_list().await?;
             Ok(sandboxes::sandbox_list_info(list, all_proxies))
         })
     }
@@ -2242,8 +2310,8 @@ impl KlavCore {
     /// error. The app shows it as a security problem and offers to set the
     /// proxy again.
     pub fn sandbox_list_flagged(&self, all_proxies: bool) -> KlavResult<SandboxListInfo> {
-        self.polling(|u| {
-            let list = self.runtime.block_on(u.sandbox_list_flagged())?;
+        self.audit(async |audit| {
+            let list = audit.sandbox_list_flagged().await?;
             Ok(sandboxes::sandbox_list_info(list, all_proxies))
         })
     }
@@ -2253,8 +2321,8 @@ impl KlavCore {
     /// heartbeat, or a proxy the server does not list. Any other failure,
     /// a `Security` one included, is the same error.
     pub fn sandbox_list_checked(&self, all_proxies: bool) -> KlavResult<SandboxListCheckedInfo> {
-        self.polling(|u| {
-            let checked = self.runtime.block_on(u.sandbox_list_checked())?;
+        self.audit(async |audit| {
+            let checked = audit.sandbox_list_checked().await?;
             Ok(sandboxes::checked_info(checked, all_proxies))
         })
     }
@@ -2314,14 +2382,15 @@ impl KlavCore {
     /// §8.4); each event says whether it is verified yet.
     pub fn audit_log(&self, filter: LogFilterInput) -> KlavResult<Vec<LogEntryInfo>> {
         let filter = activity::log_filter(filter)?;
-        self.polling(|u| {
-            let lines = self.runtime.block_on(u.audit_log(&filter))?;
+        self.audit(async |audit| {
+            let lines = audit.audit_log(&filter).await?;
             // The profile of a proxied MCP call, best effort (ADR 0049 §6),
             // from this device's copy: the log never syncs.
-            let status = mcp::lines_need_names(&lines)
-                .then(|| self.runtime.block_on(u.proxy_status_after_sync()).ok())
-                .flatten();
-            let names = mcp::McpNames::from_status(status.as_ref());
+            let names = if mcp::lines_need_names(&lines) {
+                mcp::McpNames::from_agents(audit.agents().await.unwrap_or_default())
+            } else {
+                mcp::McpNames::default()
+            };
             Ok(mcp::fold_sessions(
                 lines
                     .into_iter()
@@ -2334,12 +2403,13 @@ impl KlavCore {
     /// «Who used it» for one item (its ID or reference): what the agents
     /// did with it, newest first.
     pub fn item_activity(&self, item: String) -> KlavResult<ItemActivityInfo> {
-        self.polling(|u| {
-            let activity = self.runtime.block_on(u.item_activity(&item))?;
-            let status = activity::uses_need_names(&activity)
-                .then(|| self.runtime.block_on(u.proxy_status_after_sync()).ok())
-                .flatten();
-            let names = mcp::McpNames::from_status(status.as_ref());
+        self.audit(async |audit| {
+            let activity = audit.item_activity(&item).await?;
+            let names = if activity::uses_need_names(&activity) {
+                mcp::McpNames::from_agents(audit.agents().await.unwrap_or_default())
+            } else {
+                mcp::McpNames::default()
+            };
             Ok(activity::item_activity_info(activity, &names))
         })
     }
@@ -2354,11 +2424,7 @@ impl KlavCore {
     /// that it still holds what this iPhone downloaded before, and signs its
     /// head (`klav log verify`). A failure is `Security`.
     pub fn verify_audit(&self) -> KlavResult<VerifyInfo> {
-        self.polling(|u| {
-            Ok(activity::verify_info(
-                self.runtime.block_on(u.verify_audit())?,
-            ))
-        })
+        self.audit(async |audit| Ok(activity::verify_info(audit.verify_audit().await?)))
     }
 
     /// Registers this device's APNs token (hex) for approval pushes.

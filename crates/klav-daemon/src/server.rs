@@ -28,7 +28,7 @@ use crate::protocol::{
     MAX_LINE, PROTOCOL_VERSION, PasskeyArmed, PauseInEffect, PresenceAsk, PresenceKey,
     PresencePurpose, Request, RequestEnvelope, ResponseEnvelope, RevocationProgress,
 };
-use crate::shared::{RwMutex, WriteGuard};
+use crate::shared::{ReadGuard, RwMutex, WriteGuard};
 use crate::touchid::{self, Biometric};
 use crate::uv;
 
@@ -135,6 +135,29 @@ struct Slot {
     /// request. `None` when the session's own KDF parameters don't decode:
     /// then no password counts as presence. Gone with the slot.
     password: Option<klav_client::PasswordCheck>,
+}
+
+impl AsRef<Unlocked> for ReadGuard<'_, Session> {
+    fn as_ref(&self) -> &Unlocked {
+        &self.unlocked
+    }
+}
+
+struct AuditSession<'a> {
+    state: &'a State,
+    slot: &'a Slot,
+}
+
+impl klav_client::SessionRead for AuditSession<'_> {
+    async fn read_session(&self) -> klav_client::ClientResult<impl AsRef<Unlocked>> {
+        let session = self.slot.session.read().await;
+        // A response and the lock notification can become ready together
+        // in unless_locked. Check again before applying anything locally.
+        if self.state.generation() != self.slot.generation {
+            return Err(ClientError::NotLoggedIn);
+        }
+        Ok(session)
+    }
 }
 
 /// How long an agent's passkey use stays armed in its tab (ADR 0020 §9).
@@ -3833,6 +3856,15 @@ async fn handle(
                 if let (Some(opening), Some(caller)) = (opens, caller) {
                     state.presence.open_window(caller, opening);
                 }
+                if audit_poll(&request) {
+                    let source = AuditSession { state, slot: &slot };
+                    let audit = session.unlocked.audit_read(&source);
+                    drop(session);
+                    let reply = dispatch_audit(&audit, request, warnings).await;
+                    let session = slot.session.read().await;
+                    track(state, &session);
+                    return reply;
+                }
                 let reply = dispatch_read(&session, request, warnings).await;
                 // Read-only work can still learn that the account was
                 // deleted. Fold a generation change into the daemon's
@@ -4610,42 +4642,68 @@ fn other_shared_read(request: &Request) -> bool {
 /// Repeated refreshes of Requests, Agents and Sentinel can overlap on a
 /// slow link. Once a decision is queued, later polls must let it run first.
 ///
-/// The audit log's views are here too: opening an item asks for its
-/// activity, and the log can take long to download on a slow link. Under
-/// the exclusive hold they froze search, reveal and copy, and every poll
-/// of Requests, until the log arrived (the slow-network regression of
-/// 2026-12-18). They take only `&Unlocked`; `verify_audit` serializes its
-/// own downloads and head posts.
+/// Audit polls share admission with other polls, then release the
+/// session for every network round trip (ADR 0066).
 fn network_poll(request: &Request) -> bool {
+    audit_poll(request)
+        || matches!(
+            request,
+            Request::Agents
+                | Request::Approvals { .. }
+                | Request::Devices
+                | Request::Tasks { .. }
+                | Request::ProxyStatus
+                | Request::ProxyCloudEntitled
+                | Request::McpGateway
+                | Request::McpGatewayOlder
+                | Request::ProxyTunnels
+                | Request::ProxyTunnelsOlder
+                | Request::PgGuard
+                | Request::PgGuardOlder
+                | Request::SandboxSecretRequests
+                | Request::SandboxSecretRequestsOlder
+                | Request::PrivateBridges
+                | Request::PrivateBridgesOlder
+                | Request::Bridges
+        )
+}
+
+fn audit_poll(request: &Request) -> bool {
     matches!(
         request,
-        Request::Agents
+        Request::SecretRequests { .. }
             | Request::AuditLog { .. }
             | Request::ItemActivity { .. }
             | Request::VerifyAudit
             | Request::TaskLog { .. }
             | Request::AgentExposure { .. }
-            | Request::Approvals { .. }
-            | Request::Devices
-            | Request::Tasks { .. }
-            | Request::SecretRequests { .. }
-            | Request::ProxyStatus
-            | Request::ProxyCloudEntitled
-            | Request::McpGateway
-            | Request::McpGatewayOlder
-            | Request::ProxyTunnels
-            | Request::ProxyTunnelsOlder
-            | Request::PgGuard
-            | Request::PgGuardOlder
-            | Request::SandboxSecretRequests
-            | Request::SandboxSecretRequestsOlder
-            | Request::PrivateBridges
-            | Request::PrivateBridgesOlder
-            | Request::Bridges
             | Request::SandboxList
             | Request::SandboxListFlagged
             | Request::SandboxListChecked
     )
+}
+
+async fn dispatch_audit(
+    u: &klav_client::audit::AuditRead<'_, AuditSession<'_>>,
+    request: Request,
+    warnings: Vec<String>,
+) -> Reply {
+    let e = |e: ClientError| error_body(&e);
+    match request {
+        Request::SecretRequests { all } => ok(u.secret_requests(all).await.map_err(e)?, warnings),
+        Request::AuditLog { filter } => ok(u.audit_log(&filter).await.map_err(e)?, warnings),
+        Request::ItemActivity { item } => ok(u.item_activity(&item).await.map_err(e)?, warnings),
+        Request::VerifyAudit => ok(u.verify_audit().await.map_err(e)?, warnings),
+        Request::TaskLog { task } => ok(u.task_log(&task).await.map_err(e)?, warnings),
+        Request::AgentExposure { agent } => ok(u.agent_exposure(agent).await.map_err(e)?, warnings),
+        Request::SandboxList => ok(u.sandbox_list().await.map_err(e)?, warnings),
+        Request::SandboxListFlagged => ok(u.sandbox_list_flagged().await.map_err(e)?, warnings),
+        Request::SandboxListChecked => ok(
+            klav_client::sandboxes::CheckedList::from(u.sandbox_list_checked().await.map_err(e)?),
+            warnings,
+        ),
+        _ => unreachable!("audit_poll and dispatch_audit disagree"),
+    }
 }
 
 /// The shared-hold half of [`dispatch`]. Every method takes `&Unlocked`.
@@ -4727,14 +4785,8 @@ async fn dispatch_read(session: &Session, request: Request, warnings: Vec<String
         Request::Agents => ok(u.agents().await.map_err(e)?, warnings),
         Request::AgentLabels => ok(u.agent_labels().map_err(e)?, warnings),
         Request::Devices => ok(u.devices().await.map_err(e)?, warnings),
-        Request::AuditLog { filter } => ok(u.audit_log(&filter).await.map_err(e)?, warnings),
-        Request::ItemActivity { item } => ok(u.item_activity(&item).await.map_err(e)?, warnings),
-        Request::VerifyAudit => ok(u.verify_audit().await.map_err(e)?, warnings),
-        Request::TaskLog { task } => ok(u.task_log(&task).await.map_err(e)?, warnings),
-        Request::AgentExposure { agent } => ok(u.agent_exposure(agent).await.map_err(e)?, warnings),
         Request::Approvals { all } => ok(u.approvals(all).await.map_err(e)?, warnings),
         Request::Tasks { all } => ok(u.tasks(all).await.map_err(e)?, warnings),
-        Request::SecretRequests { all } => ok(u.secret_requests(all).await.map_err(e)?, warnings),
         Request::ProxyStatus => ok(u.proxy_status_after_sync().await.map_err(e)?, warnings),
         Request::ProxyCloudEntitled => ok(u.hosted_proxy_entitlement().await.map_err(e)?, warnings),
         Request::McpGateway => ok(u.mcp_gateway_state().await.map_err(e)?, warnings),
@@ -4764,12 +4816,6 @@ async fn dispatch_read(session: &Session, request: Request, warnings: Vec<String
             warnings,
         ),
         Request::Bridges => ok(u.bridges_after_sync().await.map_err(e)?, warnings),
-        Request::SandboxList => ok(u.sandbox_list().await.map_err(e)?, warnings),
-        Request::SandboxListFlagged => ok(u.sandbox_list_flagged().await.map_err(e)?, warnings),
-        Request::SandboxListChecked => ok(
-            klav_client::sandboxes::CheckedList::from(u.sandbox_list_checked().await.map_err(e)?),
-            warnings,
-        ),
         _ => unreachable!("shared read classification and dispatch_read disagree"),
     }
 }
@@ -4800,14 +4846,18 @@ async fn dispatch(
     let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
     let e = |e: ClientError| error_body(&e);
     match request {
-        // Concurrent reads are answered in `dispatch_read` above, and
-        // `sync` in `explicit_sync`.
+        // Concurrent reads use `dispatch_read` and `dispatch_audit` above.
+        // Sync has its own apply step in `explicit_sync`.
         Request::Devices
+        | Request::SecretRequests { .. }
         | Request::AuditLog { .. }
         | Request::ItemActivity { .. }
         | Request::VerifyAudit
         | Request::TaskLog { .. }
         | Request::AgentExposure { .. }
+        | Request::SandboxList
+        | Request::SandboxListFlagged
+        | Request::SandboxListChecked
         | Request::Sync => unreachable!("concurrent_read and dispatch disagree"),
         request @ (Request::ResetCache
         | Request::Vaults
@@ -4863,7 +4913,6 @@ async fn dispatch(
         | Request::DecideTask { .. }
         | Request::AddToTask { .. }
         | Request::EndTask { .. }
-        | Request::SecretRequests { .. }
         | Request::FulfillSecretRequest { .. }
         | Request::DenySecretRequest { .. }
         | Request::AgentRevocations
@@ -5018,12 +5067,6 @@ async fn dispatch(
             state.learn_pauses(u);
             ok(serde_json::json!({ "canceled": canceled }), warnings)
         }
-        Request::SandboxList => ok(u.sandbox_list().await.map_err(e)?, warnings),
-        Request::SandboxListFlagged => ok(u.sandbox_list_flagged().await.map_err(e)?, warnings),
-        Request::SandboxListChecked => ok(
-            klav_client::sandboxes::CheckedList::from(u.sandbox_list_checked().await.map_err(e)?),
-            warnings,
-        ),
         Request::SandboxRevoke { proxy, scope } => {
             let target = klav_proto::sandbox::parse_scope(&scope).map_err(|m| bad_request(&m))?;
             ok(
@@ -5747,7 +5790,6 @@ async fn dispatch_agents(
             let id = klav_client::tasks::find_task(&live, &task).map_err(e)?.id;
             ok(u.end_task(id).await.map_err(e)?, warnings)
         }
-        Request::SecretRequests { all } => ok(u.secret_requests(all).await.map_err(e)?, warnings),
         Request::FulfillSecretRequest {
             request,
             input,

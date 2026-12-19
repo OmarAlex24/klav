@@ -36,16 +36,14 @@ use klav_proto::Blob;
 use klav_proto::agent::AgentPause;
 use klav_proto::sandbox::{SandboxEnd, SandboxLink, SandboxState};
 use klav_proto::sync::SyncState;
-use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
-use crate::api::Body;
-use crate::audit::{AuditError, SandboxRecord, StoreEpoch, VerifyReport};
+use crate::audit::{AuditError, AuditRead, Download, SandboxRecord, StoreEpoch, VerifyReport};
 use crate::error::{ClientError, ClientResult};
 use crate::home::Home;
 use crate::preferences::PreferencesRead;
 use crate::sandbox_state::{Discarded, check_heartbeat};
-use crate::session::{Unlocked, now_ms};
+use crate::session::{SessionRead, Unlocked, now_ms};
 
 /// `$KLAV_HOME/sandbox-marks.bin`: the highest heartbeat `seq` this device
 /// accepted for each proxy, under its current store epoch (spec §12.2,
@@ -722,6 +720,29 @@ impl Unlocked {
     /// What an older caller gets: [`Self::sandbox_list_flagged`] gives the
     /// rows with the flag instead, for a caller that shows it.
     pub async fn sandbox_list(&self) -> ClientResult<SandboxList> {
+        self.audit_read(self).sandbox_list().await
+    }
+
+    /// [`Self::sandbox_list`], except that preferences an agent wrote give
+    /// the chain's rows of every proxy, no proxy, and
+    /// [`SecurityFlag::PreferencesByAgent`] in `security`, which the caller
+    /// must show as a security problem. Every other failure is the same.
+    pub async fn sandbox_list_flagged(&self) -> ClientResult<SandboxList> {
+        self.audit_read(self).sandbox_list_flagged().await
+    }
+
+    /// [`Self::sandbox_list_flagged`], with the check that refused the list
+    /// apart ([`ListCheck`]): the log, the proxy's heartbeat, or a proxy
+    /// the server does not list. Any other failure, a `Security` one
+    /// included, is the outer error, as before.
+    pub async fn sandbox_list_checked(&self) -> ClientResult<Result<SandboxList, ListRefusal>> {
+        self.audit_read(self).sandbox_list_checked().await
+    }
+}
+
+impl<S: SessionRead> AuditRead<'_, S> {
+    /// The sandbox list for callers without security flags.
+    pub async fn sandbox_list(&self) -> ClientResult<SandboxList> {
         let list = self.sandbox_list_flagged().await?;
         match &list.security {
             Some(flag) => Err(ClientError::Security(flag.message())),
@@ -744,15 +765,23 @@ impl Unlocked {
     /// the server does not list. Any other failure, a `Security` one
     /// included, is the outer error, as before.
     pub async fn sandbox_list_checked(&self) -> ClientResult<Result<SandboxList, ListRefusal>> {
+        let _one = self.verification.lock().await;
         // The watermark as it stood before the request: a later one that
         // another process of this device stored meanwhile is no rollback.
         let before = {
-            let _lock = self.home.lock()?;
-            read_marks(&self.home, &self.local_key, &self.ctx)
+            let held = self.read_session().await?;
+            let u = held.as_ref();
+            let _lock = u.home.lock()?;
+            read_marks(&u.home, &u.local_key, &u.ctx)
         };
-        let res = self.authed(Method::GET, "/v1/sync", &Body::Empty).await?;
-        let state: SyncState = crate::api::json(res).await?;
-        let (setting, security) = match self.read_preferences() {
+        let state: SyncState = self.get("/v1/sync").await?;
+        let (report, agents) = match self.verify_log(Download::Sandbox, true).await {
+            Ok(verified) => verified,
+            Err(e) => return log_refusal(e).map(Err),
+        };
+        let held = self.read_session().await?;
+        let u = held.as_ref();
+        let (setting, security) = match u.read_preferences() {
             Ok(PreferencesRead::Read(p)) => (Ok(p.proxy()), None),
             // Nothing in them used: no proxy, and the flag instead of a warning.
             Ok(PreferencesRead::ByAgent(items)) => (
@@ -767,12 +796,8 @@ impl Unlocked {
             Err(e @ ClientError::Security(_)) => return Err(e),
             Err(e) => (Err(e.to_string()), None),
         };
-        let (report, agents) = match self.verify_audit_with_agents().await {
-            Ok(verified) => verified,
-            Err(e) => return log_refusal(e).map(Err),
-        };
         let mut notices = Vec::new();
-        let pauses = self.checked_pauses(&state.agent_pauses, &mut notices);
+        let pauses = u.checked_pauses(&state.agent_pauses, &mut notices);
         let assembled = assemble(&Fetched {
             setting,
             report: &report,
@@ -788,7 +813,7 @@ impl Unlocked {
             Err(Refused::Error(e)) => return Err(e),
         };
         if let Some(mark) = mark {
-            store_mark(&self.home, &self.local_key, &self.ctx, mark)?;
+            store_mark(&u.home, &u.local_key, &u.ctx, mark)?;
         }
         Ok(Ok(SandboxList { security, ..list }))
     }

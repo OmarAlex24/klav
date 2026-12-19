@@ -659,7 +659,7 @@ pub struct Unlocked {
     /// This device's copy of the audit chain (ADR 0033 §8.4), once read
     /// from `audit-chain.bin` or downloaded: the views ask the server only
     /// for what is new.
-    pub(crate) audit_chain: std::sync::Mutex<Option<Vec<crate::audit::Entry>>>,
+    pub(crate) audit_chain: std::sync::Mutex<Option<std::sync::Arc<Vec<crate::audit::Entry>>>>,
     /// What this device knows of the account's deletion (ADR 0037 §3), as
     /// [`crate::deletion::DELETION_FILE`] keeps it.
     pub(crate) deletion: crate::deletion::DeletionMarker,
@@ -680,7 +680,7 @@ pub struct Unlocked {
     pub(crate) grant_protected: std::sync::Mutex<std::collections::BTreeSet<ItemId>>,
     /// Serializes audit-chain verifications: they download the chain and
     /// post its head, so two read-only sandbox views must not interleave.
-    pub(crate) audit_verify: tokio::sync::Mutex<()>,
+    pub(crate) audit_verify: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// Warnings found by read-only audit work. [`Self::warnings`] shows
     /// them at once, and a later mutable sync folds them into `warnings`;
     /// keeping them apart is what lets that work run under klavd's and the
@@ -746,6 +746,105 @@ impl SyncPlan {
     }
 }
 
+/// A short borrow of the same unlocked session between network requests.
+/// The engines supply their own guards. Direct clients already own the
+/// account and need no lock.
+pub trait SessionRead {
+    /// Fails if this session is no longer available.
+    fn read_session(&self) -> impl Future<Output = ClientResult<impl AsRef<Unlocked>>>;
+}
+
+impl AsRef<Unlocked> for Unlocked {
+    fn as_ref(&self) -> &Unlocked {
+        self
+    }
+}
+
+impl SessionRead for Unlocked {
+    async fn read_session(&self) -> ClientResult<impl AsRef<Unlocked>> {
+        Ok(self)
+    }
+}
+
+pub(crate) trait Authenticated: SessionRead {
+    /// Sends a request with the session, refreshing it when needed. A
+    /// session the server no longer knows is [`ClientError::SessionExpired`],
+    /// or [`ClientError::AccountDeleted`] when this device knew the date of
+    /// the account's deletion and it passed (ADR 0037 §3).
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: &Body<'_>,
+    ) -> ClientResult<reqwest::Response> {
+        let res = match self.authed_once(method.clone(), path, body).await {
+            Err(ClientError::SessionExpired) => {
+                return Err(self.read_session().await?.as_ref().session_ended());
+            }
+            other => other?,
+        };
+        if res.status() != StatusCode::UPGRADE_REQUIRED || path == DEVICE_FORMAT_PATH {
+            return Ok(res);
+        }
+        // The account's format version floor is above what the server holds
+        // for this device (ADR 0057 stage B): a device that logged in after
+        // the person's cutover and has not reported yet. This build reports
+        // its own version once and tries again; a floor above this build
+        // keeps refusing, as "update Klav" (`ClientError::UnsupportedVersion`).
+        let report = self
+            .authed_once(
+                Method::PUT,
+                DEVICE_FORMAT_PATH,
+                &Body::json(&DeviceFormat {
+                    format_version: crate::CLIENT_FORMAT_VERSION,
+                })?,
+            )
+            .await;
+        match report {
+            Err(ClientError::SessionExpired) => {
+                return Err(self.read_session().await?.as_ref().session_ended());
+            }
+            Err(e) => return Err(e),
+            Ok(r) if !r.status().is_success() => return Err(api::error(r).await),
+            Ok(_) => {}
+        }
+        match self.authed_once(method, path, body).await {
+            Err(ClientError::SessionExpired) => {
+                Err(self.read_session().await?.as_ref().session_ended())
+            }
+            other => other,
+        }
+    }
+
+    // Take the bearer under a short hold. In particular no temporary
+    // guard may survive into send_body or response decoding.
+    async fn authed_once(
+        &self,
+        method: Method,
+        path: &str,
+        body: &Body<'_>,
+    ) -> ClientResult<reqwest::Response> {
+        for retry in [false, true] {
+            let (api, access) = {
+                let held = self.read_session().await?;
+                let u = held.as_ref();
+                if retry || u.access_expiring() {
+                    u.refresh().await?;
+                }
+                (u.api.clone(), u.access_token())
+            };
+            let res = api
+                .send_body(method.clone(), path, Some(&access), body)
+                .await?;
+            if res.status() != StatusCode::UNAUTHORIZED {
+                return Ok(res);
+            }
+        }
+        Err(ClientError::SessionExpired)
+    }
+}
+impl<S: SessionRead> Authenticated for S {}
+
 impl Unlocked {
     pub(crate) fn assemble(
         home: Home,
@@ -785,7 +884,7 @@ impl Unlocked {
             formats: None,
             protection: crate::environments::Protection::default(),
             grant_protected: std::sync::Mutex::new(std::collections::BTreeSet::new()),
-            audit_verify: tokio::sync::Mutex::new(()),
+            audit_verify: Default::default(),
             delayed_warnings: std::sync::Mutex::new(Vec::new()),
             pending_protection: None,
         };
@@ -920,47 +1019,13 @@ impl Unlocked {
         Ok(())
     }
 
-    /// Sends a request with the session, refreshing it when needed. A
-    /// session the server no longer knows is [`ClientError::SessionExpired`],
-    /// or [`ClientError::AccountDeleted`] when this device knew the date of
-    /// the account's deletion and it passed (ADR 0037 §3).
     pub(crate) async fn authed(
         &self,
         method: Method,
         path: &str,
         body: &Body<'_>,
     ) -> ClientResult<reqwest::Response> {
-        let res = match self.authed_once(method.clone(), path, body).await {
-            Err(ClientError::SessionExpired) => return Err(self.session_ended()),
-            other => other?,
-        };
-        if res.status() != StatusCode::UPGRADE_REQUIRED || path == DEVICE_FORMAT_PATH {
-            return Ok(res);
-        }
-        // The account's format version floor is above what the server holds
-        // for this device (ADR 0057 stage B): a device that logged in after
-        // the person's cutover and has not reported yet. This build reports
-        // its own version once and tries again; a floor above this build
-        // keeps refusing, as "update Klav" (`ClientError::UnsupportedVersion`).
-        let report = self
-            .authed_once(
-                Method::PUT,
-                DEVICE_FORMAT_PATH,
-                &Body::json(&DeviceFormat {
-                    format_version: crate::CLIENT_FORMAT_VERSION,
-                })?,
-            )
-            .await;
-        match report {
-            Err(ClientError::SessionExpired) => return Err(self.session_ended()),
-            Err(e) => return Err(e),
-            Ok(r) if !r.status().is_success() => return Err(api::error(r).await),
-            Ok(_) => {}
-        }
-        match self.authed_once(method, path, body).await {
-            Err(ClientError::SessionExpired) => Err(self.session_ended()),
-            other => other,
-        }
+        self.request(method, path, body).await
     }
 
     /// What a session the server refused means on this device: the
@@ -983,35 +1048,6 @@ impl Unlocked {
             self.generation.fetch_add(1, Ordering::Relaxed);
         }
         ClientError::AccountDeleted(at)
-    }
-
-    async fn authed_once(
-        &self,
-        method: Method,
-        path: &str,
-        body: &Body<'_>,
-    ) -> ClientResult<reqwest::Response> {
-        if self.access_expiring() {
-            self.refresh().await?;
-        }
-        let access = self.access_token();
-        let res = self
-            .api
-            .send_body(method.clone(), path, Some(&access), body)
-            .await?;
-        if res.status() != StatusCode::UNAUTHORIZED {
-            return Ok(res);
-        }
-        self.refresh().await?;
-        let access = self.access_token();
-        let res = self
-            .api
-            .send_body(method, path, Some(&access), body)
-            .await?;
-        if res.status() == StatusCode::UNAUTHORIZED {
-            return Err(ClientError::SessionExpired);
-        }
-        Ok(res)
     }
 
     pub(crate) async fn get<R: DeserializeOwned>(&self, path: &str) -> ClientResult<R> {
