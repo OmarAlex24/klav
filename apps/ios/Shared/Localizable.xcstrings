@@ -9371,6 +9371,16 @@
         }
       }
     },
+    "For Git over HTTPS, Sentinel sends your bearer token to every path on github.com. Only GET and POST go through for clone, fetch and push. Use a fine-grained personal access token limited to the repositories you need.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para usar Git por HTTPS, Sentinel envía tu token como bearer a cualquier ruta de github.com. Solo permite GET y POST para clonar, traer cambios y subirlos. Limita el token de acceso personal de granularidad fina a los repositorios que necesites."
+          }
+        }
+      }
+    },
     "For a server that takes the key in a header of its own, such as x-api-key.": {
       "localizations": {
         "es": {
@@ -9682,6 +9692,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Solo la API de GitHub"
+          }
+        }
+      }
+    },
+    "GitHub Git": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Git en GitHub"
           }
         }
       }
@@ -24214,13 +24234,13 @@
         }
       }
     },
-    "To clone over HTTPS, choose “Custom” and use github.com as the destination.": {
+    "To clone over HTTPS, choose “GitHub Git” for github.com.": {
       "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Para clonar por HTTPS, elige «A tu medida» y usa github.com como destino."
+            "value": "Para clonar por HTTPS desde github.com, elige «Git en GitHub»."
           }
         }
       }
@@ -25136,12 +25156,22 @@
         }
       }
     },
-    "Use a fine-grained token for the repositories you need. Cloning over HTTPS uses a separate Git profile on github.com.": {
+    "Use a fine-grained token for Git over HTTPS. Limit Git’s insteadOf rule to your private repositories.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Limita el token a los repositorios que necesites. Para clonar por HTTPS se usa otro perfil de Git en github.com."
+            "value": "Usa un token de granularidad fina para Git por HTTPS. Aplica la regla insteadOf de Git solo a tus repositorios privados."
+          }
+        }
+      }
+    },
+    "Use a fine-grained token for the repositories you need. For Git over HTTPS on github.com, choose GitHub Git.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limita el token de granularidad fina a los repositorios que necesites. Para usar Git por HTTPS en github.com, elige «Git en GitHub»."
           }
         }
       }

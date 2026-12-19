@@ -421,13 +421,27 @@ pub const GITHUB_PRESET: ProxyPreset = ProxyPreset {
     path_prefixes: &["/"],
 };
 
+/// Git over HTTPS on GitHub. Both fetch and push use `POST`, so the
+/// token's permissions determine which repositories a sandbox can write to.
+pub const GITHUB_GIT_PRESET: ProxyPreset = ProxyPreset {
+    name: "github-git",
+    profile: "github-git",
+    upstream: "https://github.com",
+    header: "authorization",
+    prefix: "Bearer ",
+    methods: &["GET", "POST"],
+    ask_methods: &[],
+    path_prefixes: &["/"],
+};
+
 /// The presets, in the order the apps offer them.
-pub const PROXY_PRESETS: [ProxyPreset; 5] = [
+pub const PROXY_PRESETS: [ProxyPreset; 6] = [
     NORTHFLANK_PRESET,
     MAPLE_PRESET,
     ANTHROPIC_PRESET,
     OPENAI_PRESET,
     GITHUB_PRESET,
+    GITHUB_GIT_PRESET,
 ];
 
 /// What a device or a proxy older than the MCP gateway does once the
@@ -4093,7 +4107,14 @@ mod tests {
     fn the_proxy_presets_validate_with_their_written_shape() {
         assert_eq!(
             PROXY_PRESETS.iter().map(|p| p.name).collect::<Vec<_>>(),
-            ["northflank", "maple", "anthropic", "openai", "github"]
+            [
+                "northflank",
+                "maple",
+                "anthropic",
+                "openai",
+                "github",
+                "github-git"
+            ]
         );
         for preset in PROXY_PRESETS {
             let item = ItemId::generate();
@@ -4111,6 +4132,11 @@ mod tests {
             github.methods.len() + github.ask_methods.len(),
             MAX_GRANT_METHODS
         );
+        let git = GITHUB_GIT_PRESET.spec();
+        assert_eq!(git.upstream, "https://github.com");
+        assert_eq!(git.methods, ["GET", "POST"]);
+        assert!(!git.ask && git.ask_methods.is_empty());
+        assert_eq!(git.path_prefixes, ["/"]);
     }
 
     #[test]

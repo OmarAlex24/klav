@@ -1791,7 +1791,9 @@ pub(crate) struct ProxyGrantArgs {
     /// `maple` (the MCP gate: POST, GET and DELETE under /mcp of
     /// api.maple.dev, none asking; `--upstream https://api.eu.maple.dev`
     /// for the EU host; the key's own permissions are the limit, so use a
-    /// read-only one). Each flag you also give replaces that part of it.
+    /// read-only one). For GitHub, use `github` for the API on api.github.com
+    /// or `github-git` for Git over HTTPS on github.com (GET and POST for
+    /// clone, fetch and push). Each flag you also give replaces that part of it.
     /// `railway` needs a mode the proxy does not have yet. The MCP
     /// gateway's presets (`github`, `cloudflare`, `linear`, `stripe`, and
     /// `maple` with tool rules) are refused until each passes its hand

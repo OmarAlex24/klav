@@ -176,8 +176,8 @@ final class ShareCredentialTests: XCTestCase {
     // MARK: The sheet's choices
 
     func testThePresetsAreTheCLIs() {
-        XCTAssertEqual(proxyPresets().map(\.name), ["northflank", "maple", "anthropic", "openai", "github"])
         let presets = proxyPresets()
+        XCTAssertEqual(presets.map(\.name), ["northflank", "maple", "anthropic", "openai", "github", "github-git"])
         let maple = presets.first { $0.name == "maple" }!.spec
         XCTAssertEqual(maple.upstream, "https://api.maple.dev")
         XCTAssertEqual(maple.pathPrefixes, ["/mcp"])
@@ -198,10 +198,23 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(github.methods, ["GET", "POST", "PATCH"])
         XCTAssertEqual(github.askMethods, ["DELETE"])
         XCTAssertEqual(github.pathPrefixes, ["/"])
+        let git = presets.first { $0.name == "github-git" }!.spec
+        XCTAssertEqual(git.profile, "github-git")
+        XCTAssertEqual(git.upstream, "https://github.com")
+        XCTAssertEqual(git.header, "authorization")
+        XCTAssertEqual(git.prefix, "Bearer ")
+        XCTAssertEqual(git.methods, ["GET", "POST"])
+        XCTAssertTrue(git.askMethods.isEmpty)
+        XCTAssertEqual(git.pathPrefixes, ["/"])
         XCTAssertEqual(ShareWords.presetName("anthropic"), "Anthropic")
         XCTAssertEqual(ShareWords.presetName("openai"), "OpenAI")
         XCTAssertEqual(ShareWords.presetName("github"), "GitHub API")
+        XCTAssertEqual(ShareWords.presetName("github-git"), "GitHub Git")
+        XCTAssertTrue(ShareWords.presetHint("github")?.contains("GitHub Git") == true)
         XCTAssertTrue(ShareWords.presetHint("github")?.contains("github.com") == true)
+        XCTAssertTrue(ShareWords.presetNote("github-git")?.contains("every path on github.com") == true)
+        XCTAssertTrue(ShareWords.presetNote("github-git")?.contains("fine-grained personal access token") == true)
+        XCTAssertTrue(ShareWords.presetHint("github-git")?.contains("insteadOf") == true)
         XCTAssertNotNil(ShareWords.presetNote("anthropic"))
         XCTAssertNotNil(ShareWords.presetNote("openai"))
         XCTAssertNotNil(ShareWords.presetNote("github"))
@@ -585,6 +598,7 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(try way("AWS klav-terraform", ["https://signin.aws.amazon.com"]), .custom)
         XCTAssertEqual(try way("Deploy token", ["https://app.northflank.com/t/team"]), .preset("northflank"))
         XCTAssertEqual(try way("Token", ["api.github.com"]), .preset("github"))
+        XCTAssertEqual(try way("Token", ["https://github.com"]), .preset("github"))
         XCTAssertEqual(try way("My GitHub PAT"), .preset("github"))
         XCTAssertEqual(try way("Claude Code key"), .preset("anthropic"))
         XCTAssertEqual(try way("Key", ["https://console.anthropic.com/settings/keys"]), .preset("anthropic"))
@@ -621,6 +635,8 @@ final class ShareCredentialTests: XCTestCase {
         var proxy = try SampleEngine(locked: false, touchID: true).credentialProxy()
         let github = ProxyCredentialRowInfo(itemId: "i-x", title: "x", profile: "github", upstream: "https://api.github.com")
         XCTAssertEqual(ShareDraft.suggested(for: try item("Anything"), presets: presets, existing: github), .preset("github"))
+        let git = ProxyCredentialRowInfo(itemId: "i-x", title: "x", profile: "github-git", upstream: "https://github.com")
+        XCTAssertEqual(ShareDraft.suggested(for: try item("GitHub"), presets: presets, existing: git), .preset("github-git"))
         let enterprise = ProxyCredentialRowInfo(itemId: "i-x", title: "x", profile: "github",
                                                 upstream: "https://github.example.com")
         XCTAssertEqual(ShareDraft.suggested(for: try item("GitHub"), presets: presets, existing: enterprise), .custom,
@@ -690,7 +706,7 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(ShareDraft.unique("github", taken: ["github"]), "github-2")
         XCTAssertEqual(ShareDraft.unique("github", taken: ["github", "github-2"]), "github-3")
         XCTAssertEqual(ShareDraft.unique("stripe", taken: ["github"]), "stripe")
-        XCTAssertEqual(ShareDraft.ordered(proxyPresets()).map(\.name), ["northflank", "github", "openai", "anthropic", "maple"])
+        XCTAssertEqual(ShareDraft.ordered(proxyPresets()).map(\.name), ["northflank", "github", "github-git", "openai", "anthropic", "maple"])
     }
 
     /// The chosen preset in one line, from its own spec, and what replacing
@@ -702,6 +718,7 @@ final class ShareCredentialTests: XCTestCase {
                        "api.northflank.com · Bearer token · Allows GET, POST, PATCH · Asks before DELETE")
         XCTAssertEqual(ShareWords.presetSummary(spec("anthropic")), "api.anthropic.com/v1 · x-api-key header · Allows POST")
         XCTAssertEqual(ShareWords.presetSummary(spec("maple")), "api.maple.dev/mcp · Bearer token · Allows POST, GET, DELETE")
+        XCTAssertEqual(ShareWords.presetSummary(spec("github-git")), "github.com · Bearer token · Allows GET, POST")
         XCTAssertNotNil(ShareWords.presetHint("openai"))
         XCTAssertNil(ShareWords.presetHint("northflank"))
 
@@ -831,6 +848,9 @@ final class ShareCredentialTests: XCTestCase {
         XCTAssertEqual(say("Allow in Sentinel"), "Permitir en Sentinel")
         XCTAssertEqual(say("New API key…"), "Nueva llave de API…")
         XCTAssertEqual(say("GitHub API"), "API de GitHub")
+        XCTAssertEqual(say("GitHub Git"), "Git en GitHub")
+        XCTAssertEqual(say("Use a fine-grained token for Git over HTTPS. Limit Git’s insteadOf rule to your private repositories."),
+                       "Usa un token de granularidad fina para Git por HTTPS. Aplica la regla insteadOf de Git solo a tus repositorios privados.")
         XCTAssertEqual(say("Use in Sentinel…"), "Usar en Sentinel…")
         XCTAssertEqual(say("Attested — allow a credential to activate it."),
                        "Atestado: permítele una credencial para activarlo.")

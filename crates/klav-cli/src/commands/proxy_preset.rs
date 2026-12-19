@@ -154,8 +154,30 @@ pub(crate) const GITHUB: Preset = Preset {
     caveat: Caveat::FineGrainedPat,
 };
 
+/// Git over HTTPS uses github.com, separate from the GitHub API.
+pub(crate) const GITHUB_GIT: Preset = Preset {
+    name: "github-git",
+    profile: "github-git",
+    upstream: "https://github.com",
+    header: "authorization",
+    prefix: "Bearer ",
+    methods: &["GET", "POST"],
+    ask_methods: &[],
+    path_prefixes: &["/"],
+    note: "The github-git preset sends your token in `Authorization: Bearer` to every path on https://github.com for Git over HTTPS. GET and POST go through for clone, fetch and push. Every other method is refused. Use a fine-grained personal access token scoped to the repositories you need. In sandboxes, limit Git's `insteadOf` rewrite to a private repository or owner such as https://github.com/<owner>/. Avoid rewriting all of https://github.com/. Clone only the branch you need with `--single-branch`. This saves hosted proxy traffic on public repositories and unused branches. A flag you add replaces that part of the preset, and the profile below is what you sign.",
+    other_upstreams: &[],
+    caveat: Caveat::FineGrainedPat,
+};
+
 /// The presets `--preset` takes.
-const PRESETS: &[&Preset] = &[&NORTHFLANK, &MAPLE, &ANTHROPIC, &OPENAI, &GITHUB];
+const PRESETS: &[&Preset] = &[
+    &NORTHFLANK,
+    &MAPLE,
+    &ANTHROPIC,
+    &OPENAI,
+    &GITHUB,
+    &GITHUB_GIT,
+];
 
 /// Presets of ADR 0036 §7 whose mode the proxy does not have yet: no
 /// partial profile for them.
@@ -691,6 +713,23 @@ mod tests {
                     "/",
                 ],
             ),
+            (
+                "github-git",
+                vec![
+                    "--profile",
+                    "github-git",
+                    "--upstream",
+                    "https://github.com",
+                    "--header",
+                    "authorization",
+                    "--prefix",
+                    "Bearer ",
+                    "--method",
+                    "GET,POST",
+                    "--path-prefix",
+                    "/",
+                ],
+            ),
         ] {
             assert_eq!(
                 signed(&spec(&["--preset", preset]), item),
@@ -838,7 +877,7 @@ mod tests {
         let m = refused(&["--preset", "heroku"]);
         assert!(m.contains(r#"no preset "heroku""#), "{m}");
         assert!(
-            m.contains("the presets are northflank, maple, anthropic, openai, github"),
+            m.contains("the presets are northflank, maple, anthropic, openai, github, github-git"),
             "{m}"
         );
         // Without a preset, the three flags stay required.
@@ -1024,6 +1063,7 @@ mod tests {
         assert_eq!(note(&["--preset", "anthropic"]), ANTHROPIC.note);
         assert_eq!(note(&["--preset", "openai"]), OPENAI.note);
         assert_eq!(note(&["--preset", "github"]), GITHUB.note);
+        assert_eq!(note(&["--preset", "github-git"]), GITHUB_GIT.note);
         for name in ["anthropic", "openai"] {
             let n = note(&["--preset", name, "--path-prefix", "/v1/messages"]);
             assert!(
@@ -1037,12 +1077,14 @@ mod tests {
             n,
             "The openai preset, changed by your flags: the profile below is what you sign."
         );
-        let n = note(&["--preset", "github", "--method", "GET"]);
-        assert!(
-            n.starts_with("The github preset, changed by your flags")
-                && n.contains("fine-grained personal access token"),
-            "{n}"
-        );
+        for name in ["github", "github-git"] {
+            let n = note(&["--preset", name, "--method", "GET"]);
+            assert!(
+                n.starts_with(&format!("The {name} preset, changed by your flags"))
+                    && n.contains("fine-grained personal access token"),
+                "{n}"
+            );
+        }
     }
 
     const ROLES: &str = "that changes a role or a token";

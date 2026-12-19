@@ -80,10 +80,10 @@ Until it holds its first credential, the proxy waits, and the Mac says "Attested
 In Sentinel › Credentials, **Allow credential…** gives Sentinel, the account's proxy (Klav Cloud's, or your own), one item from your vault, with no terminal. Your vault stays end-to-end encrypted on your devices: Sentinel only gets the credentials you allow, one at a time, and injects them on the wire, so sandboxes and remote MCP servers never hold the raw secret. An API key's or a database's page in Keys & environments has **Use in Sentinel…**, which opens the same sheet with that item chosen, and says "Allowed in Sentinel" once it is.
 
 1. Pick a vault item, or click **New API key…** to save one and return here. Each item already in Sentinel shows its profile. If you need to keep that profile and add a second one, use a separate item.
-2. Pick how it's used: the **Northflank**, **Maple**, **Anthropic**, **OpenAI** or **GitHub API** preset, the same ones `klav proxy grant --preset` uses, or **Custom**, where you set the profile name, the `https://` host calls go to, the header and the text before the value, which methods go through or ask you first, and the paths.
+2. Choose a preset from **Northflank**, **GitHub API**, **GitHub Git**, **OpenAI**, **Anthropic** and **Maple**. These are the same presets as in `klav proxy grant --preset`. With **Custom**, you set the profile name, the `https://` host, the header and the text before the value, which methods go through or ask you first, and the paths.
 3. Review what Klav signs, choose **Allow in Sentinel**, and confirm with Touch ID (or your master password).
 
-The **GitHub API** preset uses `api.github.com`. Cloning a repository over HTTPS requires a separate Git profile on `github.com` and the project must request that profile.
+Choose **GitHub API** (`--preset github`) for calls to `api.github.com` and **GitHub Git** (`--preset github-git`) for [Git over HTTPS](#git-over-https) on `github.com`.
 
 On the Mac, [check the issuer's GitHub access](/apps/mac/#can-my-sandbox-clone-from-github) before launching a sandbox. A permission applies to the issuer. Each project still needs to request the right profile in its own environment.
 
@@ -165,6 +165,29 @@ Each commit appears twice, once for each of its two images (`join`, which the en
 ### Still on the way
 
 Opening it beyond invited beta accounts, the price of that tier, and running both of its zones at once. Today one zone serves and the other is on standby.
+
+## Git over HTTPS
+
+Save a fine-grained personal access token in your vault, limited to the repositories you need. On your machine, run `klav proxy grant ITEM --preset github-git` with the item's title or ID. Allow the issuer to use `github-git` and request that profile in the project.
+
+Sentinel sends the token in `Authorization: Bearer` on all paths at `https://github.com` and allows only `GET` and `POST`. Fetch and push both use `POST`, so give the token write access only if the sandbox needs to push.
+
+Inside the sandbox, remove any `insteadOf` rule that sends all of `https://github.com/` through Sentinel. With `klav-forward` listening on port 8790, scope the rewrite to a private owner or repository.
+
+```sh
+git config --global url."http://127.0.0.1:8790/github-git/<owner>/".insteadOf "https://github.com/<owner>/"
+```
+
+- If all repositories are private, replace `<owner>` on both sides with the owner’s name. For a mixed-case name, repeat the command with the lowercase spelling on both sides.
+- If the owner also has public repositories, replace `<owner>/` on both sides with `<owner>/<repo>.git` for each private repository. Public repositories and Git dependencies outside the matching prefixes then connect directly without using Klav Cloud traffic.
+
+Clone just the branch you need, for example `main`.
+
+```sh
+git clone --single-branch --branch main "https://github.com/<owner>/<repo>.git"
+```
+
+On later boots, run `git fetch origin main` in the checkout to avoid fetching unused branches. For heavy CI jobs or large monorepos, a self-hosted `klav-proxy` has no daily traffic cap.
 
 ## When a connection fails
 
