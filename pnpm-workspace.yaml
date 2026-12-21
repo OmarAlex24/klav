@@ -7,3 +7,17 @@ packages:
 # No install scripts: esbuild's binary comes from its optional dependency.
 allowBuilds:
   esbuild: false
+
+# Recheck these overrides when upgrading the extension's dev tools. Remove
+# each one once all its consumers resolve a patched version on their own.
+overrides:
+  # Vitest's Vite peer (GHSA-p4f5-76q4-ffq7).
+  vite: 8.3.8
+  # addons-linter pins 7.8.5 (GHSA-rfgr-cjwv-66j6).
+  'addons-linter@10.15.0>semver': 7.8.6
+  # cheerio-select and css-select via addons-linter (GHSA-9j36-46c5-8qff,
+  # GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4).
+  css-what: 8.1.0
+  # Keep both ESLint trees and typescript-eslint on the same fixed release
+  # (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4).
+  minimatch: 11.0.13
