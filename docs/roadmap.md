@@ -584,7 +584,8 @@ Omar lo pidió y lo aceptó el 2026-11-26, con la opción (a) en Q1–Q7: Klav C
     - [ ] Un sandbox de Boat con `northflank` y el MCP de Maple a través del proxy alojado
     - [ ] Perder una zona (el relevo a mano)
     - [ ] Una actualización escalonada sin llamadas fallidas de un sandbox en bucle durante el corte (ya se midió 36/36 `200 OK` en `/v1/status`)
-    - [ ] Una pérdida total con su reenvoltura
+    - [x] Una pérdida total con su reenvoltura (2026-12-18: manifiesto 14, `seed_epoch: 1`, nueva `service_key` `75e002c5…` en Railway, re-enrolado y re-envoltura de 6 perfiles, emisor religado y prueba E2E real; ADR 0051 §18)
+    - [x] Traspaso v2 híbrido X-Wing en hardware real (2026-12-21: actualización escalonada `0.17.3` → `0.17.4` con manifiesto 15, zona `b` → zona `a` en 4 s conservando `service_key` `75e002c5…`, alarmas CloudWatch conectadas al tópico SNS `klav-hosted-proxy-alerts` y prueba E2E con `klav`/`klav-forward` `0.17.4`; seguimiento operativo en los issues #264–#267)
     - [ ] La carga de un enclave de 1 vCPU
   - [x] Un documento real del enclave de Klav en `docs/vectores/nitro-attestation.json`: el de la zona `a` del 2026-11-27, también en `crates/klav-core/src/nitro/testdata/`, que verifica contra la raíz fijada y el manifiesto 2 publicado. Muestra que el NSM real solo escribe con longitud indefinida el mapa de primer nivel del *payload*
 
