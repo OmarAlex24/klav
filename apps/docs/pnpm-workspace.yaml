@@ -44,6 +44,10 @@ overrides:
   # astro resolves vite 8.3.6, which is vulnerable to GHSA-p4f5-76q4-ffq7
   # (patched in >=8.3.7; 8.3.8 was published 2026-11-11, past minimumReleaseAge).
   vite: 8.3.8
+  # @cloudflare/nimbus-docs resolves parse5 7.3.0 through hast-util-from-html,
+  # which is vulnerable to GHSA-wp8c-jm64-5g84 (patched in >=8.1.1; 8.1.1 was
+  # published 2026-11-07, past minimumReleaseAge).
+  parse5: 8.1.1
   # @astrojs/astro2tsx pins @emnapi/core 1.11.3. Keep its runtime peer in
   # sync or astro check fails with setLastError when pnpm picks Rolldown's
   # @emnapi/runtime 2.0.0-beta.2.
