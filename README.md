@@ -144,7 +144,7 @@ Accepted designs and planned work, without dates (see [docs.klav.dev/on-the-way]
 - **More for sandboxes:** transparent `HTTPS_PROXY` interception for other tools, the iPhone's active-sandboxes panel, and egress pinning ([ADR 0036](docs/decisiones/0036-sandboxes-de-agentes.md)).
 - **Klav Cloud Sentinel beyond the beta:** replication across both zones (failover is manual today), and a higher hosted tier ([ADR 0051](docs/decisiones/0051-hosted-nitro-enclave-proxy.md)).
 - **Deployed services:** domain-challenged enrollment tokens, key ratcheting, clone detection and keyless workload federation, so a leaked PaaS environment leaves nothing long-lived to rotate ([ADR 0038](docs/decisiones/0038-deployed-services.md)).
-- **Stores and open sign-up:** the Firefox add-on on Mozilla Add-ons, the iPhone app in the European Union’s App Store, and `api.klav.dev` open to everyone (20 USD a year, announced to beta accounts at least 60 days ahead).
+- **Stores and open sign-up:** the Firefox add-on on Mozilla Add-ons, the iPhone app in the European Union's App Store, and `api.klav.dev` open to everyone (20 USD a year, announced to beta accounts at least 60 days ahead).
 - **Android:** a planned phase of the roadmap, not designed yet.
 - **An external security audit,** before `1.0`.
 
