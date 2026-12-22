@@ -36,6 +36,8 @@ const STATIC = {
   "/support": ["support/index.html", "text/html; charset=utf-8", "no-cache"],
   "/setup.md": ["setup.md", "text/markdown; charset=utf-8", "no-cache"],
   "/og.png": ["og.png", "image/png", "public, max-age=86400"],
+  "/film.png": ["film.png", "image/png", "public, max-age=86400"],
+  "/film.mp4": ["film.mp4", "video/mp4", "public, max-age=86400"],
   "/fonts/geist.woff2": ["fonts/geist.woff2", "font/woff2", "public, max-age=604800"],
   "/fonts/geist-mono-400.woff2": ["fonts/geist-mono-400.woff2", "font/woff2", "public, max-age=604800"],
   "/fonts/departure-mono-400.woff2": ["fonts/departure-mono-400.woff2", "font/woff2", "public, max-age=604800"],
@@ -263,6 +265,21 @@ export function turnstileMarkup(turnstile) {
   return `<div class="cf-turnstile wl-turnstile" id="wl-turnstile" data-sitekey="${turnstile.siteKey}" data-size="flexible" data-response-field-name="cf-turnstile-response"></div>
           <script src="${TURNSTILE_ORIGIN}/turnstile/v0/api.js" async defer></script>`;
 }
+/**
+ * The one byte range a Range header asks for, as [first, last]; null to send
+ * the whole file (no header, several ranges, another unit, a malformed one);
+ * "none" when it starts past the end. Safari plays no video without ranges.
+ */
+export function byteRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header ?? "").trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) return Number(m[2]) === 0 ? "none" : [Math.max(0, size - Number(m[2])), size - 1];
+  const first = Number(m[1]);
+  const last = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  if (m[2] && Number(m[2]) < first) return null;
+  return first >= size ? "none" : [first, last];
+}
+
 /** sha256 CSP sources for every inline <script> and <style> in `html`. */
 export function inlineHashes(html, tag) {
   const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g");
@@ -283,6 +300,7 @@ function contentSecurityPolicy(html, turnstile = false) {
     `script-src ${scripts.length ? scripts.join(" ") : "'none'"}`,
     `style-src ${styles.length ? styles.join(" ") : "'none'"}`,
     "img-src 'self' data:",
+    ...(/<video\b/.test(html) ? ["media-src 'self'"] : []),
     "font-src 'self'",
     "connect-src 'self'",
     ...(turnstile ? [`frame-src ${TURNSTILE_ORIGIN}`] : []),
@@ -766,6 +784,16 @@ export function createSite(options = {}) {
       if (req.method !== "GET" && req.method !== "HEAD") return text(res, 405, "Method not allowed\n", { Allow: "GET, HEAD" });
       const headers = { "Content-Type": file.type, "Cache-Control": file.cache };
       if (file.csp) headers["Content-Security-Policy"] = file.csp;
+      if (file.type.startsWith("video/")) {
+        headers["Accept-Ranges"] = "bytes";
+        // No validator is ever sent, so an If-Range can't match: the whole file.
+        const range = req.method === "GET" && !req.headers["if-range"] ? byteRange(req.headers.range, file.body.length) : null;
+        if (range === "none") return text(res, 416, "Range not satisfiable\n", { "Content-Range": `bytes */${file.body.length}` });
+        if (range) {
+          headers["Content-Range"] = `bytes ${range[0]}-${range[1]}/${file.body.length}`;
+          return send(res, 206, file.body.subarray(range[0], range[1] + 1), headers);
+        }
+      }
       return send(res, 200, file.body, headers);
     } catch (err) {
       console.error("request failed:", err instanceof Error ? err.message : err);

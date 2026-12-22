@@ -10,7 +10,7 @@ import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-import { createSite, DOWNLOADS, inlineHashes, OPENABLE, openDatabase, parseOpen, renderPage } from "../server.mjs";
+import { byteRange, createSite, DOWNLOADS, inlineHashes, OPENABLE, openDatabase, parseOpen, renderPage } from "../server.mjs";
 import { ASSETS } from "../../../scripts/release/kit.mjs";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -470,6 +470,44 @@ describe("static files and headers", () => {
       assert.equal(res.headers.get("content-type"), type);
       assert.ok((await res.arrayBuffer()).byteLength > 1000);
     }
+  });
+
+  test("serves the film and its poster, with the byte ranges Safari needs", async () => {
+    const film = readFileSync(join(WEB, "public", "film.mp4"));
+    const size = film.length;
+    const get = (headers = {}, method = "GET") => fetch(`${s.base}/film.mp4`, { method, headers });
+
+    const whole = await get();
+    assert.equal(whole.status, 200);
+    assert.equal(whole.headers.get("content-type"), "video/mp4");
+    assert.equal(whole.headers.get("accept-ranges"), "bytes");
+    assert.ok(Buffer.from(await whole.arrayBuffer()).equals(film));
+
+    for (const [range, first, last] of [["bytes=0-1", 0, 1], ["bytes=100-", 100, size - 1], ["bytes=-10", size - 10, size - 1], [`bytes=5-${size + 99}`, 5, size - 1]]) {
+      const part = await get({ Range: range });
+      assert.equal(part.status, 206, range);
+      assert.equal(part.headers.get("content-range"), `bytes ${first}-${last}/${size}`, range);
+      assert.equal(part.headers.get("content-length"), String(last - first + 1), range);
+      assert.ok(Buffer.from(await part.arrayBuffer()).equals(film.subarray(first, last + 1)), range);
+    }
+    const past = await get({ Range: `bytes=${size}-` });
+    assert.equal(past.status, 416);
+    assert.equal(past.headers.get("content-range"), `bytes */${size}`);
+    // Several ranges, another unit, nonsense, or an If-Range: the whole file.
+    for (const headers of [{ Range: "bytes=0-1,4-5" }, { Range: "items=0-1" }, { Range: "bytes=9-3" }, { Range: "bytes=-" }, { Range: "bytes=0-1", "If-Range": '"x"' }]) {
+      const res = await get(headers);
+      assert.equal(res.status, 200, JSON.stringify(headers));
+      await res.arrayBuffer();
+    }
+    assert.equal(byteRange("bytes=-0", 10), "none");
+
+    const poster = await fetch(`${s.base}/film.png`);
+    assert.equal(poster.headers.get("content-type"), "image/png");
+    // The page may play its own video and nobody else's; a page with none can't.
+    assert.match(s.csp, /(^|; )media-src 'self'(;|$)/);
+    assert.equal((await fetch(`${s.base}/privacy`)).headers.get("content-security-policy").includes("media-src"), false);
+    // Only a video answers ranges.
+    assert.equal((await fetch(`${s.base}/og.png`, { headers: { Range: "bytes=0-1" } })).status, 200);
   });
 
   test("anything outside the list is 404", async () => {

@@ -204,6 +204,16 @@ h1 span { display: block; }
 .request-why { margin-top: 3px; font-size: 13px; color: var(--gris); }
 .request-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 
+/* --------------------------------------------------------------- film */
+.film { border: 1px solid var(--linea); background: #09090b; aspect-ratio: 16 / 9; }
+.film video { display: block; width: 100%; height: 100%; }
+.film-play { position: absolute; inset: 0; width: 100%; display: flex; align-items: flex-end; padding: 28px 7.8%; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.film-play b { font-weight: 500; }
+.film-play span { display: inline-flex; align-items: center; gap: 12px; height: 48px; padding: 0 20px 0 18px; background: #ffffff; color: #09090b; font-size: 15px; font-weight: 500; transition: background-color 0.12s ease, color 0.12s ease; }
+.film-play svg { width: 12px; height: 14px; flex: none; }
+.film-play:hover span { background: #2337ff; color: #ffffff; }
+.film-play:focus-visible { outline-offset: -6px; outline-color: #ffffff; }
+
 /* -------------------------------------------------------------- vault */
 .show { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--linea); }
 .show-cell { min-width: 0; }
@@ -501,6 +511,10 @@ h1 span { display: block; }
   .hero-lede { font-size: 16.5px; }
   .stage { margin: 0 0 0; }
   .stage-field { height: 300px; }
+  /* Only the icon, where the poster has no words; the label stays for screen readers. */
+  .film-play { justify-content: flex-end; padding: 12px; }
+  .film-play span { width: 44px; height: 44px; padding: 0; justify-content: center; }
+  .film-play b { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .request { position: relative; left: auto; bottom: auto; width: auto; margin: -56px 12px 0; }
   .view, .scene .view, .pair .view { padding: 20px 14px; }
   .show-cell .view { height: auto; min-height: 220px; }
@@ -603,6 +617,20 @@ h1 span { display: block; }
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ film -->
+  <section class="sec" id="film">
+    <div class="wrap">
+      <div class="head">
+        <h2 class="h2" id="film-title" data-i18n="film.title">Follow one key.</h2>
+        <p class="lede" id="film-text" data-i18n-html="film.lede">It leaves a <code>.env</code> file for Klav. An agent asks to use it, you approve with Face ID, and the command runs. What the agent gets back says <code>[redacted by klav]</code>.</p>
+      </div>
+      <div class="film cross">
+        <video id="film-video" src="/film.mp4" poster="/film.png" width="1920" height="1080" preload="none" playsinline controls aria-labelledby="film-title" aria-describedby="film-text"></video>
+        <button type="button" class="film-play" id="film-play" hidden><span><svg viewBox="0 0 12 14" aria-hidden="true"><path fill="currentColor" d="M0 0l12 7-12 7z"/></svg><b data-i18n="film.play">Watch the film, 34 seconds</b></span></button>
       </div>
     </div>
   </section>
@@ -1232,6 +1260,9 @@ h1 span { display: block; }
     "hero.prompt": "Lee https://klav.dev/setup.md y ayúdame a instalar y configurar Klav",
     "hero.copy": "Copiar",
     "hero.note": "Gratis en tu servidor, siempre · Gratis en el nuestro mientras dure la beta",
+    "film.title": "Sigue a una llave.",
+    "film.lede": "Sale de un archivo <code>.env</code> y entra en Klav. Un agente pide usarla, tú apruebas con Face ID y el comando corre. Lo que le llega al agente dice <code>[redacted by klav]</code>.",
+    "film.play": "Ver el video, 34 segundos",
     "req.approve": "Aprobar",
     "req.deny": "Denegar",
     "req.again": "Pedir otra vez",
@@ -2222,7 +2253,22 @@ h1 span { display: block; }
     if (wl.state === "error") { wl = { state: "idle", error: "", email: "", outcome: "" }; renderWaitlist(); }
   });
 
-  // The hero's "Request a free beta invite" goes to the form and puts the cursor in it.
+  // The film: one big button over the poster until it plays, then the browser's
+// own controls. Without this script the controls are there from the start.
+{
+  const film = $("film-video");
+  const play = $("film-play");
+  film.controls = false;
+  play.hidden = false;
+  play.addEventListener("click", () => {
+    play.hidden = true;
+    film.controls = true;
+    film.focus();
+    film.play().catch(() => {});
+  });
+}
+
+// The hero's "Request a free beta invite" goes to the form and puts the cursor in it.
   $("hero-waitlist").addEventListener("click", (event) => {
     event.preventDefault();
     form.scrollIntoView({ behavior: reduced.matches ? "auto" : "smooth", block: "center" });

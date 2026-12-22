@@ -13,6 +13,7 @@ bóveda, no comparte base de datos y no tiene dependencias de npm.
 | `public/index.html` | La página: HTML, CSS y JS en línea; textos en inglés y español |
 | `public/fonts/` | Geist, Geist Mono y Departure Mono, copiadas de la extensión (OFL) |
 | `public/og.png` | La imagen para redes (1200×630); su fuente es `tools/og.html` |
+| `public/film.mp4`, `public/film.png` | El video «Follow one key» (34 s, 1920×1080, 30 fps, sin voz, texto en inglés) y su cartel, el fotograma del segundo 1.8. Se hacen fuera del repositorio. Ni el video ni su música entran en las licencias del repositorio |
 | `public/privacy/index.html` | La política de privacidad, en inglés y español en la misma página y sin JavaScript, servida en `/privacy` y `/privacy/`. Su texto es el de [privacidad.md](privacidad.md) |
 | `public/security/index.html` | La página de seguridad, servida en `/security` y `/security/`: la línea entre tus dispositivos y lo demás, Sync y Sentinel de Klav Cloud, la atestación del Nitro Enclave, la tabla de los tres modos y lo que ningún modo resuelve. Inglés y español en la misma página (`<html lang>` elige cuál se ve) |
 | `public/support/index.html` | La página de soporte, servida en `/support` y `/support/`: el correo `support@klav.dev`, lo que conviene incluir y lo que nunca hay que mandar, enlaces a `setup.md`, `/security` y `/privacy`, y respuestas cortas sobre el servicio en segundo plano y Touch ID en el Mac, el Autorrelleno y las passkeys en el iPhone, la extensión, el servidor propio, borrar la cuenta y la contraseña maestra. Es la *Support URL* de la App Store ([publicar-ios.md](publicar-ios.md), B8 y D4). Inglés y español en la misma página, como `/security` |
@@ -134,7 +135,12 @@ En CI corren dentro de la tarea `extension`, que ya prepara Node 22.
     las exporta, y la nueva, al volver, las encuentra y solo sube el número.
 
 El resto de rutas: `GET /`, `GET /privacy` (y `/privacy/`), `GET /security` (y `/security/`), `GET /support` (y `/support/`),
-`GET /setup.md`, una lista fija de archivos (las tres fuentes y `og.png`) y las descargas (abajo); cualquier otra cosa es `404`. `GET /healthz` responde `ok`.
+`GET /setup.md`, una lista fija de archivos (las tres fuentes, `og.png`, `film.png` y `film.mp4`) y las descargas (abajo); cualquier otra cosa es `404`. `GET /healthz` responde `ok`.
+
+`/film.mp4` responde también por rangos (`206`, un solo rango; `416` si empieza
+después del final), porque Safari no reproduce un video sin ellos. La página no
+lo pide hasta que alguien le da a reproducir (`preload="none"`), y la CSP de la
+portada lleva `media-src 'self'`; la de una página sin video, no.
 
 **Descargas.** Los archivos son los de la última *release* de GitHub, con
 los nombres fijos de [releasing.md](releasing.md) §1. El sitio no los sirve:
@@ -501,6 +507,7 @@ la página no se mezcla antes.
 |---|---|
 | Cada agente tiene su identidad; se empareja con 6 palabras y se aprueba con Touch ID | [cli.md](cli.md) §9, «En la máquina del agente» y «En el dispositivo de la persona» |
 | Permisos por proyecto, `allow`/`ask`/`deny` para `list`, `fill`, `inject`, `create`, `totp`, `update`, `reveal` y `delete`; `reveal` denegado por defecto | [cli.md](cli.md) §9 («Política»), [diseno.md](diseno.md) §5.2 |
+| El video (`#film`): el agente lee una llave en claro; `klav env import .env` la guarda y ofrece borrar el archivo; el agente pide `production`, la persona aprueba con Face ID, el comando corre y al agente le llega `[redacted by klav]`. La llave es de muestra (`sk_demo_…`) y los entornos por repositorio están en *preview* | [cli.md](cli.md) §4 («Entornos») y §9; [ios.md](ios.md) §4; ADR [0032](decisiones/0032-entornos-por-repositorio.md) |
 | La petición del principio pide `inject` y la tarjeta de permisos lo tiene en `ask` | Política propia de ese agente (`--ask inject`), no la de por defecto, que deja `inject` en `allow` |
 | Las solicitudes llegan como notificación al iPhone o a la Mac; el agente y el motivo se ven al abrirla | [ios.md](ios.md) §4 (APNs, el aviso solo lleva el tipo), [macos.md](macos.md) (avisos locales) |
 | Aprobar una vez o por un tiempo, con Face ID o Touch ID | [cli.md](cli.md) §9, «Aprobaciones»; [ios.md](ios.md) §4 |
