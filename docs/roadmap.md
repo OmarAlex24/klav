@@ -150,7 +150,8 @@ Objetivo: tu agente personal inicia sesión en sitios y usa API keys sin que el 
 - [x] Aprobación del registro de agentes desde el celular
 - [x] TestFlight: en uso desde el 2026-11-04 (0.6.0, build 1); la build 6 de 0.9.0 se subió el 2026-11-06. `scripts/ios/archive.sh` compila *release* para el dispositivo ([probar-fase-6.md](probar-fase-6.md) §7). Para publicar en la App Store falta borrar la cuenta desde la app ([abajo](#borrar-la-cuenta-desde-la-app-aceptado-adr-0037))
 - [x] App Store: ficha, privacidad y notas de revisión listas ([`publicar-ios.md`](publicar-ios.md))
-- [ ] Publicada en la App Store (falta lo de Omar: los bloqueos de [publicar-ios.md](publicar-ios.md) §1; las decisiones de §8 ya están tomadas)
+- [x] Publicada en la [App Store](https://apps.apple.com/app/id6830935135) el 2026-12-08
+- [ ] En la App Store de la Unión Europea (Omar): la declaración de comerciante, D9 de [publicar-ios.md](publicar-ios.md). Francia espera además la de cifrado (D5)
 
 ### Fase 7 · Android
 - [ ] App Kotlin + `klav-ffi`

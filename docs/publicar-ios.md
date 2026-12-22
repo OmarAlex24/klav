@@ -1,7 +1,9 @@
 # Publishing the iOS app on the App Store
 
-What Omar has to do to publish the iPhone app. The app is in TestFlight
-(0.9.0, build 6, uploaded on 2026-11-06). What is already in the
+What Omar has to do to publish the iPhone app. **Published:** it is in the
+[App Store](https://apps.apple.com/app/id6830935135) since 2026-12-08, outside
+the European Union, which waits for the trader declaration (D9). The site and
+the docs link there, not to the TestFlight beta of §9. What is in the
 repository:
 
 | What | Where |
@@ -305,7 +307,7 @@ recommended option on each:
 
 ## 9. The public TestFlight beta
 
-Omar decided on 2026-11-13 that the iPhone app goes out first as a public beta on TestFlight, and on the App Store later. Anyone with the link joins, and the downloads section of `klav.dev` points at it once `iphone` is switched on (`KLAV_WEB_OPEN` and `KLAV_WEB_TESTFLIGHT_URL`, [sitio-web.md](sitio-web.md) §2). This section is the kit for it: what blocks it, the texts, what the reviewer needs, and Omar's clicks.
+Omar decided on 2026-11-13 that the iPhone app goes out first as a public beta on TestFlight, and on the App Store later. Anyone with the link joins. This section is the kit for it: what blocks it, the texts, what the reviewer needs, and Omar's clicks.
 
 What it quotes from Apple was read on 2026-11-13 from [TestFlight overview](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview), [Invite external testers](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers), [Provide test information](https://developer.apple.com/help/app-store-connect/test-a-beta-version/provide-test-information) and [developer.apple.com/testflight](https://developer.apple.com/testflight/).
 
@@ -397,10 +399,10 @@ Entra con tu cuenta en tu propio servidor y prueba: desbloquear con Face ID; el 
 4. **The external group:** *TestFlight* › *External Testing* › a new group, for example "Public beta". *Add Builds* › the build › *What to Test* (§9.3) › *Submit Review*. Select *Automatically notify testers*, so testers get the build as soon as it is approved. The choice is per build: select it again each time you add one.
 5. **Wait for the review.** Apple emails the Admins when it approves. If it rejects, *General* › *App Review* shows why, and §5 applies.
 6. **The public link:** in the group, *Testers* › *Create Public Link* › *Filter by Criteria* › *Next* › *Add Criteria* › iPhone, *Newer than or equal to* iOS 18.0 › *Confirm*. The app needs iOS 18, and the filter turns away anyone who couldn't run it. Don't use *Set Limit*: the only limit is TestFlight's own 10,000 testers (D16). Copy the link: `https://testflight.apple.com/join/…`.
-7. **Switch the site on,** only once the repository is public and `docs` and `mac` or `linux` are already in `KLAV_WEB_OPEN` ([releasing.md](releasing.md) §2, step 9): before that, someone who joins has no way to create an account. On Railway, `klav-web` › *Variables*, set `KLAV_WEB_TESTFLIGHT_URL` to the link and add `iphone` to `KLAV_WEB_OPEN`, then deploy the staged changes: Railway applies a variable only after that deploy ([sitio-web.md](sitio-web.md) §2). Then `curl -sI https://klav.dev/download/iphone` answers `302` to the link.
+7. **The site doesn't link to the beta.** `klav.dev` and `/download/iphone` go to the App Store since the app is out there; the `iphone` switch and `KLAV_WEB_TESTFLIGHT_URL` are gone ([sitio-web.md](sitio-web.md) §2).
 
 ### 9.6 While the beta runs
 
 - **Each build lasts 90 days.** Upload a newer one before the last one expires, or the link leads to nothing to install. The group's insight cards warn when a build is about to expire.
-- **The link can be closed or limited** at any time: *Manage*, next to *Public Link*. If it closes, switch `iphone` off on the site too, so `/download/iphone` leads back to the page.
-- **Once the App Store version is out** (§7), the beta's builds stay installable until they expire: *If you don't expire your build and submit it to the App Store, testers who received an invitation to test will still be able to test your build even after it goes live on the App Store.* Expire them, and point the site at the App Store instead.
+- **The link can be closed or limited** at any time: *Manage*, next to *Public Link*.
+- **Once the App Store version is out** (§7), the beta's builds stay installable until they expire: *If you don't expire your build and submit it to the App Store, testers who received an invitation to test will still be able to test your build even after it goes live on the App Store.* The site already points at the App Store.

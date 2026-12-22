@@ -179,7 +179,7 @@ klav-server: invalid configuration: APNs needs KLAV_APNS_KEY_PATH or KLAV_APNS_K
 - The server reads the key when it starts and refuses to start if it isn't a valid P-256 key, without repeating its content. It never logs the key, its signed tokens or the devices' tokens.
 - A key given in `KLAV_APNS_KEY` stays in the process's environment, where anyone who can read it sees it. Prefer the file where you can.
 - Apple sees that your server notifies a device, when, and the kind of notification with a random ID. Not the agent's name, its reason or the item.
-- **Apple delivers a notification only to an app signed by the same team as the key.** The Klav app you get from TestFlight is signed by Klav, so a key of your own reaches only an app you build and sign yourself.
+- **Apple delivers a notification only to an app signed by the same team as the key.** The Klav app you get from the App Store is signed by Klav, so a key of your own reaches only an app you build and sign yourself.
 
 ## Next
 

@@ -10,7 +10,7 @@ import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-import { createSite, DOWNLOADS, inlineHashes, OPENABLE, openDatabase, parseOpen, renderPage } from "../server.mjs";
+import { APP_STORE, createSite, DOWNLOADS, inlineHashes, OPENABLE, openDatabase, parseOpen, renderPage } from "../server.mjs";
 import { ASSETS } from "../../../scripts/release/kit.mjs";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -588,7 +588,6 @@ describe("what the page says ships and what is on the way (sitio-web.md §6)", (
 });
 
 describe("downloads", () => {
-  const TF = "https://testflight.apple.com/join/AbCd1234";
   const RELEASE = "https://github.com/OmarAlex24/klav/releases/latest/download/";
   const get = (s, path, method = "GET") => fetch(`${s.base}${path}`, { method, redirect: "manual" });
   const silent = { warn: () => {} };
@@ -597,7 +596,7 @@ describe("downloads", () => {
     const s = await start(silent);
     try {
       assert.equal(s.open.size, 0);
-      for (const path of ["/download", "/download/", "/download/iphone", ...Object.keys(DOWNLOADS).filter((p) => p.startsWith("/download/"))]) {
+      for (const path of ["/download", "/download/", ...Object.keys(DOWNLOADS).filter((p) => p.startsWith("/download/"))]) {
         const res = await get(s, path);
         assert.equal(res.status, 302, path);
         assert.equal(res.headers.get("location"), "/#download", path);
@@ -612,7 +611,7 @@ describe("downloads", () => {
   });
 
   test("switched on, each goes to the latest release's file, by the kit's names", async () => {
-    const s = await start({ open: OPENABLE.join(","), testflightUrl: TF, ...silent });
+    const s = await start({ open: OPENABLE.join(","), ...silent });
     try {
       const want = {
         "/download/mac": ASSETS.dmg,
@@ -637,7 +636,6 @@ describe("downloads", () => {
           assert.equal(res.headers.get("x-content-type-options"), "nosniff");
         }
       }
-      assert.equal((await get(s, "/download/iphone")).headers.get("location"), TF);
 
       // Nothing in the request reaches Location: not the query, not a
       // path that looks like another host, not Host or X-Forwarded-Host,
@@ -660,7 +658,7 @@ describe("downloads", () => {
   });
 
   test("the page has the anchor every closed download leads back to, whatever is open", async () => {
-    for (const options of [silent, { open: OPENABLE.join(","), testflightUrl: TF, ...silent }]) {
+    for (const options of [silent, { open: OPENABLE.join(","), ...silent }]) {
       const s = await start(options);
       try {
         const location = (await get(s, "/download/mac")).headers.get("location");
@@ -673,17 +671,17 @@ describe("downloads", () => {
     }
   });
 
-  test("a TestFlight link without the iphone switch stays off", async () => {
-    const s = await start({ open: "", testflightUrl: TF, ...silent });
-    try {
-      assert.equal(s.open.has("iphone"), false);
-      const res = await get(s, "/download/iphone");
-      assert.equal(res.status, 302);
-      assert.equal(res.headers.get("location"), "/#download");
-      assert.equal((await fetch(`${s.base}/`)).ok, true);
-      assert.equal((await (await fetch(`${s.base}/`)).text()).includes(TF), false);
-    } finally {
-      await s.stop();
+  test("/download/iphone goes to the App Store, whatever is open", async () => {
+    for (const options of [silent, { open: OPENABLE.join(","), ...silent }]) {
+      const s = await start(options);
+      try {
+        const res = await get(s, "/download/iphone");
+        assert.equal(res.status, 302);
+        assert.equal(res.headers.get("location"), APP_STORE);
+        assert.equal(res.headers.get("cache-control"), "no-store");
+      } finally {
+        await s.stop();
+      }
     }
   });
 
@@ -718,7 +716,7 @@ describe("downloads", () => {
     try {
       assert.equal((await get(s, "/download/extension/firefox")).headers.get("location"), RELEASE + ASSETS.firefox);
       assert.equal((await get(s, "/download/checksums")).headers.get("location"), RELEASE + ASSETS.sums);
-      for (const path of ["/download/mac", "/download/extension/chromium", "/download/linux", "/download/forward-linux-amd64", "/download/forward-linux-arm64", "/download/bridge-linux-amd64", "/download/bridge-linux-arm64", "/download/checksums.sig", "/download/iphone"]) {
+      for (const path of ["/download/mac", "/download/extension/chromium", "/download/linux", "/download/forward-linux-amd64", "/download/forward-linux-arm64", "/download/bridge-linux-amd64", "/download/bridge-linux-arm64", "/download/checksums.sig"]) {
         assert.equal((await get(s, path)).headers.get("location"), "/#download", path);
       }
       assert.equal((await get(s, "/releases/mac/appcast.xml")).status, 404);
@@ -756,17 +754,11 @@ describe("downloads", () => {
     }
   });
 
-  test("a wrong value never stops the site: unknown names and bad links stay off, with a line in the log", () => {
+  test("a wrong value never stops the site: unknown names stay off, with a line in the log", () => {
     const lines = [];
     const warn = (line) => lines.push(line);
-    assert.deepEqual([...parseOpen(" MAC, firefox  mac,windows,,", "", warn)].sort(), ["firefox", "mac"]);
+    assert.deepEqual([...parseOpen(" MAC, firefox  mac,windows,,", warn)].sort(), ["firefox", "mac"]);
     assert.match(lines.join("\n"), /unknown "windows"/);
-    for (const url of [undefined, "", "http://testflight.apple.com/join/AbCd1234", "https://testflight.apple.com.evil.example/join/AbCd1234", "https://testflight.apple.com/join/AbCd1234?x=1", "javascript:alert(1)"]) {
-      lines.length = 0;
-      assert.equal(parseOpen("iphone", url, warn).has("iphone"), false, String(url));
-      assert.match(lines[0], /KLAV_WEB_TESTFLIGHT_URL/);
-    }
-    assert.equal(parseOpen("iphone", TF, warn).has("iphone"), true);
   });
 
   test("the page keeps only the blocks for what is open", () => {
@@ -812,16 +804,16 @@ describe("downloads", () => {
     }
   });
 
-  test("switched off, the page links only to itself and Klav's Chrome Web Store listing: no GitHub, no docs, no download", async () => {
+  test("switched off, the page links only to itself and Klav's two store pages: no GitHub, no docs, no download", async () => {
     // Links outside <script>, plus the ES catalog's inline links, which are escaped (href=\"…\").
     const links = (html) => [
       ...[...html.replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/href="([^"]*)"/g)].map((m) => m[1]),
       ...[...html.matchAll(/href=\\"([^"\\]*)\\"/g)].map((m) => m[1]),
     ];
-    // The Chrome Web Store listing is live, so it needs no switch.
-    const self = (href) => href.startsWith("#") || ["/privacy", "/security", "/setup.md", "https://klav.dev/", "fonts/geist.woff2", CHROME_WEB_STORE].includes(href) || href.startsWith("data:image/svg+xml,");
+    // The store pages are live, so they need no switch.
+    const self = (href) => href.startsWith("#") || ["/privacy", "/security", "/setup.md", "https://klav.dev/", "fonts/geist.woff2", CHROME_WEB_STORE, APP_STORE].includes(href) || href.startsWith("data:image/svg+xml,");
     const closed = await start(silent);
-    const opened = await start({ open: OPENABLE.join(","), testflightUrl: TF, ...silent });
+    const opened = await start({ open: OPENABLE.join(","), ...silent });
     try {
       const off = links(await (await fetch(`${closed.base}/`)).text());
       assert.ok(off.length > 0);
@@ -838,7 +830,7 @@ describe("downloads", () => {
           href,
         );
       }
-      for (const path of ["/download/mac", "/download/linux", "/download/extension/firefox", "/download/iphone"]) {
+      for (const path of ["/download/mac", "/download/linux", "/download/extension/firefox"]) {
         assert.ok(on.includes(path), path);
       }
       // Chromium browsers install from the store; the unpacked zip is for developers (the docs).
@@ -872,7 +864,7 @@ describe("downloads", () => {
 
   test("the CSP is the same whatever is open", async () => {
     const closed = await start(silent);
-    const opened = await start({ open: OPENABLE.join(","), testflightUrl: TF, ...silent });
+    const opened = await start({ open: OPENABLE.join(","), ...silent });
     try {
       assert.equal(closed.csp, opened.csp);
       const res = await fetch(`${opened.base}/`);
@@ -886,7 +878,6 @@ describe("downloads", () => {
 });
 
 describe("the security page and setup.md", () => {
-  const TF = "https://testflight.apple.com/join/AbCd1234";
   const silent = { warn: () => {} };
   const security = readFileSync(join(WEB, "public", "security", "index.html"), "utf8");
   const setup = readFileSync(join(WEB, "public", "setup.md"), "utf8");
@@ -938,7 +929,7 @@ describe("the security page and setup.md", () => {
   test("the security page keeps only the blocks for what is open, links only to klav.dev while closed, and its CSP doesn't move", async () => {
     const links = (html) => [...html.replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
     const self = (href) => href.startsWith("#") || href.startsWith("/") || href === "https://klav.dev/security" || href === "mailto:security@klav.dev" || href.startsWith("data:image/svg+xml,");
-    const opened = await start({ open: OPENABLE.join(","), testflightUrl: TF, ...silent });
+    const opened = await start({ open: OPENABLE.join(","), ...silent });
     try {
       const closedRes = await fetch(`${s.base}/security`);
       const openRes = await fetch(`${opened.base}/security`);
@@ -1026,7 +1017,6 @@ describe("the security page and setup.md", () => {
 });
 
 describe("the support page (the App Store's Support URL, publicar-ios.md B8 and D4)", () => {
-  const TF = "https://testflight.apple.com/join/AbCd1234";
   const silent = { warn: () => {} };
   const support = readFileSync(join(WEB, "public", "support", "index.html"), "utf8");
   const sha = (s) => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
@@ -1103,7 +1093,7 @@ describe("the support page (the App Store's Support URL, publicar-ios.md B8 and 
   test("the support page keeps only the blocks for what is open, links only to klav.dev while closed, and its CSP doesn't move", async () => {
     const links = (html) => [...html.replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
     const self = (href) => href.startsWith("#") || href.startsWith("/") || ["https://klav.dev/support", "mailto:support@klav.dev", "mailto:security@klav.dev"].includes(href) || href.startsWith("data:image/svg+xml,");
-    const opened = await start({ open: OPENABLE.join(","), testflightUrl: TF, ...silent });
+    const opened = await start({ open: OPENABLE.join(","), ...silent });
     try {
       const closedRes = await fetch(`${s.base}/support`);
       const openRes = await fetch(`${opened.base}/support`);
