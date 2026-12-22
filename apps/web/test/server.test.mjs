@@ -10,7 +10,7 @@ import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-import { byteRange, createSite, DOWNLOADS, inlineHashes, OPENABLE, openDatabase, parseOpen, renderPage } from "../server.mjs";
+import { createSite, DOWNLOADS, inlineHashes, OPENABLE, openDatabase, parseOpen, renderPage } from "../server.mjs";
 import { ASSETS } from "../../../scripts/release/kit.mjs";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -490,16 +490,17 @@ describe("static files and headers", () => {
       assert.equal(part.headers.get("content-length"), String(last - first + 1), range);
       assert.ok(Buffer.from(await part.arrayBuffer()).equals(film.subarray(first, last + 1)), range);
     }
-    const past = await get({ Range: `bytes=${size}-` });
-    assert.equal(past.status, 416);
-    assert.equal(past.headers.get("content-range"), `bytes */${size}`);
+    for (const range of [`bytes=${size}-`, "bytes=-0"]) {
+      const past = await get({ Range: range });
+      assert.equal(past.status, 416, range);
+      assert.equal(past.headers.get("content-range"), `bytes */${size}`, range);
+    }
     // Several ranges, another unit, nonsense, or an If-Range: the whole file.
     for (const headers of [{ Range: "bytes=0-1,4-5" }, { Range: "items=0-1" }, { Range: "bytes=9-3" }, { Range: "bytes=-" }, { Range: "bytes=0-1", "If-Range": '"x"' }]) {
       const res = await get(headers);
       assert.equal(res.status, 200, JSON.stringify(headers));
       await res.arrayBuffer();
     }
-    assert.equal(byteRange("bytes=-0", 10), "none");
 
     const poster = await fetch(`${s.base}/film.png`);
     assert.equal(poster.headers.get("content-type"), "image/png");

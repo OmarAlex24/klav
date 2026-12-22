@@ -270,7 +270,7 @@ export function turnstileMarkup(turnstile) {
  * the whole file (no header, several ranges, another unit, a malformed one);
  * "none" when it starts past the end. Safari plays no video without ranges.
  */
-export function byteRange(header, size) {
+function byteRange(header, size) {
   const m = /^bytes=(\d*)-(\d*)$/.exec(String(header ?? "").trim());
   if (!m || (!m[1] && !m[2])) return null;
   if (!m[1]) return Number(m[2]) === 0 ? "none" : [Math.max(0, size - Number(m[2])), size - 1];
