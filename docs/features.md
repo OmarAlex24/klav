@@ -229,6 +229,7 @@ An agent running in a disposable sandbox holds only a one-time sandbox credentia
 ## Idea, no ADR
 
 - **Personal agents in the cloud,** such as Muse, Grok Bot and Dots, using your passwords without seeing them. [Roadmap](roadmap.md#agentes-personales-en-la-nube-idea-de-omar-sin-adr)
+- **A simpler Klav, closer to Infisical's model:** one page per project with its variables by environment and who may use them. [Roadmap](roadmap.md#klav-más-fácil-de-entender-con-el-modelo-de-infisical-idea-de-omar-sin-adr)
 - **Spend caps** for deployed services. ADR 0038 leaves them for a later version (its Q-A).
 - **A single source of truth with `klav rotate`:** Klav pushes values to the PaaS and rotates a key in every place with one command.
 - **Canaries** in PaaS variables, to detect a leak.
