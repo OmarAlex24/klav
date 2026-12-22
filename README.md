@@ -8,6 +8,8 @@ Agents get **actions, not values**. Connect Claude Code, Claude Desktop, Codex, 
 
 [Website (`klav.dev`)](https://klav.dev) · [Documentation (`docs.klav.dev`)](https://docs.klav.dev) · [What Klav does](docs/features.md) · [Security (`SECURITY.md`)](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
+[![Klav in 34 seconds: a key in plain text under a lamp, with the words “Your agent can read this.” Click to play the film.](apps/web/public/film.png)](https://klav.dev/#film)
+
 > **Before you rely on it:** Klav has not yet had an external security audit (planned before `1.0`). Use it with care while it matures, and report any security issue privately via [`SECURITY.md`](SECURITY.md).
 
 ---
@@ -158,5 +160,7 @@ User-facing documentation is in English at [`apps/docs`](apps/docs) ([docs.klav.
 
 - [`crates/klav-server`](crates/klav-server): [`AGPL-3.0-only`](crates/klav-server/LICENSE)
 - Everything else (core, CLI, daemon, proxy, forwarder, bridge, SDK, browser extension, macOS & iOS apps): [`Apache-2.0`](LICENSE-APACHE)
+
+The film on klav.dev (`apps/web/public/film.mp4` and `film.png`), music included, isn't covered by these licenses.
 
 See [ADR 0003](docs/decisiones/0003-licencias.md) for the licensing rationale.
