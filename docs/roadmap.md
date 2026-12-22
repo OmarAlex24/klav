@@ -671,6 +671,19 @@ Omar lo decidió el 2026-12-03: la bóveda (de extremo a extremo, en los disposi
 - [x] Capa 6, primer servidor MCP desde la guía ([ADR 0062](decisiones/0062-mac-get-started.md)): abrir el editor de Sentinel desde «Primeros pasos» y revisar la activación de la pasarela junto con el primer servidor.
 - [ ] Capa 6: completar la configuración de Sentinel desde la app de Mac (antes, su ADR o enmienda).
 
+### Klav más fácil de entender, con el modelo de Infisical (idea de Omar, sin ADR)
+Omar lo pidió el 2026-12-21: que Klav se entienda tan rápido como Infisical. Ahí una persona crea un proyecto, encuentra ya hechos Development, Staging y Production, y escribe llave y valor ([su guía de inicio](https://infisical.com/docs/documentation/platform/secrets-mgmt/quick-starts/deliver-first-secret)). En Klav, para llegar a lo mismo hay que saber más: el entorno es un elemento dentro de un proyecto dentro de una bóveda, su ficha enseña un solo entorno a la vez, un proyecto nuevo nace sin entornos, importar un `.env` solo se puede desde la CLI, y para que un sandbox use una llave hacen falta Sentinel, credencial, perfil y emisor.
+
+La meta es que cada secreto responda tres preguntas en una sola pantalla: **de qué proyecto es, en qué entorno vale y quién lo puede usar**. Cambia cómo se presenta y se nombra, no el cifrado, los formatos ni los permisos: `production` sigue protegido y los agentes siguen recibiendo acciones, no valores. No tiene lugar todavía en el orden de trabajo.
+
+- [ ] ADR que decida el modelo que ve la persona (proyecto, entorno, acceso), qué palabras salen de la vista principal (perfil, emisor, grant, proxy) y dónde quedan, y si `staging` se crea de entrada. Enmienda el [ADR 0055](decisiones/0055-vault-and-sentinel-architecture.md) §3 y el [ADR 0032](decisiones/0032-entornos-por-repositorio.md) §6
+- [ ] App de Mac, página del proyecto: una tabla con una fila por variable y una columna por entorno, los valores ocultos, a la vista lo que falta en alguno, y Touch ID como hoy en los protegidos
+- [ ] App de Mac, proyecto nuevo con sus entornos ya creados, y soltar o pegar un `.env` para importarlo con la misma revisión sin valores de `klav env import`
+- [ ] App de Mac, «Quién lo puede usar» en la página del proyecto: agentes y sandboxes en una sola lista con permitir, preguntar o denegar, y un solo paso «Usar en un sandbox» que resuelva la credencial, el perfil y el emisor, con la misma revisión antes de firmar
+- [ ] CLI, un solo comando para empezar dentro de un repositorio: enlaza el proyecto, ofrece importar el `.env` que encuentre, escribe `klav.toml` y dice el `klav run` que sigue
+- [ ] Portada, docs y `setup.md` con el mismo modelo y las mismas tres palabras, y una página corta «de un `.env` a `klav run`»
+- [ ] Prueba con tres personas que no conozcan Klav: guardar una llave, correr la app en `development` y dejar que un agente la use, sin ayuda. Se anota dónde se detiene cada una y se corrige antes de cerrar la sección
+
 ### Credenciales temporales (aceptado, ADR [0056](decisiones/0056-temporary-credentials.md))
 
 Omar lo decidió el 2026-12-04: los secretos de corta vida son elementos ordinarios de la bóveda con una caducidad autenticada, para que funcionen con `klav run`, `klav.toml`, agentes, Sentinel y la sincronización sin criptografía especial; al caducar se niegan todas las lecturas aunque el dispositivo esté sin conexión, y el texto cifrado se purga duro en cliente y servidor.
