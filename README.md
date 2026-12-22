@@ -56,7 +56,7 @@ Sentinel is the only part of Klav outside your devices that uses a credential fo
 ### The password manager built in
 
 - **Mac app:** a menu bar app and window, unlocked with Touch ID through `klavd`, with the vault editor, Vault Health, Sentinel, agent approvals and activity, and automatic Sparkle updates (`Klav.dmg`, Apple silicon, macOS 15+).
-- **iPhone app:** Face ID, AutoFill for passwords, one-time codes and passkeys, and agent approvals as push notifications (TestFlight beta, iOS 18+).
+- **iPhone app:** Face ID, AutoFill for passwords, one-time codes and passkeys, and agent approvals as push notifications ([App Store](https://apps.apple.com/app/id6830935135), iOS 18+; not in the EU yet).
 - **Browser extension:** for Chromium (Chrome, Brave, Edge, Arc, Dia; [Chrome Web Store](https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph)) and Firefox (signed `.xpi`). Multi-step login autofill, one-time codes, passkeys, cards, addresses and the generator.
 - **CLI (`klav`) + local daemon (`klavd`):** on macOS and Linux (`x86_64`, glibc 2.36+).
 - **Importers:** Bitwarden JSON (including passkeys) & CSV, 1Password `.1pux` & CSV, Google Authenticator export QR codes, and Chrome/Edge/Brave/Firefox/Safari CSVs.
@@ -144,7 +144,7 @@ Accepted designs and planned work, without dates (see [docs.klav.dev/on-the-way]
 - **More for sandboxes:** transparent `HTTPS_PROXY` interception for other tools, the iPhone's active-sandboxes panel, and egress pinning ([ADR 0036](docs/decisiones/0036-sandboxes-de-agentes.md)).
 - **Klav Cloud Sentinel beyond the beta:** replication across both zones (failover is manual today), and a higher hosted tier ([ADR 0051](docs/decisiones/0051-hosted-nitro-enclave-proxy.md)).
 - **Deployed services:** domain-challenged enrollment tokens, key ratcheting, clone detection and keyless workload federation, so a leaked PaaS environment leaves nothing long-lived to rotate ([ADR 0038](docs/decisiones/0038-deployed-services.md)).
-- **Stores and open sign-up:** the Firefox add-on on Mozilla Add-ons, the iPhone app in the App Store, and `api.klav.dev` open to everyone (20 USD a year, announced to beta accounts at least 60 days ahead).
+- **Stores and open sign-up:** the Firefox add-on on Mozilla Add-ons, the iPhone app in the European Union’s App Store, and `api.klav.dev` open to everyone (20 USD a year, announced to beta accounts at least 60 days ahead).
 - **Android:** a planned phase of the roadmap, not designed yet.
 - **An external security audit,** before `1.0`.
 

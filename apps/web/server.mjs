@@ -45,11 +45,11 @@ const STATIC = {
  * What KLAV_WEB_OPEN can switch on, each on its own day: `repo` (links to
  * the repository, once it is public), `docs` (links to the docs site at
  * docs.klav.dev, once it is served there), `mac` (the DMG and the appcast),
- * `chromium` (the extension zip), `firefox` (the signed .xpi), `linux` (the CLI,
- * forwarder and bridge tarballs, and `checksums.sig`) and `iphone` (the
- * TestFlight public link, KLAV_WEB_TESTFLIGHT_URL).
+ * `chromium` (the extension zip), `firefox` (the signed .xpi) and `linux` (the
+ * CLI, forwarder and bridge tarballs, and `checksums.sig`). What is live in a
+ * store (Chrome's, Apple's) needs no switch.
  */
-export const OPENABLE = ["repo", "docs", "mac", "chromium", "firefox", "linux", "iphone"];
+export const OPENABLE = ["repo", "docs", "mac", "chromium", "firefox", "linux"];
 /** Where the release files live; the names are scripts/release/kit.mjs's ASSETS. */
 const RELEASES = "https://github.com/OmarAlex24/klav/releases/latest/download";
 /** URL path → [switch, file in the latest release]. */
@@ -66,24 +66,20 @@ export const DOWNLOADS = {
   "/download/checksums.sig": ["linux", "SHA256SUMS.sig"],
   "/download/checksums": [["mac", "chromium", "firefox", "linux"], "SHA256SUMS"],
 };
-/** TestFlight's public links: https://testflight.apple.com/join/<code>. */
-const TESTFLIGHT = /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9]{4,32}$/;
+/** The iPhone app's App Store page; without a country, Apple picks the visitor's. */
+export const APP_STORE = "https://apps.apple.com/app/id6830935135";
 
 /**
  * The set of open things from KLAV_WEB_OPEN ("mac,firefox"). Anything it
  * doesn't know is left off and named in the log: a typo on Railway must
- * never stop the site from starting. `iphone` needs a TestFlight link.
+ * never stop the site from starting.
  */
-export function parseOpen(value, testflightUrl, warn = console.warn) {
+export function parseOpen(value, warn = console.warn) {
   const open = new Set();
   for (const raw of String(value ?? "").split(/[\s,]+/).filter(Boolean)) {
     const name = raw.toLowerCase();
     if (OPENABLE.includes(name)) open.add(name);
     else warn(`KLAV_WEB_OPEN: unknown "${raw}" left off (known: ${OPENABLE.join(", ")})`);
-  }
-  if (open.has("iphone") && !TESTFLIGHT.test(String(testflightUrl ?? ""))) {
-    open.delete("iphone");
-    warn("KLAV_WEB_OPEN: iphone left off: KLAV_WEB_TESTFLIGHT_URL is not a https://testflight.apple.com/join/… link");
   }
   return open;
 }
@@ -385,7 +381,7 @@ function sameToken(given, expected) {
  * The site as an `http.Server` (not listening yet). Options:
  * `dbPath`, `adminToken` (export is 404 without one), `publicDir`,
  * `trustProxy` (read the client from X-Real-IP, as behind Railway),
- * `open` (KLAV_WEB_OPEN's value), `testflightUrl`,
+ * `open` (KLAV_WEB_OPEN's value),
  * `env` (the Turnstile and auto-invite variables, ADR 0050),
  * `rateLimit` ({ max, windowMs }), `issueRateLimit` ({ max, windowMs }:
  * automatic invites per client) and `now` (for tests).
@@ -417,8 +413,7 @@ export function createSite(options = {}) {
   const autoSent = db.prepare("SELECT count(*) AS n FROM waitlist WHERE note = ? AND invited_at IS NOT NULL");
   const markAuto = db.prepare("UPDATE waitlist SET invited_at = ?, note = ? WHERE email = ? AND invited_at IS NULL");
 
-  const open = parseOpen(options.open, options.testflightUrl, options.warn);
-  const testflightUrl = open.has("iphone") ? options.testflightUrl : "";
+  const open = parseOpen(options.open, options.warn);
 
   const files = {};
   for (const [route, [file, type, cache]] of Object.entries(STATIC)) {
@@ -727,9 +722,7 @@ export function createSite(options = {}) {
     if (req.method !== "GET" && req.method !== "HEAD") return text(res, 405, "Method not allowed\n", { Allow: "GET, HEAD" });
     const noStore = { "Cache-Control": "no-store" };
     if (index) return send(res, 302, "", { ...noStore, Location: "/#download" });
-    if (path === "/download/iphone") {
-      return send(res, 302, "", { ...noStore, Location: testflightUrl || "/#download" });
-    }
+    if (path === "/download/iphone") return send(res, 302, "", { ...noStore, Location: APP_STORE });
     const [needs, file] = DOWNLOADS[path];
     const isOpen = Array.isArray(needs) ? needs.some((n) => open.has(n)) : open.has(needs);
     if (isOpen) return send(res, 302, "", { ...noStore, Location: `${RELEASES}/${file}` });
@@ -789,7 +782,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     adminToken: process.env.KLAV_WEB_ADMIN_TOKEN,
     trustProxy: process.env.KLAV_WEB_TRUST_PROXY === "1",
     open: process.env.KLAV_WEB_OPEN,
-    testflightUrl: process.env.KLAV_WEB_TESTFLIGHT_URL,
     env: process.env,
   });
   server.listen(port, host, () => {

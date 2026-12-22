@@ -22,7 +22,7 @@ Releases are GitHub Releases of `OmarAlex24/klav`, which only work once the repo
 | `SHA256SUMS` | SHA-256 of every file above except its own signature | the kit | `/download/checksums` |
 | `SHA256SUMS.sig` | Raw 64-byte Ed25519 release-authority signature over `tuple("klav/v1/sig/release-checksums", tag, SHA-256(SHA256SUMS))` | `scripts/release/sign-checksums.sh` offline | `/download/checksums.sig` |
 
-`/download/iphone` redirects to the public TestFlight link, which is not a file ([publicar-ios.md](publicar-ios.md)).
+`/download/iphone` redirects to the App Store page, which is not a file ([publicar-ios.md](publicar-ios.md)).
 
 The same CI run also leaves the Linux `klav-forward` and `klav-proxy` as a separate artifact, for testing agent sandboxes; it is not part of a release, and once the repository is public anyone signed in to GitHub can download it for the day it is kept (§6).
 
@@ -88,8 +88,7 @@ The same CI run also leaves the Linux `klav-forward` and `klav-proxy` as a separ
    3. `curl -sIL https://github.com/OmarAlex24/klav/releases/latest/download/appcast.xml` ends in `200`;
    4. attach the custom domain `docs.klav.dev` to the docs site ([sitio-web.md](sitio-web.md) §7, "Poner `docs.klav.dev`"), and check that it answers `200`: with `docs` on, the downloads section and the install steps link to it;
    5. only then set `KLAV_WEB_OPEN` on Railway's `klav-web` service, and deploy the staged change;
-   6. check what §5 lists;
-   7. `iphone` comes after all of this, never before: the iPhone app only signs in, so someone who joins the TestFlight beta needs the downloads and the self-hosting docs to create an account ([publicar-ios.md](publicar-ios.md) §9.5, step 7).
+   6. check what §5 lists.
 
    **Before 9.2 (making the repository public):** `ci.yml` uses the ci-cache setup action from `OmarAlex24/ci-cache`, a private repository, and a workflow in a public repository can't use an action from a private one. PR #395 copies that action into this repository. Merge it, and check that `ci` is green on `main` with it, before making the repository public.
 
@@ -141,7 +140,7 @@ The first submission creates the add-on under Omar's AMO account, which doesn't 
 - Make the repository public.
 - Sign and notarize the Mac app, and sign the appcast (Omar's Developer ID, App Store Connect key, and the Sparkle key in Omar's vault).
 - Create the tag and the GitHub Release, and publish it. The tag names the release commit, the one in `RELEASE.txt` (`--target`, §2 step 1), and the Mac app and the Linux workflow are built from that same full SHA.
-- Set `KLAV_WEB_OPEN` and `KLAV_WEB_TESTFLIGHT_URL` on Railway.
+- Set `KLAV_WEB_OPEN` on Railway.
 - Upload the Firefox build and its source to addons.mozilla.org for signing (§3), install the signed `.xpi` in release Firefox before it ships, and anything else in App Store Connect, the Chrome Web Store or addons.mozilla.org.
 - Merge the version bump (§2, step 1) and run the Linux workflow (§6).
 - Create `OmarAlex24/homebrew-tap` with its ruleset, and bump it each release (§2, step 11).

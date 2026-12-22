@@ -44,10 +44,9 @@ node --disable-warning=ExperimentalWarning apps/web/server.mjs
 - `KLAV_WEB_OPEN` enciende las descargas y los enlaces que hoy llevarían a
   un sitio privado (§2, «Descargas»): una lista separada por comas o espacios con `repo`
   (los enlaces al repositorio), `docs` (los enlaces a `docs.klav.dev`),
-  `mac`, `chromium`, `firefox`, `linux` e `iphone`. Sin ella, todo está
-  apagado.
-- `KLAV_WEB_TESTFLIGHT_URL` es el enlace público de TestFlight
-  (`https://testflight.apple.com/join/…`). `iphone` solo se enciende con él.
+  `mac`, `chromium`, `firefox` y `linux`. Sin ella, todo está apagado. Lo que
+  ya está en una tienda (la Chrome Web Store, la App Store) no tiene
+  interruptor.
 - `KLAV_TURNSTILE_SITE_KEY` y `KLAV_TURNSTILE_SECRET` encienden Cloudflare
   Turnstile en el formulario (§2); hacen falta los dos.
   `KLAV_TURNSTILE_VERIFY_URL` cambia la URL de `siteverify`, para pruebas.
@@ -162,7 +161,7 @@ nombra un interruptor de `OPENABLE`, tal como lo lee `renderPage`.
 | `/download/bridge-linux-arm64` | `linux` | `…/klav-bridge-linux-aarch64.tar.gz` | `302` a `/#download` |
 | `/download/checksums.sig` | `linux` | `…/SHA256SUMS.sig` | `302` a `/#download` |
 | `/download/checksums` | cualquiera de `mac`, `chromium`, `firefox` o `linux` | `…/SHA256SUMS` | `302` a `/#download` |
-| `/download/iphone` | `iphone` y `KLAV_WEB_TESTFLIGHT_URL` | el enlace público de TestFlight | `302` a `/#download` |
+| `/download/iphone` | — | la ficha de la App Store, `https://apps.apple.com/app/id6830935135` | la ficha |
 | `/download`, `/download/` | — | `/#download` | `/#download` |
 
 Solo una ruta de la tabla mira el método: con otro que no sea `GET` o `HEAD`
@@ -175,9 +174,8 @@ debe seguir sirviéndolo el día que se enciende `mac`.
 Cada build de la app de Mac trae `https://klav.dev/releases/mac/appcast.xml`
 como `SUFeedURL` ([macos.md](macos.md) §6): esa ruta no puede cambiar.
 
-- **Un valor mal escrito no tumba el sitio.** Un nombre que no se conoce, o
-  `iphone` sin un enlace de TestFlight válido, se queda apagado y lo dice una
-  línea del registro. La línea de arranque dice qué quedó encendido
+- **Un valor mal escrito no tumba el sitio.** Un nombre que no se conoce se
+  queda apagado y lo dice una línea del registro. La línea de arranque dice qué quedó encendido
   (`open mac,firefox` u `open nothing`).
 - **La página sigue al interruptor.** Lo que va entre
   `<!--open:NOMBRE-->` y `<!--/open:NOMBRE-->` solo sale si `NOMBRE` está
@@ -199,7 +197,7 @@ orden. Lo hace solo Omar ([releasing.md](releasing.md) §2, paso 9, y §4):
    `docs.klav.dev`») y comprueba que responde `200`: con `docs` encendido,
    la sección de descargas y los pasos de instalación enlazan ahí.
 5. Solo entonces, en Railway, *Variables* del servicio `klav-web`: pon
-   `KLAV_WEB_OPEN` (y `KLAV_WEB_TESTFLIGHT_URL` para el iPhone), guarda y
+   `KLAV_WEB_OPEN`, guarda y
    despliega los cambios en espera (*staged changes*). Railway no aplica una
    variable hasta ese despliegue: *Adding, updating, or removing variables,
    results in a set of staged changes that you must review and deploy, in
@@ -522,7 +520,7 @@ la página no se mezcla antes.
 | Descargas: la CLI de Linux trae `klav`, `klavd` y `klav-native-host`, x86_64, y pide glibc 2.36 o posterior (Debian 12, Ubuntu 23.04 y posteriores; no Ubuntu 22.04); `ldd --version` dice cuál hay. En Linux no hay app: `klav unlock` arranca `klavd` y pide la contraseña maestra | [releasing.md](releasing.md) §1, §6 y §8 (decisión de Omar del 2026-11-13); [klavd.md](klavd.md) (Touch ID es solo de macOS); la imagen `rust:1.98.1-slim-bookworm` del `Dockerfile` (Debian 12, glibc 2.36) |
 | Descargas: en Chromium, la extensión se instala desde la Chrome Web Store («Install from Chrome Web Store», un enlace directo a `https://chromewebstore.google.com/detail/klav/aoabckikmlcaffgipfcaoeccgclbpbph`, sin interruptor porque ya está publicada) y se conecta con `klav extension install-host` sin `--dev`, porque su ID está en `STORE_CHROMIUM_IDS`; la página ya no ofrece el zip sin empaquetar ni la «Extensión de desarrollo», que siguen en los docs para quien desarrolla; en Firefox, el `.xpi` que firmó Mozilla, desde «Instalar complemento desde archivo…», que se queda instalado pero no se actualiza solo. Mientras Mozilla no lo firme, Firefox dice «Próximamente» | [releasing.md](releasing.md) §3 y §8; [extension.md](extension.md) §3; [modelo-de-amenazas.md](modelo-de-amenazas.md) T64 y T122; las páginas de Mozilla citadas en releasing.md §3 |
 | Descargas: la extensión necesita la app de Mac o, en Linux, la línea de comandos | `klavd` y `klav-native-host` vienen en los dos ([releasing.md](releasing.md) §1) |
-| Descargas: el iPhone pide iOS 18, entra a una cuenta creada en la Mac o con la CLI, y sale por una beta pública de TestFlight | [ios.md](ios.md); [publicar-ios.md](publicar-ios.md) |
+| Descargas: el iPhone pide iOS 18, entra a una cuenta creada en la Mac o con la CLI, y está en la App Store, menos en la Unión Europea («Get it on the App Store», un enlace directo sin interruptor porque ya está publicada) | [ios.md](ios.md); [publicar-ios.md](publicar-ios.md) |
 | Descargas: el servidor propio con `docker compose up`, SQLite o Postgres, detrás de tu TLS; el nuestro, gratis durante su beta con invitación | [self-hosting.md](self-hosting.md); la beta, [ADR 0048](decisiones/0048-invite-beta-and-distribution.md) §4 y Q1 |
 | La beta de `api.klav.dev` («Request a free beta invite», la tarjeta «Hosted by us» en `#beta`): gratis mientras sea con invitación; después, un plan de 20 USD al año con al menos 60 días de aviso; el servidor propio, gratis siempre | [ADR 0048](decisiones/0048-invite-beta-and-distribution.md) §4, Q1 y Q5 (aceptado el 2026-11-25); el modo `invite` de `klav-server` y el código en `klav signup` y en la app de Mac (capas 1 y 2 del ADR). **Lo que la página no dice:** que la cuenta se pueda llevar a un servidor propio. ADR 0048 Q5 (a) nombra `klav account set-server`, pero hoy solo cambia la dirección de una cuenta que el servidor nuevo ya tiene ([cli.md](cli.md) §3, `set_server_cmd` en `crates/klav-cli/src/commands/account.rs`), y no hay forma de exportar una cuenta de `api.klav.dev` a un servidor propio vacío. Ni la página, ni los correos, ni los docs lo prometen hasta que exista ese camino; hace falta antes de que termine la beta. La página tampoco nombra las cuotas de la beta: dependen de las variables de producción |
 | En `#sentinel`, el Sentinel propio lleva «Early preview» / «Versión preliminar» y el de Klav Cloud «Invited beta», no «Coming soon»: el proxy propio (`klav-proxy`, `klav-forward`, `klav proxy`, `klav sandbox`) está en `main` en versión preliminar, y el de Klav Cloud funciona para las cuentas invitadas de la beta. El *lede* nombra Northflank (el único *preset* de la API que funciona; `railway` necesita un modo que el proxy aún no tiene) o «cualquier API HTTPS de tu lista» (`--upstream`) | [features.md](features.md), «Agent sandboxes with a credential proxy»; `crates/klav-cli/src/cli.rs` (`--preset`) |
@@ -574,7 +572,8 @@ siendo la de los docs.
   la app guarda un ID de servicio y no sus secretos, y Klav detecta una
   instancia clonada.
 - **Las tiendas:** la extensión de Firefox en addons.mozilla.org y la app
-  de iPhone en la App Store. La de Chromium ya está en la Chrome Web Store.
+  de iPhone en la App Store de la Unión Europea. La de Chromium ya está en la
+  Chrome Web Store, y la de iPhone en la App Store de los demás países.
 - **El servidor de Klav abierto a todos:** el registro en `api.klav.dev` sin
   invitación y el plan de 20 USD al año, cuando termine la beta (ADR
   [0010](decisiones/0010-decisiones-fase-3-y-plan-alojado.md); el precio,
