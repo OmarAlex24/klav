@@ -4642,16 +4642,13 @@ fn other_shared_read(request: &Request) -> bool {
 /// Repeated refreshes of Requests, Agents and Sentinel can overlap on a
 /// slow link. Once a decision is queued, later polls must let it run first.
 ///
-/// Audit polls share admission with other polls, then release the
-/// session for every network round trip (ADR 0066).
+/// Audit polls and the lists of Requests share admission with other polls,
+/// then release the session for every network round trip (ADR 0066).
 fn network_poll(request: &Request) -> bool {
     audit_poll(request)
         || matches!(
             request,
-            Request::Agents
-                | Request::Approvals { .. }
-                | Request::Devices
-                | Request::Tasks { .. }
+            Request::Devices
                 | Request::ProxyStatus
                 | Request::ProxyCloudEntitled
                 | Request::McpGateway
@@ -4668,10 +4665,15 @@ fn network_poll(request: &Request) -> bool {
         )
 }
 
+/// Reads that hold the session only between their requests, so a decision
+/// never waits for the network behind one of them.
 fn audit_poll(request: &Request) -> bool {
     matches!(
         request,
-        Request::SecretRequests { .. }
+        Request::Agents
+            | Request::Approvals { .. }
+            | Request::Tasks { .. }
+            | Request::SecretRequests { .. }
             | Request::AuditLog { .. }
             | Request::ItemActivity { .. }
             | Request::VerifyAudit
@@ -4690,6 +4692,9 @@ async fn dispatch_audit(
 ) -> Reply {
     let e = |e: ClientError| error_body(&e);
     match request {
+        Request::Agents => ok(u.agents().await.map_err(e)?, warnings),
+        Request::Approvals { all } => ok(u.approvals(all).await.map_err(e)?, warnings),
+        Request::Tasks { all } => ok(u.tasks(all).await.map_err(e)?, warnings),
         Request::SecretRequests { all } => ok(u.secret_requests(all).await.map_err(e)?, warnings),
         Request::AuditLog { filter } => ok(u.audit_log(&filter).await.map_err(e)?, warnings),
         Request::ItemActivity { item } => ok(u.item_activity(&item).await.map_err(e)?, warnings),
@@ -4782,11 +4787,8 @@ async fn dispatch_read(session: &Session, request: Request, warnings: Vec<String
             let loc = u.find_item(&query).map_err(e)?;
             ok(u.password_history(loc).map_err(e)?, warnings)
         }
-        Request::Agents => ok(u.agents().await.map_err(e)?, warnings),
         Request::AgentLabels => ok(u.agent_labels().map_err(e)?, warnings),
         Request::Devices => ok(u.devices().await.map_err(e)?, warnings),
-        Request::Approvals { all } => ok(u.approvals(all).await.map_err(e)?, warnings),
-        Request::Tasks { all } => ok(u.tasks(all).await.map_err(e)?, warnings),
         Request::ProxyStatus => ok(u.proxy_status_after_sync().await.map_err(e)?, warnings),
         Request::ProxyCloudEntitled => ok(u.hosted_proxy_entitlement().await.map_err(e)?, warnings),
         Request::McpGateway => ok(u.mcp_gateway_state().await.map_err(e)?, warnings),
@@ -4849,6 +4851,9 @@ async fn dispatch(
         // Concurrent reads use `dispatch_read` and `dispatch_audit` above.
         // Sync has its own apply step in `explicit_sync`.
         Request::Devices
+        | Request::Agents
+        | Request::Approvals { .. }
+        | Request::Tasks { .. }
         | Request::SecretRequests { .. }
         | Request::AuditLog { .. }
         | Request::ItemActivity { .. }
@@ -4898,18 +4903,15 @@ async fn dispatch(
         | Request::ImportCancel { .. }) => {
             Box::pin(dispatch_vault(&at, session, request, warnings)).await
         }
-        request @ (Request::Agents
-        | Request::AgentLabels
+        request @ (Request::AgentLabels
         | Request::SetAgentLabel { .. }
         | Request::ApproveAgent { .. }
         | Request::DeviceLinkInspect { .. }
         | Request::DeviceLinkOpen
         | Request::DeviceLinkPoll { .. }
         | Request::DeviceLinkApprove { .. }
-        | Request::Approvals { .. }
         | Request::ApprovalStatement { .. }
         | Request::DecideApproval { .. }
-        | Request::Tasks { .. }
         | Request::DecideTask { .. }
         | Request::AddToTask { .. }
         | Request::EndTask { .. }
@@ -5510,7 +5512,6 @@ async fn dispatch_agents(
     let confirm = |prompt: Prompt<'_>, password| at.confirm(prompt, password);
     let e = |e: ClientError| error_body(&e);
     match request {
-        Request::Agents => ok(u.agents().await.map_err(e)?, warnings),
         Request::AgentLabels => ok(u.agent_labels().map_err(e)?, warnings),
         Request::SetAgentLabel { agent, label, host } => {
             let entry = klav_core::model::agent_labels::AgentLabel {
@@ -5637,7 +5638,6 @@ async fn dispatch_agents(
             }
             ok(serde_json::json!({ "ok": true }), warnings)
         }
-        Request::Approvals { all } => ok(u.approvals(all).await.map_err(e)?, warnings),
         Request::ApprovalStatement { approval } => {
             let view = u.find_approval(&approval).await.map_err(e)?;
             ok(
@@ -5718,7 +5718,6 @@ async fn dispatch_agents(
                 warnings,
             )
         }
-        Request::Tasks { all } => ok(u.tasks(all).await.map_err(e)?, warnings),
         Request::DecideTask {
             task,
             approve,

@@ -928,7 +928,26 @@ fn reads_and_polls_do_not_wait_for_a_call_stuck_on_the_network() {
     let id = core.items(ItemQuery::default()).unwrap()[0].id.clone();
 
     type Call = Box<dyn Fn(&KlavCore) + Send + Sync>;
-    let calls: [(&str, &str, Call); 5] = [
+    let calls: [(&str, &str, Call); 10] = [
+        // The lists of Requests, read every 8 s: one of them stuck must not
+        // hold up the person's decision.
+        (
+            "approvals",
+            "/v1/approvals",
+            Box::new(|core| drop(core.approvals())),
+        ),
+        ("tasks", "/v1/tasks", Box::new(|core| drop(core.tasks()))),
+        (
+            "dev_agents",
+            "/v1/agents",
+            Box::new(|core| drop(core.dev_agents())),
+        ),
+        ("agents", "/v1/agents", Box::new(|core| drop(core.agents()))),
+        (
+            "secret_requests",
+            "/v1/secret-requests",
+            Box::new(|core| drop(core.secret_requests())),
+        ),
         (
             "sandbox_list_checked",
             "/v1/sync",

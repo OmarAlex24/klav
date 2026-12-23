@@ -2,6 +2,7 @@
 
 - Status: accepted (2026-12-18). Approved by Omar.
 - Date: 2026-12-18
+- Amended: 2026-12-22, «The lists of Requests».
 - Amends [ADR 0026](0026-lecturas-sin-esperar-al-servidor.md) §2 and §5, and resolves its «Pending».
 
 ## Context
@@ -117,14 +118,32 @@ another poll.
 - **Trusting a cached verification result.** It would miss changes to the
   agent list or signed heads and lose checks that span multiple pages.
 
+### The lists of Requests (2026-12-22)
+
+The apps read approvals, tasks and agents again and again (the iPhone every
+8 s). Those reads still kept the shared hold while they waited on the
+server, and a decision needs the exclusive hold. One read stuck on a dead
+connection therefore kept "Approve" waiting until the read's 60 s timeout.
+In both engines the three lists now use the same reader as the audit log
+and the secret requests (decision 1): the hold is borrowed only between
+requests, and locking cancels them. In `KlavCore` that covers
+`approvals()`, `tasks()`, `agents()` and `dev_agents()`. In `klavd` it
+covers `approvals`, `tasks` and `agents`.
+
+The names of the MCP profiles on a card and in Activity come from the
+proxy's verified grant in both, not from `proxy_status`. That read keeps
+the shared hold while it asks the hosted proxy.
+
 ## Consequences
 
 - An item added on another device seconds ago can show by ID in the log
   until the background sync brings it, as every other read already does
   (ADR 0026, «one read of delay»).
 - A person's write can still wait for token renewal and other network
-  reads that share the session. Audit downloads and sandbox polls no
-  longer delay it or a sync applying its changes.
+  reads that share the session: the device list, an environment's detail
+  or value and, in `klavd`, the state of the proxy and its switches. Audit
+  downloads, sandbox polls and the lists of Requests no longer delay it or
+  a sync applying its changes.
 - Writes that talk to the server keep the vault to themselves while they
   do (create, edit, decide). That includes uploading the outboxes after a
   sync, which only uses the network when something is queued.

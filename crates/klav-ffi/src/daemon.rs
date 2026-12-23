@@ -2198,13 +2198,15 @@ impl DaemonEngine {
 }
 
 impl DaemonEngine {
-    /// The proxy's MCP profiles, when `wanted`: best effort, from
-    /// `proxy_status` (ADR 0049 §5.4, §6). A failure names nothing.
+    /// The proxy's MCP profiles, when `wanted`: best effort, from its
+    /// verified grant (ADR 0049 §5.4, §6). A failure names nothing. Not
+    /// from `proxy_status`, which holds the vault while it asks the hosted
+    /// proxy: approving would wait for it (ADR 0066).
     fn mcp_names(&self, wanted: bool) -> crate::mcp::McpNames {
-        let status = wanted
-            .then(|| self.call::<ProxyStatus>(Request::ProxyStatus).ok())
-            .flatten();
-        crate::mcp::McpNames::from_status(status.as_ref())
+        if !wanted {
+            return crate::mcp::McpNames::default();
+        }
+        crate::mcp::McpNames::from_agents(self.call(Request::Agents).unwrap_or_default())
     }
 }
 

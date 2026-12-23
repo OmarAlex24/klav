@@ -9,7 +9,8 @@
 
 use std::collections::HashMap;
 
-use klav_client::proxy_admin::{ProxyStatus, mcp_profile_names};
+#[cfg(feature = "daemon")]
+use klav_client::proxy_admin::ProxyStatus;
 use klav_core::ids::{AgentId, ItemId};
 
 use crate::activity::{ItemUseInfo, LogEntryInfo};
@@ -29,20 +30,9 @@ pub(crate) struct McpNames {
 }
 
 impl McpNames {
-    /// From `klav proxy status`; nothing when it could not be read (best
-    /// effort: a card or a row without its profile still shows).
-    pub(crate) fn from_status(status: Option<&ProxyStatus>) -> Self {
-        match status {
-            Some(s) => Self {
-                proxy: s.agent_id,
-                profiles: mcp_profile_names(s, s.agent_id),
-            },
-            None => Self::default(),
-        }
-    }
-
-    /// Activity only needs the proxy's verified grant. Looking up the
-    /// full proxy status would also contact the hosted proxy.
+    /// From the proxy's verified grant, best effort: a card or a row
+    /// without its profile still shows. The full proxy status would also
+    /// contact the hosted proxy.
     pub(crate) fn from_agents(agents: Vec<klav_client::agents::AgentView>) -> Self {
         let Some(agent) = agents.into_iter().find(|a| a.credential_proxy) else {
             return Self::default();
@@ -273,18 +263,82 @@ pub(crate) fn mcp_servers_info(
 
 #[cfg(test)]
 mod tests {
-    use klav_client::agents::{ApprovalView, MCP_SECURITY_CARD};
+    use klav_client::agents::{
+        AgentView, ApprovalView, GrantView, GrantedItemView, MCP_SECURITY_CARD,
+    };
     use klav_client::audit::LogLine;
-    use klav_client::proxy_admin::{LocalClientView, ProxyCredentialView, ProxyRuleView};
-    use klav_core::ids::ApprovalId;
-    use klav_core::model::preferences::ProxyMode;
-    use klav_core::policy::{Effect, Permission};
-    use klav_proto::agent::{ApprovalStatus, McpProfile, ProxyProfile};
+    use klav_core::ids::{ApprovalId, ProjectId, VaultId};
+    use klav_core::policy::{Permission, Policy};
+    use klav_proto::agent::{AgentStatus, ApprovalStatus, McpProfile, ProxyProfile};
 
     use super::*;
     use crate::activity::log_entry;
 
+    fn maple(item: ItemId) -> ProxyProfile {
+        ProxyProfile {
+            name: "maple".into(),
+            item_id: Some(item),
+            field: None,
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            upstream: "https://api.maple.dev".into(),
+            rate_per_minute: None,
+            mcp: Some(McpProfile {
+                endpoint: "/mcp".into(),
+                headers: Vec::new(),
+            }),
+            tunnel: None,
+            pg: None,
+            caller_only: false,
+            oauth: None,
+            auth_none: false,
+            bridge: None,
+            request_timeout_secs: None,
+        }
+    }
+
+    /// The account's agents: the proxy, granted `item` through «maple».
+    fn agents(proxy: AgentId, item: ItemId) -> Vec<AgentView> {
+        vec![AgentView {
+            id: proxy,
+            name: "klav-proxy".into(),
+            note: None,
+            status: AgentStatus::Active,
+            pairing_code: String::new(),
+            created_at: 0,
+            expires_at: 0,
+            approved_at: None,
+            revoked_at: None,
+            last_seen_at: None,
+            grant: Some(GrantView {
+                version: 1,
+                issued_at: 0,
+                projects: Vec::new(),
+                items: vec![GrantedItemView {
+                    vault_id: VaultId::generate(),
+                    project_id: ProjectId::generate(),
+                    item_id: item,
+                    title: "Maple".into(),
+                }],
+                profiles: vec![maple(item)],
+                policy: Policy::default(),
+                v: 2,
+                issuers: Vec::new(),
+                sandbox: None,
+                bridges: Vec::new(),
+                bridge: None,
+            }),
+            grant_error: None,
+            paused: None,
+            credential_proxy: true,
+        }]
+    }
+
+    #[cfg(feature = "daemon")]
     fn status(proxy: AgentId, item: ItemId) -> ProxyStatus {
+        use klav_client::proxy_admin::{LocalClientView, ProxyCredentialView, ProxyRuleView};
+        use klav_core::model::preferences::ProxyMode;
+        use klav_core::policy::Effect;
         let rule = |effect, tools: &[&str]| ProxyRuleView {
             effect,
             methods: vec!["POST".into()],
@@ -301,26 +355,7 @@ mod tests {
             credentials: vec![ProxyCredentialView {
                 item_id: item,
                 title: "Maple".into(),
-                profile: Some(ProxyProfile {
-                    name: "maple".into(),
-                    item_id: Some(item),
-                    field: None,
-                    header: "authorization".into(),
-                    prefix: "Bearer ".into(),
-                    upstream: "https://api.maple.dev".into(),
-                    rate_per_minute: None,
-                    mcp: Some(McpProfile {
-                        endpoint: "/mcp".into(),
-                        headers: Vec::new(),
-                    }),
-                    tunnel: None,
-                    pg: None,
-                    caller_only: false,
-                    oauth: None,
-                    auth_none: false,
-                    bridge: None,
-                    request_timeout_secs: None,
-                }),
+                profile: Some(maple(item)),
                 rules: vec![
                     rule(Effect::Allow, &[]),
                     rule(Effect::Allow, &["query_*", "get_*"]),
@@ -412,7 +447,7 @@ mod tests {
     #[test]
     fn an_approval_names_its_profile_only_for_the_proxy() {
         let (proxy, item) = (AgentId::generate(), ItemId::generate());
-        let names = McpNames::from_status(Some(&status(proxy, item)));
+        let names = McpNames::from_agents(agents(proxy, item));
         let card = crate::approval_item(approval(proxy, item), &names);
         assert_eq!(card.mcp_tool.as_deref(), Some("delete_service"));
         assert_eq!(card.mcp_profile.as_deref(), Some("maple"));
@@ -422,7 +457,7 @@ mod tests {
         // Another agent naming the same item gets no profile.
         let other = crate::approval_item(approval(AgentId::generate(), item), &names);
         assert_eq!(other.mcp_profile, None);
-        // Without the proxy's status, nothing is named.
+        // Without the proxy's grant, nothing is named.
         let unknown = crate::approval_item(approval(proxy, item), &McpNames::default());
         assert_eq!(unknown.mcp_profile, None);
 
@@ -445,7 +480,7 @@ mod tests {
     #[test]
     fn session_rows_fold_per_caller_and_profile() {
         let (proxy, item) = (AgentId::generate(), ItemId::generate());
-        let names = McpNames::from_status(Some(&status(proxy, item)));
+        let names = McpNames::from_agents(agents(proxy, item));
         let entry = |l: LogLine| log_entry(l, &names);
         let call = entry(proxied(proxy, item, Some("query_logs")));
         assert!(!call.mcp_session);
