@@ -10,8 +10,9 @@
 //! into a barrier for later readers. No `unsafe`; the waking below uses
 //! only `tokio::sync::Notify`. Network polls join the person's writes'
 //! queue (`turn`) just for admission, so they can overlap without starving
-//! a pending decision. Audit and sandbox polls then drop the shared hold
-//! before HTTP and borrow it again only for local work and token renewal.
+//! a pending decision. Audit and sandbox polls and the lists of Requests
+//! then drop the shared hold before HTTP and borrow it again only for local
+//! work and token renewal.
 //!
 //! A sync applying what it fetched ([`RwMutex::lock_quietly`]) waits in
 //! `writers` only, never in `turn`. Polls of Requests can still run while

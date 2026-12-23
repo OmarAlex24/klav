@@ -1865,14 +1865,15 @@ impl KlavCore {
 
     /// Pending approval requests from agents, newest first.
     pub fn approvals(&self) -> KlavResult<Vec<ApprovalItem>> {
-        self.polling(|u| {
-            let list = self.runtime.block_on(u.approvals(false))?;
+        self.audit(async |audit| {
+            let list = audit.approvals(false).await?;
             // The profile of an MCP tool call, best effort (ADR 0049 §5.4),
-            // from this device's copy: a poll never syncs.
-            let status = mcp::approvals_need_names(&list)
-                .then(|| self.runtime.block_on(u.proxy_status_after_sync()).ok())
-                .flatten();
-            let names = mcp::McpNames::from_status(status.as_ref());
+            // from the proxy's verified grant: a poll never syncs.
+            let names = if mcp::approvals_need_names(&list) {
+                mcp::McpNames::from_agents(audit.agents().await.unwrap_or_default())
+            } else {
+                mcp::McpNames::default()
+            };
             Ok(list.into_iter().map(|a| approval_item(a, &names)).collect())
         })
     }
@@ -1903,8 +1904,8 @@ impl KlavCore {
     /// Task requests waiting for a decision and running tasks, newest
     /// first (ADR 0021 §8). Rows come from this device's vault.
     pub fn tasks(&self) -> KlavResult<Vec<TaskItem>> {
-        self.polling(|u| {
-            let cards = self.runtime.block_on(u.tasks(false))?;
+        self.audit(async |audit| {
+            let cards = audit.tasks(false).await?;
             Ok(cards.into_iter().map(task_item).collect())
         })
     }
@@ -2068,10 +2069,7 @@ impl KlavCore {
 
     /// The account's agents: pending registrations first, then newest.
     pub fn agents(&self) -> KlavResult<Vec<AgentItem>> {
-        self.polling(|u| {
-            let list = self.runtime.block_on(u.agents())?;
-            Ok(agent_items(list))
-        })
+        self.audit(async |audit| Ok(agent_items(audit.agents().await?)))
     }
 
     /// «What it saw» before revoking (ADR 0033, amendment of 2026-11-10,
@@ -2203,9 +2201,10 @@ impl KlavCore {
     /// labels (ADR 0047) and pause, for Agents (ADR 0033 §9): pending
     /// registrations first, then newest.
     pub fn dev_agents(&self) -> KlavResult<Vec<DevAgentInfo>> {
-        self.polling(|u| {
-            let list = self.runtime.block_on(u.agents())?;
-            let labels = u.agent_labels().unwrap_or_default();
+        self.audit(async |audit| {
+            let list = audit.agents().await?;
+            let held = audit.read_session().await?;
+            let labels = held.as_ref().agent_labels().unwrap_or_default();
             Ok(pause::dev_agents(list, &labels))
         })
     }

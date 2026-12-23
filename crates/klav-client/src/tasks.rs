@@ -786,8 +786,9 @@ impl<S: SessionRead> AuditRead<'_, S> {
     }
 
     /// The account's tasks, newest first: pending and running ones, or all
-    /// recent ones.
-    async fn tasks(&self, all: bool) -> ClientResult<Vec<TaskCard>> {
+    /// recent ones. The session is borrowed only between requests, so a
+    /// decision never waits for this list (ADR 0066 §1).
+    pub async fn tasks(&self, all: bool) -> ClientResult<Vec<TaskCard>> {
         let list: TaskList = self.get("/v1/tasks").await?;
         let shown: Vec<&TaskInfo> = list
             .tasks
@@ -1146,15 +1147,24 @@ impl Unlocked {
     /// The account's running tasks, newest first, with their decisions
     /// verified.
     pub(crate) async fn live_tasks(&self) -> ClientResult<Vec<LiveTask>> {
-        let res = self.authed(Method::GET, "/v1/tasks", &Body::Empty).await?;
-        let list: TaskList = crate::api::json(res).await?;
+        self.audit_read(self).live_tasks().await
+    }
+}
+
+impl<S: SessionRead> AuditRead<'_, S> {
+    /// The account's running tasks, newest first, with their decisions
+    /// verified.
+    pub(crate) async fn live_tasks(&self) -> ClientResult<Vec<LiveTask>> {
+        let list: TaskList = self.get("/v1/tasks").await?;
+        let held = self.read_session().await?;
+        let u = held.as_ref();
         let now = now_ms();
         let mut live = Vec::new();
         for info in list.tasks {
             if info.status != TaskStatus::Approved || info.expires_at.is_none_or(|e| e <= now) {
                 continue;
             }
-            if let Some(decision) = self.verified_decision(&info)? {
+            if let Some(decision) = u.verified_decision(&info)? {
                 let request = request_of(&info, Some(&decision))?;
                 live.push(LiveTask {
                     title: request.task,
@@ -1165,7 +1175,9 @@ impl Unlocked {
         }
         Ok(live)
     }
+}
 
+impl Unlocked {
     /// Whether `request` can be added to `task` (ADR 0021 §2, §6).
     fn addable(&self, request: &ApprovalRequest) -> bool {
         let Some(item) = request.item_id else {

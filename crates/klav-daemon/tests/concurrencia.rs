@@ -9,7 +9,6 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use common::ServerProcess;
-use klav_client::agents::AgentView;
 use klav_client::ops::{ItemView, SecretText};
 use klav_client::{Home, ItemFilter, ItemSummary, SignupRequest, SyncReport, VaultSummary, signup};
 use klav_core::crypto::kdf::MasterPassword;
@@ -240,11 +239,11 @@ async fn a_network_read_stuck_on_the_network_holds_up_no_local_reads() {
     let stuck = tokio::spawn(async move {
         client(&stuck_home)
             .await
-            .call::<Vec<AgentView>>(Request::Agents)
+            .call::<serde_json::Value>(Request::Devices)
             .await
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!stuck.is_finished(), "the agents read waits on the server");
+    assert!(!stuck.is_finished(), "the device list waits on the server");
 
     for _ in 0..3 {
         let started = Instant::now();
@@ -290,11 +289,11 @@ async fn a_writer_waiting_behind_a_network_read_holds_up_no_local_reads() {
     let stuck = tokio::spawn(async move {
         client(&stuck_home)
             .await
-            .call::<Vec<AgentView>>(Request::Agents)
+            .call::<serde_json::Value>(Request::Devices)
             .await
     });
     let (_first, _) = quick(listener.accept()).await.expect("first network read");
-    assert!(!stuck.is_finished(), "the agents read waits on the server");
+    assert!(!stuck.is_finished(), "the device list waits on the server");
 
     // A writer queues behind the shared network read. Local reads bypass
     // it, but another poll of Requests must not extend its wait.
@@ -505,6 +504,9 @@ async fn stuck_on_the_network_holds_up_no_reads_and_no_polls(
             | Request::TaskLog { .. }
             | Request::AgentExposure { .. }
             | Request::SecretRequests { .. }
+            | Request::Agents
+            | Request::Approvals { .. }
+            | Request::Tasks { .. }
     );
     let what = format!("{stuck:?}");
     let stuck = tokio::spawn(async move {
@@ -651,6 +653,20 @@ async fn other_audit_reads_stuck_on_the_network_hold_up_no_writes() {
             Request::SecretRequests { all: false },
             "/v1/secret-requests",
         ),
+    ] {
+        stuck_on_the_network_holds_up_no_reads_and_no_polls(request, path, klav_daemon::SYNC_AFTER)
+            .await;
+    }
+}
+
+/// The lists the Mac app reads again and again while a request is on
+/// screen: «Approve» never waits for one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lists_of_requests_stuck_on_the_network_hold_up_no_writes() {
+    for (request, path) in [
+        (Request::Approvals { all: false }, "/v1/approvals"),
+        (Request::Tasks { all: false }, "/v1/tasks"),
+        (Request::Agents, "/v1/agents"),
     ] {
         stuck_on_the_network_holds_up_no_reads_and_no_polls(request, path, klav_daemon::SYNC_AFTER)
             .await;

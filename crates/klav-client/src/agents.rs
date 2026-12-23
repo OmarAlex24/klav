@@ -271,6 +271,41 @@ impl<S: SessionRead> crate::audit::AuditRead<'_, S> {
             })
             .collect())
     }
+
+    /// Approval requests: pending ones (or all recent ones), newest first.
+    /// The session is borrowed only between requests, so a decision never
+    /// waits for this list (ADR 0066 §1).
+    pub async fn approvals(&self, all: bool) -> ClientResult<Vec<ApprovalView>> {
+        let list: ApprovalList = self.get("/v1/approvals").await?;
+        let views: Vec<(ApprovalView, ApprovalRequest)> = {
+            let held = self.read_session().await?;
+            let u = held.as_ref();
+            list.approvals
+                .iter()
+                .filter(|a| all || a.status == ApprovalStatus::Pending)
+                .map(|a| u.approval_view(a))
+                .collect::<ClientResult<_>>()?
+        };
+        let live = if views
+            .iter()
+            .any(|(v, _)| v.status == ApprovalStatus::Pending)
+        {
+            self.live_tasks().await?
+        } else {
+            Vec::new()
+        };
+        let held = self.read_session().await?;
+        let u = held.as_ref();
+        Ok(views
+            .into_iter()
+            .map(|(mut view, request)| {
+                if view.status == ApprovalStatus::Pending {
+                    view.task = u.outside_task(&live, &request);
+                }
+                view
+            })
+            .collect())
+    }
 }
 
 impl Unlocked {
@@ -1283,33 +1318,7 @@ impl Unlocked {
 
     /// Approval requests: pending ones (or all recent ones), newest first.
     pub async fn approvals(&self, all: bool) -> ClientResult<Vec<ApprovalView>> {
-        let res = self
-            .authed(Method::GET, "/v1/approvals", &Body::Empty)
-            .await?;
-        let list: ApprovalList = crate::api::json(res).await?;
-        let views: Vec<(ApprovalView, ApprovalRequest)> = list
-            .approvals
-            .iter()
-            .filter(|a| all || a.status == ApprovalStatus::Pending)
-            .map(|a| self.approval_view(a))
-            .collect::<ClientResult<_>>()?;
-        let live = if views
-            .iter()
-            .any(|(v, _)| v.status == ApprovalStatus::Pending)
-        {
-            self.live_tasks().await?
-        } else {
-            Vec::new()
-        };
-        Ok(views
-            .into_iter()
-            .map(|(mut view, request)| {
-                if view.status == ApprovalStatus::Pending {
-                    view.task = self.outside_task(&live, &request);
-                }
-                view
-            })
-            .collect())
+        self.audit_read(self).approvals(all).await
     }
 
     /// Finds a pending approval by ID or a unique ID prefix (6+ characters),
