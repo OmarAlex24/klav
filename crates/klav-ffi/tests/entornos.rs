@@ -78,6 +78,9 @@ impl PlatformKeystore for Owner {
     fn boot_time(&self) -> u64 {
         0
     }
+    fn device_id(&self) -> Option<String> {
+        None
+    }
     fn confirm_owner(&self, reason: String) -> Result<(), KeystoreError> {
         self.prompts.lock().expect("test setup").push(reason);
         match self.answer.load(Ordering::SeqCst) {

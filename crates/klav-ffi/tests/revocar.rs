@@ -365,6 +365,10 @@ impl klav_ffi::PlatformKeystore for HeldKeystore {
         0
     }
 
+    fn device_id(&self) -> Option<String> {
+        None
+    }
+
     fn confirm_owner(&self, _: String) -> Result<(), klav_ffi::KeystoreError> {
         Err(klav_ffi::KeystoreError::Unavailable)
     }
@@ -547,6 +551,10 @@ impl klav_ffi::PlatformKeystore for FaceIdKeystore {
 
     fn boot_time(&self) -> u64 {
         1_700_000_000
+    }
+
+    fn device_id(&self) -> Option<String> {
+        None
     }
 
     fn confirm_owner(&self, _: String) -> Result<(), klav_ffi::KeystoreError> {

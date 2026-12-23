@@ -40,6 +40,7 @@ struct HomeView: View {
     @State private var importing = false
     @State private var reviewing: AgentItem?
     @State private var agents = false
+    @State private var signingIn = false
     /// The device list a «device» notification opened (ADR 0029 §7).
     @State private var devices: DevicesRequest?
     @State private var highlighted: String?
@@ -75,7 +76,9 @@ struct HomeView: View {
                                 if !tabs.isEmpty {
                                     VaultTabs(tabs: tabs, chosen: $filter).padding(.top, 12)
                                 }
-                                if let offline = model.offline {
+                                if model.sessionEnded {
+                                    SessionEndedNotice { signingIn = true }.padding(.top, 12)
+                                } else if let offline = model.offline {
                                     Notice(text: offline, tone: .info).padding(.top, 12)
                                 }
                                 if let passkeys = model.passkeyNotice {
@@ -168,6 +171,16 @@ struct HomeView: View {
         }
         .sheet(isPresented: $agents) {
             AgentsView().environmentObject(model)
+        }
+        .sheet(isPresented: $signingIn) {
+            ConfirmPasswordSheet(
+                title: "Sign in again",
+                message: "Enter your master password. Nothing on this iPhone is deleted.",
+                action: "Sign in"
+            ) { password in
+                try await model.signInAgain(password: password)
+            }
+            .presentationDetents([.height(320), .large])
         }
         .sheet(isPresented: $settings) {
             SettingsView().environmentObject(model).environmentObject(model.preferences)
@@ -326,6 +339,28 @@ struct HomeView: View {
             problem = describe(error)
         }
         loaded = true
+    }
+}
+
+/// The server refused this iPhone's session: what stopped working, and the
+/// way back.
+struct SessionEndedNotice: View {
+    let signIn: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("This iPhone was signed out. It usually happens after moving to a new iPhone. Your vault is still here, but it doesn’t sync or get your agents’ requests.")
+                .font(.ui(14, relativeTo: .subheadline))
+                .foregroundStyle(Palette.tinta)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Sign in again", action: signIn)
+                .buttonStyle(PrimaryButtonStyle(compact: true))
+                .accessibilityIdentifier("home-sign-in-again")
+        }
+        .padding(12)
+        .background(Palette.niebla)
+        .overlay(alignment: .leading) { Rectangle().fill(Palette.tinta).frame(width: 2) }
     }
 }
 

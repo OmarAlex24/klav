@@ -72,13 +72,22 @@ final class KlavTests: XCTestCase {
         // The wrap side of the Secure Enclave keystore is plain CryptoKit:
         // the holder of the private key must reach the same secret.
         let holder = P256.KeyAgreement.PrivateKey()
-        let wrap = try SecureEnclaveKeystore().wrap(publicKey: holder.publicKey.x963Representation)
+        let wrap = try SecureEnclaveKeystore(device: nil).wrap(publicKey: holder.publicKey.x963Representation)
         XCTAssertEqual(wrap.ephemeralPublic.count, 65)
         XCTAssertEqual(wrap.secret.count, 32)
         let peer = try P256.KeyAgreement.PublicKey(x963Representation: wrap.ephemeralPublic)
         let again = try holder.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) }
         XCTAssertEqual(again, wrap.secret)
         XCTAssertGreaterThan(deviceBootTime(), 0)
+    }
+
+    /// The Face ID key belongs to this iPhone: a copy of Klav on another one
+    /// gets a key of its own (`klav-ffi`'s `biometric::enrol`).
+    @MainActor
+    func testTheKeystoreSaysWhichIPhoneItIs() throws {
+        let device = try XCTUnwrap(Keystores.platform().deviceId())
+        XCTAssertNotNil(UUID(uuidString: device))
+        XCTAssertEqual(Keystores.platform().deviceId(), device)
     }
 
     func testItemsAreGroupedByVaultAndProject() {

@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
+import UIKit
 
 /// The device's key store for Face ID unlock (ADR 0018 §3, spec §12.3).
 /// Swift only creates the Secure Enclave key and computes ECDH; HKDF and
@@ -9,11 +10,14 @@ import Security
 enum Keystores {
     /// The keystore for this build: the Secure Enclave on a device, and a
     /// software key behind the Face ID prompt only in DEBUG simulator builds.
-    static func platform() -> PlatformKeystore {
+    @MainActor static func platform() -> PlatformKeystore {
+        // Another iPhone gives another value, also when iOS copied Klav's
+        // files to it: that is how `klav-ffi` knows the key isn't its own.
+        let device = UIDevice.current.identifierForVendor?.uuidString
         #if targetEnvironment(simulator) && DEBUG
-        return SimulatorKeystore()
+        return SimulatorKeystore(device: device)
         #else
-        return SecureEnclaveKeystore()
+        return SecureEnclaveKeystore(device: device)
         #endif
     }
 
@@ -117,6 +121,10 @@ private func secret(_ shared: SharedSecret) -> Data {
 /// enrolled faces (`biometryCurrentSet`), kept as its enclave-encrypted
 /// `dataRepresentation` (no keychain entitlement, as in ADR 0013).
 final class SecureEnclaveKeystore: PlatformKeystore, @unchecked Sendable {
+    private let device: String?
+
+    init(device: String?) { self.device = device }
+
     func available() -> Bool {
         SecureEnclave.isAvailable && biometricsAvailable()
     }
@@ -174,6 +182,8 @@ final class SecureEnclaveKeystore: PlatformKeystore, @unchecked Sendable {
 
     func bootTime() -> UInt64 { deviceBootTime() }
 
+    func deviceId() -> String? { device }
+
     func confirmOwner(reason: String) throws { try DeviceOwner.confirm(reason) }
 }
 
@@ -183,6 +193,10 @@ final class SecureEnclaveKeystore: PlatformKeystore, @unchecked Sendable {
 /// same (simulated) Face ID prompt. Its private key sits in the enrolment
 /// file. This type does not exist in device or release builds.
 final class SimulatorKeystore: PlatformKeystore, @unchecked Sendable {
+    private let device: String?
+
+    init(device: String?) { self.device = device }
+
     func available() -> Bool { biometricsAvailable() }
 
     func createKey() throws -> KeystoreKey {
@@ -191,7 +205,7 @@ final class SimulatorKeystore: PlatformKeystore, @unchecked Sendable {
     }
 
     func wrap(publicKey: Data) throws -> KeystoreWrap {
-        try SecureEnclaveKeystore().wrap(publicKey: publicKey)
+        try SecureEnclaveKeystore(device: device).wrap(publicKey: publicKey)
     }
 
     func unwrap(handle: Data, ephemeralPublic: Data, reason: String) throws -> Data {
@@ -208,6 +222,8 @@ final class SimulatorKeystore: PlatformKeystore, @unchecked Sendable {
     }
 
     func bootTime() -> UInt64 { deviceBootTime() }
+
+    func deviceId() -> String? { device }
 
     func confirmOwner(reason: String) throws { try DeviceOwner.confirm(reason) }
 }

@@ -6,7 +6,7 @@ final class CoreService: @unchecked Sendable {
     let core: KlavCore
     let keystore: PlatformKeystore
 
-    init() throws {
+    @MainActor init() throws {
         core = try KlavCore(homeDir: try KlavHome.directory().path)
         keystore = Keystores.platform()
     }

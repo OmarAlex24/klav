@@ -34,8 +34,10 @@ const INVALIDATED: u8 = 2;
 const OTHER: u8 = 3;
 
 /// A keystore that behaves like the Secure Enclave without one: the
-/// "shared secret" of a wrap is remembered by its ephemeral point.
+/// "shared secret" of a wrap is remembered by its ephemeral point, and a
+/// key only opens on the device that made it.
 struct FakeKeystore {
+    device: Mutex<String>,
     mode: AtomicU8,
     boot: AtomicU64,
     secrets: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
@@ -45,11 +47,22 @@ struct FakeKeystore {
 impl FakeKeystore {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            device: Mutex::new("this iPhone".into()),
             mode: AtomicU8::new(OK),
             boot: AtomicU64::new(1_700_000_000),
             secrets: Mutex::new(HashMap::new()),
             created: AtomicU64::new(0),
         })
+    }
+
+    /// From now on it is the keystore of `device`, which started at `boot`.
+    fn on(&self, device: &str, boot: u64) {
+        *self.device.lock().expect("test setup") = device.into();
+        self.boot.store(boot, Ordering::SeqCst);
+    }
+
+    fn handle(&self) -> Vec<u8> {
+        format!("a key of {}", self.device.lock().expect("test setup")).into_bytes()
     }
 }
 
@@ -71,7 +84,7 @@ impl PlatformKeystore for FakeKeystore {
     fn create_key(&self) -> Result<KeystoreKey, KeystoreError> {
         self.created.fetch_add(1, Ordering::SeqCst);
         Ok(KeystoreKey {
-            handle: b"handle".to_vec(),
+            handle: self.handle(),
             public_key: random_point(),
         })
     }
@@ -97,9 +110,9 @@ impl PlatformKeystore for FakeKeystore {
         ephemeral_public: Vec<u8>,
         reason: String,
     ) -> Result<Vec<u8>, KeystoreError> {
-        assert_eq!(handle, b"handle");
         assert!(!reason.is_empty());
         match self.mode.load(Ordering::SeqCst) {
+            _ if handle != self.handle() => Err(KeystoreError::Invalidated),
             CANCEL => Err(KeystoreError::Cancelled),
             INVALIDATED => Err(KeystoreError::Invalidated),
             OTHER => Err(KeystoreError::Other),
@@ -115,6 +128,10 @@ impl PlatformKeystore for FakeKeystore {
 
     fn boot_time(&self) -> u64 {
         self.boot.load(Ordering::SeqCst)
+    }
+
+    fn device_id(&self) -> Option<String> {
+        Some(self.device.lock().expect("test setup").clone())
     }
 
     fn confirm_owner(&self, _reason: String) -> Result<(), KeystoreError> {
@@ -632,6 +649,79 @@ fn a_phone_signs_in_unlocks_with_face_id_and_fills_only_on_the_right_site() {
     assert!(!home.join("generator-outbox.bin").exists());
     assert!(!home.join("audit-head.json").exists());
     assert!(!home.join("server-moved").exists());
+}
+
+/// A new iPhone set up from the old one starts with a copy of Klav's files,
+/// `faceid.json` with them, but the key stays in the old one's Secure
+/// Enclave. The master password makes a key of its own, so the first Face
+/// ID after it opens (reported on 2026-12-22 with an iPhone Duo).
+#[test]
+fn a_new_iphone_with_the_old_ones_files_makes_its_own_face_id_key() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let secret_key = laptop(&server.url, dir.path());
+    let keystore = FakeKeystore::new();
+    let ks: Arc<dyn PlatformKeystore> = keystore.clone();
+    let created = || keystore.created.load(Ordering::SeqCst);
+    let face_id = |core: &KlavCore| core.unlock_with_biometrics(ks.clone(), "Unlock Klav".into());
+
+    let (old_home, new_home) = (dir.path().join("old"), dir.path().join("new"));
+    let old = KlavCore::new(old_home.display().to_string()).unwrap();
+    keystore.on("the old iPhone", 1_700_000_000);
+    old.sign_in(
+        server.url.clone(),
+        "ana@example.com".into(),
+        PASSWORD.into(),
+        secret_key,
+        "iPhone".into(),
+        Some(ks.clone()),
+    )
+    .unwrap();
+    old.lock();
+    std::fs::create_dir(&new_home).unwrap();
+    for entry in std::fs::read_dir(&old_home).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), new_home.join(entry.file_name())).unwrap();
+        }
+    }
+
+    keystore.on("the new iPhone", 1_700_005_000);
+    let new = KlavCore::new(new_home.display().to_string()).unwrap();
+    assert!(new.biometric_state(ks.clone()).password_required.is_some());
+    assert!(
+        new.unlock_with_password(PASSWORD.into(), Some(ks.clone()))
+            .unwrap()
+    );
+    assert_eq!(created(), 2, "a key of its own");
+    new.lock();
+    face_id(&new).expect("Face ID opens on the new iPhone");
+    // The next password keeps that key.
+    new.lock();
+    new.unlock_with_password(PASSWORD.into(), Some(ks.clone()))
+        .unwrap();
+    assert_eq!(created(), 2);
+
+    // The old iPhone keeps its own.
+    keystore.on("the old iPhone", 1_700_000_000);
+    face_id(&old).expect("Face ID still opens on the old iPhone");
+
+    // An enrolment from before Klav wrote the device down may be a copy:
+    // the next password makes a new key, once.
+    old.lock();
+    let file = old_home.join("faceid.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("device").is_some());
+    std::fs::write(&file, json.to_string()).unwrap();
+    for _ in 0..2 {
+        old.unlock_with_password(PASSWORD.into(), Some(ks.clone()))
+            .unwrap();
+        assert_eq!(created(), 3);
+        old.lock();
+        face_id(&old).unwrap();
+        old.lock();
+    }
 }
 
 #[test]

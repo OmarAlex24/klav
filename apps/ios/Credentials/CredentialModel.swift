@@ -132,13 +132,17 @@ final class CredentialModel: ObservableObject {
             phase = .needsApp(String(localized: "Open the Klav app and sign in on this iPhone."))
             return
         }
-        let face = service.core.biometricState(keystore: service.keystore)
+        let face = faceIDState(service)
         if !face.available || !face.enrolled {
             phase = .needsApp(String(localized: "Turn on Face ID in the Klav app’s Settings to fill from here."))
         } else if let reason = face.passwordRequired {
             phase = .needsApp(String(localized: "Face ID asks for the master password \(passwordReason(reason)). Open the Klav app and unlock it, then fill again."))
         }
         offerFaceID()
+    }
+
+    private func faceIDState(_ service: CoreService) -> BiometricState {
+        service.core.biometricState(keystore: service.keystore)
     }
 
     /// The sheet is on screen (this may come before or after iOS's request).
@@ -203,13 +207,19 @@ final class CredentialModel: ObservableObject {
                 await afterUnlock()
             } catch KlavError.BiometryFailed {
                 phase = .locked
-            } catch KlavError.BiometryUnavailable(let message) {
+            } catch KlavError.BiometryUnavailable {
+                let face = faceIDState(service)
+                if face.available, !face.enrolled {
+                    // The key no longer opens (other faces, another iPhone)
+                    // and Klav dropped it: trying again can't work, also
+                    // when this was the automatic try.
+                    phase = .needsApp(String(localized: "Face ID no longer unlocks Klav on this iPhone. Open the app, turn it on in Klav’s settings and try again."))
+                    return
+                }
                 phase = .locked
                 // The automatic try can come too early; the button retries.
                 if !auto {
-                    problem = message.contains("changed")
-                        ? KlavError.BiometryUnavailable(message: message).userMessage
-                        : String(localized: "Face ID isn’t available right now. Try again or open the Klav app.")
+                    problem = String(localized: "Face ID isn’t available right now. Try again or open the Klav app.")
                 }
             } catch KlavError.PasswordRequired(let reason) {
                 phase = .needsApp(String(localized: "Face ID asks for the master password \(passwordReason(reason)). Open the Klav app and unlock it, then fill again."))

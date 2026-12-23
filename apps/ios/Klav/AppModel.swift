@@ -121,6 +121,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var generation = 0
     /// The last sync failed: what is shown is this iPhone's copy.
     @Published private(set) var offline: String?
+    /// The server no longer takes this iPhone's session: it expired, was
+    /// revoked, or belongs to the iPhone this copy of Klav was moved from
+    /// (iOS copies the session with the app, and only one of the two can
+    /// renew it). The vault still opens; nothing else works until the
+    /// person signs in again.
+    @Published private(set) var sessionEnded = false
     /// Passkeys AutoFill saved without a connection that are not on the
     /// server yet, or a queue of them that could not be read (T138).
     @Published private(set) var passkeyNotice: String?
@@ -388,6 +394,7 @@ final class AppModel: ObservableObject {
         do {
             let info = try await service.run { core, _ in try core.sync() }
             offline = nil
+            sessionEnded = false
             passkeyNotice = Self.passkeyNotice(info)
             setAsideToAcknowledge = info.passkeyQueuesSetAside > 0 ? info.passkeyQueueSetAsideIds : []
             passkeyNoticeID += 1
@@ -404,14 +411,46 @@ final class AppModel: ObservableObject {
             // This iPhone knew the date and it passed (ADR 0037 §3). The
             // copy stays: only the person deletes it (T165).
             offline = nil
+            sessionEnded = false
             deletedAt = deleteAt ?? accountDeletion?.deleteAt ?? Int64(Date().timeIntervalSince1970 * 1000)
         } catch KlavError.SessionExpired {
-            offline = KlavError.SessionExpired.userMessage
+            endSession()
         } catch {
             offline = describe(error)
         }
         await readAccountDeletion()
         return false
+    }
+
+    /// The server refused the session: the vault says so, with the way to
+    /// sign in again. Internal for the tests.
+    func endSession() {
+        appLog.info("session: refused by the server")
+        offline = nil
+        sessionEnded = true
+    }
+
+    /// Signs in again on the same server, for this same iPhone, with the
+    /// master password: a full sign-in (`set_server` with the URL it already
+    /// has), so nothing on this iPhone is deleted and the Secret Key is not
+    /// asked for.
+    func signInAgain(password: String) async throws {
+        guard let service, let server = status?.server else { throw KlavError.NotLoggedIn }
+        do {
+            _ = try await service.run { core, _ in
+                try core.setServer(password: password, server: server)
+            }
+        } catch KlavError.Security {
+            // The server gave this iPhone another device ID: the one it had
+            // was removed from the account.
+            throw SignInAgainError.removed
+        }
+        sessionEnded = false
+        // The server may be notifying the other iPhone of this session.
+        registeredToken = nil
+        await sync(force: true)
+        await loadRequests()
+        await registerPush()
     }
 
     // MARK: Deleting the account (ADR 0037)
@@ -557,6 +596,7 @@ final class AppModel: ObservableObject {
         lockNote = note
         service?.core.lock()
         offline = nil
+        sessionEnded = false
         lastSync = nil
         // What agents asked stays on the server; locked, the app keeps
         // none of it. The opened notification (`route`) stays: it is shown
@@ -772,6 +812,7 @@ final class AppModel: ObservableObject {
         forgetLinks()
         await IdentityStore.clear()
         offline = nil
+        sessionEnded = false
         accountDeletion = nil
         deletedAt = nil
         // The next account sees the welcome to AutoFill again.
@@ -889,7 +930,9 @@ final class AppModel: ObservableObject {
     /// lands: a slow one never holds up the others (the slow-network
     /// regression of 2026-12-18).
     func loadRequests() async {
-        guard let service, phase == .unlocked, !readOnly else { return }
+        // Without a session every list is refused, and each try counts
+        // against the server's limit for signing in.
+        guard let service, phase == .unlocked, !readOnly, !sessionEnded else { return }
         let epoch = requestsEpoch
         // No task listing once a decision is under way: the read after it
         // lists them all again.
@@ -1588,6 +1631,15 @@ final class AppModel: ObservableObject {
         @unknown default:
             break
         }
+    }
+}
+
+/// Why «Sign in again» could not renew this iPhone's session.
+enum SignInAgainError: LocalizedError {
+    case removed
+
+    var errorDescription: String? {
+        String(localized: "This iPhone was removed from your account. To use it again, sign out in Settings and sign in with your emergency kit.")
     }
 }
 

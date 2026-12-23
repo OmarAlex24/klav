@@ -98,6 +98,10 @@ pub trait PlatformKeystore: Send + Sync {
     ) -> Result<Vec<u8>, KeystoreError>;
     /// Boot time of the device (Unix seconds), `0` if unknown.
     fn boot_time(&self) -> u64;
+    /// An identifier of this device for Klav: the same at every launch,
+    /// another one on another device (on iOS, `identifierForVendor`).
+    /// `None` when the system does not say. Not a secret.
+    fn device_id(&self) -> Option<String>;
     /// Asks for the device owner (showing `reason`): Face ID, or the
     /// device passcode when Face ID fails or is locked out
     /// (LocalAuthentication's `deviceOwnerAuthentication`). No key is
@@ -116,6 +120,13 @@ struct Enrolment {
     wrapped: Blob,
     password_at_ms: u64,
     boot_time_s: u64,
+    /// The device whose keystore made the key
+    /// ([`PlatformKeystore::device_id`]). Absent in enrolments from before
+    /// Klav wrote it. Outside the AAD: whoever can edit this file can
+    /// delete it too, and both only make the next password unlock create a
+    /// new key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -240,6 +251,13 @@ pub(crate) fn state(home: &Home, keystore: &Arc<dyn PlatformKeystore>) -> Biomet
 
 /// After a password unlock: enrol (first time) or rewrap with the new
 /// password time. Returns `false` when the keystore is unavailable.
+///
+/// Setting up a new iPhone from the old one copies this file, but the key
+/// stays in the old one's Secure Enclave. Wrapping for it again would leave
+/// a Face ID that never opens, so a key of another device, or of one Klav
+/// did not write down, is replaced by a new one. The handle itself cannot
+/// tell: it carries its public key, and CryptoKit can crash on one it does
+/// not like.
 pub(crate) fn enrol(
     home: &Home,
     ctx: LocalContext,
@@ -253,8 +271,12 @@ pub(crate) fn enrol(
     if boot_time_s == 0 {
         return Ok(false);
     }
+    let device = keystore.device_id();
+    let existing = load(home).filter(|e| device.is_none() || e.device == device);
+    // Still unknown: what the enrolment said stays.
+    let device = device.or_else(|| existing.as_ref()?.device.clone());
     let existing =
-        load(home).and_then(|e| Some((point(e.enclave_public.as_bytes())?, e.handle.into_bytes())));
+        existing.and_then(|e| Some((point(e.enclave_public.as_bytes())?, e.handle.into_bytes())));
     let (public, handle) = match existing {
         Some(found) => found,
         None => {
@@ -286,6 +308,7 @@ pub(crate) fn enrol(
         wrapped: Blob::new(wrapped),
         password_at_ms,
         boot_time_s,
+        device,
     };
     let json = serde_json::to_vec_pretty(&enrolment)
         .map_err(|e| KlavError::invalid(format!("Face ID enrolment: {e}")))?;
