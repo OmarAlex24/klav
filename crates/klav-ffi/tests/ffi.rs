@@ -1142,6 +1142,168 @@ fn reads_and_polls_do_not_wait_for_a_call_stuck_on_the_network() {
     proxy.set(REFUSE);
 }
 
+/// A TCP proxy that keeps the requests whose first line starts with one of
+/// the closed gates until the test opens it, and forwards everything else.
+/// It decides the order in which the server's answers arrive.
+struct Gates {
+    url: String,
+    state: Arc<(Mutex<GateState>, std::sync::Condvar)>,
+}
+
+#[derive(Default)]
+struct GateState {
+    closed: Vec<&'static str>,
+    waiting: Vec<String>,
+}
+
+impl Gates {
+    fn start(target: &str) -> Self {
+        let target = target.trim_start_matches("http://").to_owned();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the proxy");
+        let url = format!("http://{}", listener.local_addr().expect("proxy address"));
+        let state: Arc<(Mutex<GateState>, std::sync::Condvar)> = Arc::default();
+        let shared = Arc::clone(&state);
+        std::thread::spawn(move || {
+            for mut client in listener.incoming().flatten() {
+                let Ok(mut server) = std::net::TcpStream::connect(&target) else {
+                    continue;
+                };
+                let (Ok(mut answers), Ok(mut back)) = (server.try_clone(), client.try_clone())
+                else {
+                    continue;
+                };
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut answers, &mut back);
+                    let _ = back.shutdown(std::net::Shutdown::Both);
+                });
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    let mut buffer = [0; 16 * 1024];
+                    while let Ok(n @ 1..) = std::io::Read::read(&mut client, &mut buffer) {
+                        let sent = String::from_utf8_lossy(&buffer[..n]).into_owned();
+                        let (state, opened) = &*shared;
+                        let mut state = state.lock().expect("the gates");
+                        if state.closed.iter().any(|gate| sent.starts_with(gate)) {
+                            state.waiting.push(sent.clone());
+                        }
+                        while state.closed.iter().any(|gate| sent.starts_with(gate)) {
+                            state = opened.wait(state).expect("the gates");
+                        }
+                        drop(state);
+                        if std::io::Write::write_all(&mut server, &buffer[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = server.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        Self { url, state }
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.0.lock().expect("the gates")
+    }
+
+    fn close(&self, gate: &'static str) {
+        self.locked().closed.push(gate);
+    }
+
+    fn open(&self, gate: &'static str) {
+        self.locked().closed.retain(|g| *g != gate);
+        self.state.1.notify_all();
+    }
+
+    /// Waits for a request to stop at the closed `gate`.
+    fn reached(&self, gate: &'static str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !self
+            .locked()
+            .waiting
+            .iter()
+            .any(|sent| sent.starts_with(gate))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no request reached {gate}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+/// The person saves an item while a list of Requests is being read. The
+/// list's answer arrives first, and its next step waits for the vault, which
+/// the save holds until its own answer arrives. That wait must not keep the
+/// save's answer from arriving: both would wait forever, and with them every
+/// read of the vault (Klav 0.17.5 on Omar's iPhone, 2026-12-23).
+#[test]
+fn a_list_waiting_for_the_vault_does_not_stop_the_save_that_holds_it() {
+    let server = ServerProcess::start(900);
+    let gates = Gates::start(&server.url);
+    let dir = tempfile::tempdir().unwrap();
+    let secret_key = laptop(&server.url, dir.path());
+    let core = KlavCore::new(dir.path().join("phone").display().to_string()).unwrap();
+    core.sign_in(
+        gates.url.clone(),
+        "ana@example.com".into(),
+        PASSWORD.into(),
+        secret_key,
+        "iPhone".into(),
+        None,
+    )
+    .unwrap();
+    let id = core.items(ItemQuery::default()).unwrap()[0].id.clone();
+
+    type List = fn(&KlavCore) -> bool;
+    let lists: [(&str, &'static str, List); 4] = [
+        ("approvals", "GET /v1/approvals", |c| c.approvals().is_ok()),
+        ("tasks", "GET /v1/tasks", |c| c.tasks().is_ok()),
+        ("dev_agents", "GET /v1/agents", |c| c.dev_agents().is_ok()),
+        ("secret_requests", "GET /v1/secret-requests", |c| {
+            c.secret_requests().is_ok()
+        }),
+    ];
+    for (name, path, list) in lists {
+        // The list asks first and waits for its answer.
+        gates.close(path);
+        let reading = {
+            let core = Arc::clone(&core);
+            std::thread::spawn(move || list(&core))
+        };
+        gates.reached(path);
+        // The save has the vault to itself and waits for its own.
+        gates.close("PUT /v1/vaults/");
+        let (saved, saving) = std::sync::mpsc::channel();
+        {
+            let (core, id) = (Arc::clone(&core), id.clone());
+            std::thread::spawn(move || {
+                let edit = ItemEdit {
+                    title: Some(format!("Saved during {name}")),
+                    ..ItemEdit::default()
+                };
+                let _ = saved.send(core.edit_item(id, edit).map(|item| item.title));
+            });
+        }
+        gates.reached("PUT /v1/vaults/");
+        // The list's answer, and time for it to ask for the vault.
+        gates.open(path);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        gates.open("PUT /v1/vaults/");
+
+        let title = saving
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("the save never ended during {name}"))
+            .unwrap();
+        assert_eq!(title, format!("Saved during {name}"));
+        assert!(
+            within(name, move || reading.join().unwrap()),
+            "{name} after the save"
+        );
+        gates.locked().waiting.clear();
+    }
+}
+
 /// Moving the account (ADR 0028 §4) while another call holds it on the
 /// network: that call must not put back the account with the old URL when
 /// it ends, so what comes after talks to the new one. A write holds the
