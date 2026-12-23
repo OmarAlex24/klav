@@ -602,6 +602,11 @@ Sparkle 2.10.0 (ADR 0027 §7), fijado exacto en `apps/ios/project.yml` y en `app
   «Buscar actualizaciones…» está en el menú de la app.
 - **El Team ID (T123):** con una firma EdDSA válida, Sparkle acepta una app que firmó otro equipo, y no deja ver la app extraída antes de que su instalador la tome. Por eso `UpdateGuard` revisa en `didDownloadUpdate`, que Sparkle llama justo antes de extraer, que todo lo descargado esté firmado por SZ3F58F8LX. El DMG lo está (§5), y su firma sella la imagen entera. Si no lo está, borra la descarga y Sparkle no tiene qué extraer. Cuando Sparkle se detiene, la app avisa de que no instaló esa versión.
   - La ruta de las descargas sale del código de Sparkle 2.10.0 (`~/Library/Caches/dev.klav.mac/org.sparkle-project.Sparkle/PersistentDownloads`); su propio instalador rechaza cualquier otra. Al subir de versión de Sparkle hay que volver a comprobarla.
+- **Si la actualización lista desaparece:** Sparkle la baja, la extrae en `~/Library/Caches/dev.klav.mac/org.sparkle-project.Sparkle/Installation` y espera a que Klav se cierre. macOS o una app de limpieza pueden vaciar esa carpeta, y su instalador no vuelve a mirar: Klav se cerraba, seguía en la versión vieja y no decía nada (visto el 2026-12-23 desde la 0.17.3). Ahora:
+  - `UpdateDriver` comprueba que la app siga ahí antes de ofrecer la instalación y otra vez al elegir «Instalar». Si no está, Klav no se cierra: retira el instalador que esperaba (la respuesta «omitir» de Sparkle, sin dejar la versión omitida) y busca de nuevo, que la vuelve a bajar;
+  - si desapareció y Klav se cerró por otra razón, al abrirse ve que la última versión preparada (`KlavPreparedUpdate`, su `sparkle:version`) es mayor que la suya y busca en ese momento, sin esperar un día. Respeta la opción de no buscar actualizaciones.
+
+  La actualización nueva pasa por las mismas comprobaciones. La ruta también sale del código de Sparkle 2.10.0: compruébala al subir de versión.
 - **La llave pública** está en `Config/Base.xcconfig` (`KLAV_SPARKLE_PUBLIC_KEY`). `build-app.sh release` se niega a publicar sin llave (salvo `KLAV_ALLOW_NO_UPDATES=1`).
 
 ### La llave de producción
@@ -675,6 +680,13 @@ En un directorio de prueba:
    - `-KlavCheckUpdatesNow YES`, `-SUAutomaticallyUpdate YES` y `-SUHasLaunchedBefore YES`.
 
 La app baja la versión nueva en segundo plano, el registro dice `update <versión>: signed by Klav's team` y, al salir, Sparkle la instala: la app de prueba pasa a la versión nueva, firmada por SZ3F58F8LX.
+
+Para la actualización que desaparece, cuando la versión nueva ya esté lista (hay una app en `Installation`), borra la carpeta de cachés de la app de prueba y:
+
+- **cierra la app:** sigue en la versión vieja. Al abrirla sin `-KlavCheckUpdatesNow`, el registro dice `build <n> was ready and isn’t installed`, la baja otra vez y al cerrarla se instala;
+- **o busca desde el menú** (`-KlavCheckUpdatesAfter <segundos>` lo hace por ti): el registro dice `the prepared update is gone: downloading it again`, Klav no se cierra y la ventana ofrece bajar la versión, no instalarla.
+
+Con otro identificador (`CFBundleIdentifier` en el `Info.plist` de las dos apps, y firmarlas otra vez *ad hoc*), la prueba no toca la Klav instalada, ni sus cachés ni sus preferencias.
 
 Para el rechazo, firma *ad hoc* una copia del DMG (`codesign --force --sign -`) y haz su appcast con la misma llave. La firma EdDSA es válida y Sparkle la acepta, pero `UpdateGuard` registra `rejected: … code failed to satisfy specified code requirement(s)`, borra la descarga y avisa; la app vieja se queda en su versión.
 
