@@ -45,7 +45,7 @@ struct RequestsSection: View {
 }
 
 extension AppModel: RequestsModel {
-    var waitingForPresence: String { String(localized: "Waiting for Face ID…") }
+    var waitingForPresence: String { String(localized: "Waiting for \(Biometry.name)…") }
 
     func agentProjects() async throws -> [ProjectInfo] {
         guard let service else { throw KlavError.Locked }

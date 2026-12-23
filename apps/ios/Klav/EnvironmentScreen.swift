@@ -153,7 +153,7 @@ struct EnvironmentScreen: View {
                 Toggle(isOn: Binding(get: { env.protected }, set: { on in Task { await save(EnvironmentRules.protect(on)) } })) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Protect this environment").font(.ui(15, .medium)).foregroundStyle(Palette.tinta)
-                        Text("Face ID for every value, and agents ask every time. Turning it off asks for Face ID.")
+                        Text("\(Biometry.name) for every value, and agents ask every time. Turning it off asks for \(Biometry.name).")
                             .font(.ui(13)).foregroundStyle(Palette.gris)
                             .fixedSize(horizontal: false, vertical: true)
                     }

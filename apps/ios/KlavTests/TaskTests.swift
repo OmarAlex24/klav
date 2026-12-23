@@ -187,7 +187,7 @@ extension KlavTests {
         await until { slow.faceID != nil }
         var decision = try XCTUnwrap(model.taskDecisions["t1"])
         XCTAssertEqual(decision.step, .confirming)
-        XCTAssertEqual(TaskWords.progress(decision, presence: model.waitingForPresence), "Waiting for Face ID…")
+        XCTAssertEqual(TaskWords.progress(decision, presence: model.waitingForPresence), "Waiting for \(Biometry.name)…")
 
         slow.faceID?.resume(returning: true)
         await until { slow.server != nil }
@@ -287,7 +287,7 @@ extension KlavTests {
     func testDecisionWordsInSpanish() {
         XCTAssertEqual(spanish("Approving…"), "Aprobando…")
         XCTAssertEqual(spanish("Denying…"), "Denegando…")
-        XCTAssertEqual(spanish("Waiting for Face ID…"), "Esperando a Face ID…")
+        XCTAssertEqual(spanish("Waiting for %@…"), "Esperando a %@…")
         XCTAssertEqual(spanish("Klav couldn’t tell whether your decision reached the server. If the task is still waiting once you’re back online, decide again."),
                        "Klav no pudo confirmar si tu decisión llegó al servidor. Si la tarea sigue pendiente cuando recuperes la conexión, vuelve a decidir.")
     }

@@ -84,8 +84,8 @@ final class DeleteAccountTests: XCTestCase {
         XCTAssertEqual(String(format: spanish("The server scheduled the deletion for %@, but this iPhone couldn’t save it. It shows after the next sync."),
                               "14 de noviembre"),
                        "El servidor programó el borrado para el 14 de noviembre, pero este iPhone no pudo guardarlo. Lo verás tras la próxima sincronización.")
-        XCTAssertEqual(spanish("Face ID stays on in Klav: turning it off needs Face ID or the iPhone’s passcode."),
-                       "Face ID sigue activo en Klav: para desactivarlo hace falta Face ID o el código del iPhone.")
+        XCTAssertEqual(spanish("%@ stays on in Klav: turning it off needs %@ or the iPhone’s passcode."),
+                       "%1$@ sigue activo en Klav: para desactivarlo hace falta %2$@ o el código del iPhone.")
         XCTAssertEqual(spanish("Read-only: you can search and copy, but not edit or sync."),
                        "Solo lectura: puedes buscar y copiar, pero no editar ni sincronizar.")
         XCTAssertEqual(spanish("Delete this iPhone’s copy?"), "¿Borrar la copia de este iPhone?")

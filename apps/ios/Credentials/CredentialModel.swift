@@ -134,9 +134,9 @@ final class CredentialModel: ObservableObject {
         }
         let face = faceIDState(service)
         if !face.available || !face.enrolled {
-            phase = .needsApp(String(localized: "Turn on Face ID in the Klav app’s Settings to fill from here."))
+            phase = .needsApp(String(localized: "Turn on \(Biometry.name) in the Klav app’s Settings to fill from here."))
         } else if let reason = face.passwordRequired {
-            phase = .needsApp(String(localized: "Face ID asks for the master password \(passwordReason(reason)). Open the Klav app and unlock it, then fill again."))
+            phase = .needsApp(String(localized: "\(Biometry.name) asks for the master password \(passwordReason(reason)). Open the Klav app and unlock it, then fill again."))
         }
         offerFaceID()
     }
@@ -213,16 +213,16 @@ final class CredentialModel: ObservableObject {
                     // The key no longer opens (other faces, another iPhone)
                     // and Klav dropped it: trying again can't work, also
                     // when this was the automatic try.
-                    phase = .needsApp(String(localized: "Face ID no longer unlocks Klav on this iPhone. Open the app, turn it on in Klav’s settings and try again."))
+                    phase = .needsApp(String(localized: "\(Biometry.name) no longer unlocks Klav on this iPhone. Open the app, turn it on in Klav’s settings and try again."))
                     return
                 }
                 phase = .locked
                 // The automatic try can come too early; the button retries.
                 if !auto {
-                    problem = String(localized: "Face ID isn’t available right now. Try again or open the Klav app.")
+                    problem = String(localized: "\(Biometry.name) isn’t available right now. Try again or open the Klav app.")
                 }
             } catch KlavError.PasswordRequired(let reason) {
-                phase = .needsApp(String(localized: "Face ID asks for the master password \(passwordReason(reason)). Open the Klav app and unlock it, then fill again."))
+                phase = .needsApp(String(localized: "\(Biometry.name) asks for the master password \(passwordReason(reason)). Open the Klav app and unlock it, then fill again."))
             } catch {
                 phase = .locked
                 problem = describe(error)

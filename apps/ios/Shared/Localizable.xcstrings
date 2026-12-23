@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@"
+          }
+        }
+      }
+    },
     "%@ (according to the agent)": {
       "localizations": {
         "es": {
@@ -175,6 +185,26 @@
         }
       }
     },
+    "%@ asks for the master password %@. Open the Klav app and unlock it, then fill again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ pide la contraseña maestra %2$@. Abre la app de Klav y desbloquéala; luego vuelve a rellenar."
+          }
+        }
+      }
+    },
+    "%@ asks for the password %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ pide la contraseña %2$@."
+          }
+        }
+      }
+    },
     "%@ can use Klav now.": {
       "localizations": {
         "es": {
@@ -207,6 +237,26 @@
         }
       }
     },
+    "%@ changed on this iPhone, so Klav stopped using it here. Enter the master password again to delete the account.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ cambió en este iPhone, así que Klav dejó de usarlo aquí. Vuelve a escribir la contraseña maestra para borrar la cuenta."
+          }
+        }
+      }
+    },
+    "%@ changed on this iPhone. Enter the master password to turn it back on.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ cambió en este iPhone. Escribe la contraseña maestra para volver a activarlo."
+          }
+        }
+      }
+    },
     "%@ codes have 3 digits.": {
       "comment": "Under a card's verification code with more digits than its network's (typed for an American Express, then a Visa number); %@ is the network",
       "localizations": {
@@ -228,6 +278,26 @@
         }
       }
     },
+    "%@ didn’t finish.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ no se completó."
+          }
+        }
+      }
+    },
+    "%@ didn’t finish. Try again, or use the master password.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ no terminó. Vuelve a intentarlo o usa la contraseña maestra."
+          }
+        }
+      }
+    },
     "%@ for %@": {
       "comment": "VoiceOver: a permission for an item on a task card",
       "localizations": {
@@ -235,6 +305,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ de %2$@"
+          }
+        }
+      }
+    },
+    "%@ for every value, and agents ask every time. Turning it off asks for %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ para cada valor, y los agentes piden permiso cada vez. Para quitarlo se pide %2$@."
           }
         }
       }
@@ -364,12 +444,53 @@
         }
       }
     },
+    "%@ isn’t available right now. Klav uses it on this iPhone, so deleting the account needs it. If %@ is locked, unlock the iPhone with its passcode and try again. You can also delete the account from another of your devices, or turn off %@ for Klav in Settings (the iPhone asks for its passcode).": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ no está disponible ahora. Klav lo usa en este iPhone, así que borrar la cuenta lo necesita. Si %2$@ está bloqueado, desbloquea el iPhone con su código y vuelve a intentarlo. También puedes borrar la cuenta desde otro de tus dispositivos o desactivar %3$@ para Klav en Ajustes (el iPhone te pide su código)."
+          }
+        }
+      }
+    },
+    "%@ isn’t available right now. Try again or open the Klav app.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ no está disponible ahora. Inténtalo otra vez o abre la app de Klav."
+          }
+        }
+      }
+    },
+    "%@ isn’t available right now: use your master password.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ no está disponible ahora: usa tu contraseña maestra."
+          }
+        }
+      }
+    },
     "%@ left · ends at %@": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Quedan %1$@ · termina a las %2$@"
+          }
+        }
+      }
+    },
+    "%@ no longer unlocks Klav on this iPhone. Open the app, turn it on in Klav’s settings and try again.": {
+      "comment": "AutoFill sheet: the key no longer opens (other faces, or a new iPhone)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ya no desbloquea Klav en este iPhone. Abre la app, actívalo en los ajustes de Klav y vuelve a intentarlo."
           }
         }
       }
@@ -401,6 +522,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ de %@ usados"
+          }
+        }
+      }
+    },
+    "%@ stays on in Klav: turning it off needs %@ or the iPhone’s passcode.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ sigue activo en Klav: para desactivarlo hace falta %2$@ o el código del iPhone."
           }
         }
       }
@@ -8516,16 +8647,6 @@
         }
       }
     },
-    "Enter the master password: Face ID asks for it %@.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escribe la contraseña maestra: Face ID la pide %@."
-          }
-        }
-      }
-    },
     "Enter your master password to add the new device to your account.": {
       "extractionState": "manual",
       "localizations": {
@@ -8553,16 +8674,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Escribe tu contraseña maestra para borrar la cuenta %@."
-          }
-        }
-      }
-    },
-    "Enter your master password to keep this iPhone’s key behind Face ID.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Escribe tu contraseña maestra para guardar la llave de este iPhone detrás de Face ID."
           }
         }
       }
@@ -8942,137 +9053,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Carpeta de la extensión lista: %@"
-          }
-        }
-      }
-    },
-    "Face ID": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID"
-          }
-        }
-      }
-    },
-    "Face ID asks for the master password %@. Open the Klav app and unlock it, then fill again.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID pide la contraseña maestra %@. Abre la app de Klav y desbloquéala; luego vuelve a rellenar."
-          }
-        }
-      }
-    },
-    "Face ID asks for the password %@.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID pide la contraseña %@."
-          }
-        }
-      }
-    },
-    "Face ID changed on this iPhone, so Klav stopped using it here. Enter the master password again to delete the account.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID cambió en este iPhone, así que Klav dejó de usarlo aquí. Vuelve a escribir la contraseña maestra para borrar la cuenta."
-          }
-        }
-      }
-    },
-    "Face ID changed on this iPhone. Enter the master password to turn it back on.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID cambió en este iPhone. Escribe la contraseña maestra para volver a activarlo."
-          }
-        }
-      }
-    },
-    "Face ID didn’t finish.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID no se completó."
-          }
-        }
-      }
-    },
-    "Face ID didn’t finish. Try again, or use the master password.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID no terminó. Vuelve a intentarlo o usa la contraseña maestra."
-          }
-        }
-      }
-    },
-    "Face ID for every value, and agents ask every time. Turning it off asks for Face ID.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID para cada valor, y los agentes piden permiso cada vez. Para quitarlo se pide Face ID."
-          }
-        }
-      }
-    },
-    "Face ID isn’t available right now. Klav uses it on this iPhone, so deleting the account needs it. If Face ID is locked, unlock the iPhone with its passcode and try again. You can also delete the account from another of your devices, or turn off Face ID for Klav in Settings (the iPhone asks for its passcode).": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID no está disponible ahora. Klav lo usa en este iPhone, así que borrar la cuenta lo necesita. Si Face ID está bloqueado, desbloquea el iPhone con su código y vuelve a intentarlo. También puedes borrar la cuenta desde otro de tus dispositivos o desactivar Face ID para Klav en Ajustes (el iPhone te pide su código)."
-          }
-        }
-      }
-    },
-    "Face ID isn’t available right now. Try again or open the Klav app.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID no está disponible ahora. Inténtalo otra vez o abre la app de Klav."
-          }
-        }
-      }
-    },
-    "Face ID isn’t available right now: use your master password.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID no está disponible ahora: usa tu contraseña maestra."
-          }
-        }
-      }
-    },
-    "Face ID no longer unlocks Klav on this iPhone. Open the app, turn it on in Klav’s settings and try again.": {
-      "comment": "AutoFill sheet: the key no longer opens (other faces, or a new iPhone)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID ya no desbloquea Klav en este iPhone. Abre la app, actívalo en los ajustes de Klav y vuelve a intentarlo."
-          }
-        }
-      }
-    },
-    "Face ID stays on in Klav: turning it off needs Face ID or the iPhone’s passcode.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Face ID sigue activo en Klav: para desactivarlo hace falta Face ID o el código del iPhone."
           }
         }
       }
@@ -12266,16 +12246,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klav quita"
-          }
-        }
-      }
-    },
-    "Klav uses Face ID here; the master password is only typed in the app.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Klav usa Face ID aquí; la contraseña maestra solo se escribe en la app."
           }
         }
       }
@@ -15802,16 +15772,6 @@
         }
       }
     },
-    "Only Face ID is used here: the master password is typed in the app.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aquí solo se usa Face ID: la contraseña maestra se escribe en la app."
-          }
-        }
-      }
-    },
     "Only Klav’s entry is shown; the rest of the file stays as it is.": {
       "localizations": {
         "es": {
@@ -17620,17 +17580,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lo protege %@: mostrar o copiar un valor pide Touch ID o Face ID cada vez."
-          }
-        }
-      }
-    },
-    "Protected environment — linking this item makes it require Face ID every time.": {
-      "comment": "Secret request card: the environment to link into is protected (ADR 0054 T314)",
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Entorno protegido: si lo vinculas, este elemento pedirá Face ID cada vez que se use."
           }
         }
       }
@@ -20571,16 +20520,6 @@
         }
       }
     },
-    "Set up Face ID in the iPhone’s Settings to use it with Klav.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Configura Face ID en Ajustes del iPhone para usarlo con Klav."
-          }
-        }
-      }
-    },
     "Set up Sentinel": {
       "comment": "Mac, an item's «Sentinel» row (ADR 0055 §3.2)",
       "localizations": {
@@ -21774,16 +21713,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sugerencias en el teclado"
-          }
-        }
-      }
-    },
-    "Suggestions show the user name and the site; the password only comes out after Face ID.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Las sugerencias muestran el usuario y el sitio; la contraseña solo sale tras Face ID."
           }
         }
       }
@@ -24604,16 +24533,6 @@
         }
       }
     },
-    "Turn off Face ID for Klav": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Desactivar Face ID para Klav"
-          }
-        }
-      }
-    },
     "Turn off secret requests from these sandboxes": {
       "localizations": {
         "es": {
@@ -24640,26 +24559,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Activar %@"
-          }
-        }
-      }
-    },
-    "Turn on Face ID": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Activar Face ID"
-          }
-        }
-      }
-    },
-    "Turn on Face ID in the Klav app’s Settings to fill from here.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Activa Face ID en Ajustes de la app de Klav para rellenar desde aquí."
           }
         }
       }
@@ -24712,16 +24611,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Activar…"
-          }
-        }
-      }
-    },
-    "Turning it off asks for Face ID or the iPhone’s passcode.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Para desactivarlo, el iPhone pide Face ID o su código."
           }
         }
       }
@@ -24950,12 +24839,12 @@
         }
       }
     },
-    "Unlock with Face ID": {
+    "Unlock with %@": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Desbloquear con Face ID"
+            "value": "Desbloquear con %@"
           }
         }
       }
@@ -25217,16 +25106,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Usa 64 caracteres como máximo."
-          }
-        }
-      }
-    },
-    "Use Face ID": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usar Face ID"
           }
         }
       }
@@ -25707,12 +25586,12 @@
         }
       }
     },
-    "Waiting for Face ID…": {
+    "Waiting for %@…": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Esperando a Face ID…"
+            "value": "Esperando a %@…"
           }
         }
       }
@@ -26132,12 +26011,12 @@
         }
       }
     },
-    "When an agent asks to join your account, you compare its words and approve it here with Face ID. In the agent’s terminal: klav agent register --name <name>": {
+    "When an agent asks to join your account, you compare its words and approve it here with %@. In the agent’s terminal: klav agent register --name <name>": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cuando un agente pida unirse a tu cuenta, comparas sus palabras y lo apruebas aquí con Face ID. En la terminal del agente: klav agent register --name <nombre>"
+            "value": "Cuando un agente pida unirse a tu cuenta, comparas sus palabras y lo apruebas aquí con %@. En la terminal del agente: klav agent register --name <nombre>"
           }
         }
       }
@@ -28073,6 +27952,26 @@
         }
       }
     },
+    "Enter the master password: %@ asks for it %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe la contraseña maestra: %1$@ la pide %2$@."
+          }
+        }
+      }
+    },
+    "Enter your master password to keep this iPhone’s key behind %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe tu contraseña maestra para guardar la llave de este iPhone detrás de %@."
+          }
+        }
+      }
+    },
     "env.from": {
       "comment": "Where a variable's value comes from: «Item › field»",
       "localizations": {
@@ -28815,6 +28714,16 @@
         }
       }
     },
+    "Klav uses %@ here; the master password is only typed in the app.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav usa %@ aquí; la contraseña maestra solo se escribe en la app."
+          }
+        }
+      }
+    },
     "klav works in a new terminal": {
       "localizations": {
         "es": {
@@ -29295,6 +29204,16 @@
         }
       }
     },
+    "Only %@ is used here: the master password is typed in the app.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aquí solo se usa %@: la contraseña maestra se escribe en la app."
+          }
+        }
+      }
+    },
     "opened a WebSocket tunnel to %@": {
       "comment": "Activity: what an agent did, after its name",
       "localizations": {
@@ -29442,6 +29361,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "fijó a dónde puede conectarse un agente"
+          }
+        }
+      }
+    },
+    "Protected environment — linking this item makes it require %@ every time.": {
+      "comment": "Secret request card: the environment to link into is protected (ADR 0054 T314)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entorno protegido: si lo vinculas, este elemento pedirá %@ cada vez que se use."
           }
         }
       }
@@ -29606,6 +29536,16 @@
         }
       }
     },
+    "Set up %@ in the iPhone’s Settings to use it with Klav.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configura %@ en Ajustes del iPhone para usarlo con Klav."
+          }
+        }
+      }
+    },
     "signed in to %@ with the passkey": {
       "localizations": {
         "es": {
@@ -29703,6 +29643,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "fuerza %lld/4"
+          }
+        }
+      }
+    },
+    "Suggestions show the user name and the site; the password only comes out after %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las sugerencias muestran el usuario y el sitio; la contraseña solo sale tras %@."
           }
         }
       }
@@ -29895,6 +29845,36 @@
         }
       }
     },
+    "Turn off %@ for Klav": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivar %@ para Klav"
+          }
+        }
+      }
+    },
+    "Turn on %@ in the Klav app’s Settings to fill from here.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activa %@ en Ajustes de la app de Klav para rellenar desde aquí."
+          }
+        }
+      }
+    },
+    "Turning it off asks for %@ or the iPhone’s passcode.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para desactivarlo, el iPhone pide %@ o su código."
+          }
+        }
+      }
+    },
     "until %@": {
       "localizations": {
         "es": {
@@ -29912,6 +29892,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "modificar"
+          }
+        }
+      }
+    },
+    "Use %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar %@"
           }
         }
       }

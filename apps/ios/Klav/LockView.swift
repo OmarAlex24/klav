@@ -120,7 +120,7 @@ struct LockView: View {
         VStack(spacing: 10) {
             if faceID {
                 Button(action: unlockWithFaceID) {
-                    Text(busy ? "Waiting for Face ID…" : "Unlock with Face ID")
+                    Text(busy ? "Waiting for \(Biometry.name)…" : "Unlock with \(Biometry.name)")
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(busy)
@@ -142,12 +142,12 @@ struct LockView: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(busy || password.isEmpty)
                 if let reason = model.biometrics?.passwordRequired, model.preferences.faceID {
-                    Text("Face ID asks for the password \(passwordReason(reason)).")
+                    Text("\(Biometry.name) asks for the password \(passwordReason(reason)).")
                         .font(.ui(13, relativeTo: .footnote))
                         .foregroundStyle(Palette.gris)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else if model.faceIDReady {
-                    Button("Use Face ID") {
+                    Button("Use \(Biometry.name)") {
                         usePassword = false
                         focused = false
                         password = ""

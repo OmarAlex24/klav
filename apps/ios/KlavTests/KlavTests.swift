@@ -224,8 +224,8 @@ final class KlavTests: XCTestCase {
     func testTheAppSpeaksEnglishAndSpanish() {
         XCTAssertEqual(Bundle.main.developmentLocalization, "en")
         XCTAssertTrue(Bundle.main.localizations.contains("es"))
-        XCTAssertEqual(String(localized: "Unlock with Face ID"), "Unlock with Face ID")
-        XCTAssertEqual(spanish("Unlock with Face ID"), "Desbloquear con Face ID")
+        XCTAssertEqual(String(localized: "Unlock with \(Biometry.name)"), "Unlock with \(Biometry.name)")
+        XCTAssertEqual(spanish("Unlock with %@"), "Desbloquear con %@")
         // Our own views (Title, SectionLabel…) take keys the compiler does
         // not extract: they are in the catalog by hand.
         XCTAssertEqual(spanish("Open Klav first"), "Abre Klav primero")
@@ -388,6 +388,22 @@ final class KlavTests: XCTestCase {
             if !elements.isEmpty { break }
         }
         return elements
+    }
+
+    /// The iPhone Duo has Touch ID: no text of the app says «Face ID» by
+    /// itself, and the values change places with it in Spanish.
+    @MainActor
+    func testTheTextsNameTheBiometricsOfThisIPhone() throws {
+        XCTAssertEqual(Biometry.name(.touchID), "Touch ID")
+        XCTAssertEqual(Biometry.name(.faceID), "Face ID")
+        XCTAssertEqual(Biometry.name(.none), "Face ID")
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil, forLocalization: "es"))
+        let texts = try XCTUnwrap(NSDictionary(contentsOfFile: path) as? [String: String])
+        // `ResumePresence` has one text for each.
+        let fixed = texts.keys.filter { $0.contains("Face ID") && !$0.contains("Touch ID") }
+        XCTAssertEqual(fixed, ["To resume, use Face ID."])
+        XCTAssertEqual(String(format: spanish("Enter the master password: %@ asks for it %@."), "Touch ID", "cada 14 días"),
+                       "Escribe la contraseña maestra: Touch ID la pide cada 14 días.")
     }
 
     /// The open iPhone Duo's whole screen is only given to apps that don't

@@ -346,7 +346,7 @@ final class AgentActivityTests: XCTestCase {
                     "Enter your master password to let agents use Klav again.",
                     "Showing the newest %lld. For the rest: klav log --agent in the terminal.",
                     "Who used it shows when this iPhone can reach the server.",
-                    "When an agent asks to join your account, you compare its words and approve it here with Face ID. In the agent’s terminal: klav agent register --name <name>",
+                    "When an agent asks to join your account, you compare its words and approve it here with %@. In the agent’s terminal: klav agent register --name <name>",
                     "Verifying checks every signature in the chain and signs where this iPhone got to, so the server can’t rewrite what it already saw.",
                     "Every use of an item by an agent, and every decision of yours, is written in the account’s audit log. The server can’t change an event without this iPhone noticing."] {
             XCTAssertNotEqual(spanish(key), "MISSING", key)

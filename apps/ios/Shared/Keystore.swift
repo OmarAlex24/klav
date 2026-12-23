@@ -31,6 +31,21 @@ enum Keystores {
     }
 }
 
+/// What this iPhone calls its biometrics, for the interface's texts: the
+/// iPhone Duo has Touch ID, the others Face ID.
+enum Biometry {
+    static let name: String = {
+        let context = LAContext()
+        // The type is only known after asking, also when none is enrolled.
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return name(context.biometryType)
+    }()
+
+    static func name(_ type: LABiometryType) -> String {
+        type == .touchID ? "Touch ID" : "Face ID"
+    }
+}
+
 /// Boot time of the device (`kern.boottime`, Unix seconds), or 0.
 func deviceBootTime() -> UInt64 {
     var boot = timeval()

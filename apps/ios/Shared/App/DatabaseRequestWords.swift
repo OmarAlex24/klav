@@ -34,7 +34,7 @@ enum DatabaseRequestWords {
         String(localized: "Protected environment — linking this item makes it require Touch ID every time.",
                comment: "Secret request card: the environment to link into is protected (ADR 0054 T314)")
         #else
-        String(localized: "Protected environment — linking this item makes it require Face ID every time.",
+        String(localized: "Protected environment — linking this item makes it require \(Biometry.name) every time.",
                comment: "Secret request card: the environment to link into is protected (ADR 0054 T314)")
         #endif
     }
