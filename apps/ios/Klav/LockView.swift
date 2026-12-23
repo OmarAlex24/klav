@@ -19,14 +19,29 @@ struct LockView: View {
     private var faceID: Bool { model.faceIDReady && !usePassword }
 
     var body: some View {
-        GeometryReader { geo in
-            VStack(spacing: 0) {
-                field
-                    .frame(height: fieldHeight(geo))
-                panel
-                    .frame(maxHeight: .infinity, alignment: .top)
+        WidthReader { wide, size in
+            if wide {
+                // Stacked, the keyboard would leave no room for the password.
+                TwoPanes(ratio: 0.5) {
+                    field.ignoresSafeArea()
+                } trailing: {
+                    // One group in the middle: at the top and the bottom
+                    // the account and its password would sit far apart.
+                    panel(grouped: true)
+                        .frame(maxHeight: .infinity)
+                }
+            } else {
+                // The open iPhone Duo held upright: the panel is one group
+                // too, and while typing the keyhole takes the room to spare.
+                let upright = size.width > 500
+                VStack(spacing: 0) {
+                    field
+                        .frame(height: upright && focused ? nil : fieldHeight(size))
+                    panel(grouped: upright)
+                        .frame(maxHeight: upright && focused ? nil : .infinity, alignment: upright ? .center : .top)
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: focused)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: focused)
         }
         .background(Palette.papel)
         .onAppear {
@@ -47,8 +62,8 @@ struct LockView: View {
 
     /// The field takes about half the screen under the status bar (as in the
     /// mockup), less while typing.
-    private func fieldHeight(_ geo: GeometryProxy) -> CGFloat {
-        focused ? max(130, geo.size.height * 0.22) : geo.size.height * 0.52
+    private func fieldHeight(_ size: CGSize) -> CGFloat {
+        focused ? max(130, size.height * 0.22) : size.height * 0.52
     }
 
     private var field: some View {
@@ -57,7 +72,9 @@ struct LockView: View {
             .clipped()
     }
 
-    private var panel: some View {
+    /// `grouped`: only as tall as its content, without a gap before the
+    /// buttons.
+    private func panel(grouped: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Wordmark(size: 22)
                 .accessibilityLabel("Klav is locked")
@@ -83,7 +100,11 @@ struct LockView: View {
             if let problem {
                 Notice(text: problem).padding(.top, 16)
             }
-            Spacer(minLength: 20)
+            if grouped {
+                Spacer().frame(height: 28)
+            } else {
+                Spacer(minLength: 20)
+            }
             actions
         }
         .padding(.horizontal, 24)
@@ -91,6 +112,7 @@ struct LockView: View {
         .padding(.bottom, 16)
         .frame(maxWidth: 520)
         .frame(maxWidth: .infinity)
+        .fixedSize(horizontal: false, vertical: grouped)
     }
 
     @ViewBuilder

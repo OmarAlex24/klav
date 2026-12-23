@@ -45,14 +45,74 @@ struct SignInView: View {
     }
 
     var body: some View {
+        WidthReader { wide, _ in
+            if wide {
+                TwoPanes(ratio: 0.5) {
+                    art.ignoresSafeArea()
+                } trailing: {
+                    // «Sign in» stays in view while the form scrolls, but
+                    // not over the keyboard: the fields need that room.
+                    VStack(spacing: 0) {
+                        form(wide: true)
+                        if focus == nil {
+                            signInButton
+                                .padding(.horizontal, 24)
+                                .padding(.vertical, 16)
+                                .frame(maxWidth: 560)
+                                .frame(maxWidth: .infinity)
+                                .overlay(alignment: .top) { Rule() }
+                        }
+                    }
+                }
+            } else {
+                form(wide: false)
+            }
+        }
+        .background(Palette.papel)
+        .animation(.easeOut(duration: 0.2), value: focus == nil)
+        .sheet(isPresented: $withDevice) {
+            if let service = model.service {
+                SignInWithDeviceView(service: service, server: server, ownServer: ownServer, deviceName: deviceName)
+                    .environmentObject(model)
+                    .toastHost(model)
+            }
+        }
+        .onAppear {
+            // The last one used, when it was not klav.dev.
+            let last = preferences.lastServer
+            if server.isEmpty, !last.isEmpty, serverName(server: last) != "klav.dev" {
+                server = last
+                ownServer = true
+            }
+        }
+    }
+
+    private var art: some View {
+        DitherView(kind: .keyhole(open: 0), pixel: 4)
+            .background(Palette.marino)
+            .clipped()
+            .accessibilityHidden(true)
+    }
+
+    private var signInButton: some View {
+        Button(action: submit) {
+            Text(busy ? "Opening the vault…" : "Sign in")
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .disabled(!ready)
+    }
+
+    /// The form. `wide`: the art is outside it, and so is «Sign in» until
+    /// the person types.
+    private func form(wide: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                DitherView(kind: .keyhole(open: 0), pixel: 4)
-                    .background(Palette.marino)
-                    .frame(height: focus == nil ? 190 : 0)
-                    .clipped()
-                    .padding(.horizontal, -24)
-                    .accessibilityHidden(true)
+                if !wide {
+                    art
+                        .frame(height: focus == nil ? 190 : 0)
+                        .clipped()
+                        .padding(.horizontal, -24)
+                }
                 Wordmark(size: 20)
                     .padding(.top, 26)
                 Title("Sign in on this iPhone")
@@ -135,12 +195,7 @@ struct SignInView: View {
                     Notice(text: problem).padding(.top, 18)
                 }
 
-                Button(action: submit) {
-                    Text(busy ? "Opening the vault…" : "Sign in")
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!ready)
-                .padding(.top, 24)
+                if !wide || focus != nil { signInButton.padding(.top, 24) }
 
                 Text(verbatim: livesOn + " " + String(localized: "The master password and the Secret Key never leave this iPhone. The server only keeps encrypted data."))
                     .font(.ui(13, relativeTo: .footnote))
@@ -158,24 +213,7 @@ struct SignInView: View {
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
         }
-        .background(Palette.papel)
         .scrollDismissesKeyboard(.interactively)
-        .animation(.easeOut(duration: 0.2), value: focus == nil)
-        .sheet(isPresented: $withDevice) {
-            if let service = model.service {
-                SignInWithDeviceView(service: service, server: server, ownServer: ownServer, deviceName: deviceName)
-                    .environmentObject(model)
-                    .toastHost(model)
-            }
-        }
-        .onAppear {
-            // The last one used, when it was not klav.dev.
-            let last = preferences.lastServer
-            if server.isEmpty, !last.isEmpty, serverName(server: last) != "klav.dev" {
-                server = last
-                ownServer = true
-            }
-        }
     }
 
     private func labelled<Content: View>(_ label: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {

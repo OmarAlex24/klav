@@ -390,6 +390,23 @@ final class KlavTests: XCTestCase {
         return elements
     }
 
+    /// The open iPhone Duo's whole screen is only given to apps that don't
+    /// ask for a fixed full screen; two panes fit held sideways (951 × 669
+    /// points, 84 of them for the clock) and not upright or closed.
+    @MainActor
+    func testTwoPanesOnlyOnTheOpenDuoHeldSideways() async throws {
+        XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "UIRequiresFullScreen"))
+        for (size, wide) in [(CGSize(width: 867, height: 669), true), (CGSize(width: 669, height: 951), false),
+                             (CGSize(width: 466, height: 678), false), (CGSize(width: 440, height: 956), false)] {
+            var seen: Bool?
+            let reader = WidthReader { wide, _ in Color.clear.onAppear { seen = wide } }
+                .frame(width: size.width, height: size.height)
+            _ = try await hosted(reader)
+            XCTAssertEqual(seen, wide, "\(size)")
+        }
+        XCTAssertEqual(spanish("Choose an item"), "Elige un elemento")
+    }
+
     /// With accessibility text the field's name keeps the whole width (one
     /// line, never "Passwor" / "d") and «Show» and copy go under the value;
     /// at the usual sizes they stay beside it.

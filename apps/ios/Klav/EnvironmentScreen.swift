@@ -49,6 +49,8 @@ extension EnvironmentWords {
 struct EnvironmentScreen: View {
     let projectId: String
     let name: String
+    /// Set beside the vault, where there is no screen to go back to.
+    var close: (() -> Void)?
 
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -86,18 +88,20 @@ struct EnvironmentScreen: View {
 
     private var bar: some View {
         HStack {
-            Button {
-                dismiss()
-            } label: {
-                HStack(spacing: 4) {
-                    IconView(icon: .back)
-                    Text("Your vault").font(.ui(15))
+            if close == nil {
+                Button {
+                    dismiss()
+                } label: {
+                    HStack(spacing: 4) {
+                        IconView(icon: .back)
+                        Text("Your vault").font(.ui(15))
+                    }
+                    .foregroundStyle(Palette.gris)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(Palette.gris)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             Spacer()
         }
         .padding(.horizontal, 20)
@@ -315,7 +319,7 @@ struct EnvironmentScreen: View {
             }
             model.changed()
             model.show(Toast(text: String(localized: "Moved to the trash.")))
-            dismiss()
+            if let close { close() } else { dismiss() }
         } catch {
             problem = describe(error)
         }

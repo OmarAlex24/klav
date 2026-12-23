@@ -32,43 +32,20 @@ struct AutofillWelcomeView: View {
     private var done: Bool { model.autofillWelcome == .done }
 
     var body: some View {
-        GeometryReader { geo in
-            VStack(spacing: 0) {
-                field
-                    .frame(height: typeSize.isAccessibilitySize ? 96 : geo.size.height * 0.28)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Group {
-                            if done {
-                                Title("Klav fills in now")
-                            } else {
-                                Title("Fill passwords with Klav")
-                            }
-                        }
-                        Text(done
-                             ? "Tap a password field in Safari or another app and pick a login above the keyboard."
-                             : "Safari and other apps only offer your Klav logins once Klav is turned on in the iPhone’s Settings.")
-                            .font(.ui(15, relativeTo: .subheadline))
-                            .foregroundStyle(Palette.gris)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 8)
-                        SettingsPath(on: done)
-                            .padding(.top, 28)
-                        if let problem {
-                            Notice(text: problem).padding(.top, 16)
-                        }
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 26)
-                    .padding(.bottom, 16)
-                    .frame(maxWidth: 520)
-                    .frame(maxWidth: .infinity)
+        WidthReader { wide, size in
+            if wide {
+                TwoPanes(ratio: 0.5) {
+                    field.ignoresSafeArea()
+                } trailing: {
+                    panel
                 }
-                actions
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 16)
-                    .frame(maxWidth: 520)
-                    .frame(maxWidth: .infinity)
+            } else {
+                VStack(spacing: 0) {
+                    field
+                        .frame(height: typeSize.isAccessibilitySize ? 96 : size.height * 0.28)
+                        .overlay(alignment: .bottom) { Rule() }
+                    panel
+                }
             }
         }
         .background(Palette.papel)
@@ -81,11 +58,48 @@ struct AutofillWelcomeView: View {
         }
     }
 
+    private var panel: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Group {
+                        if done {
+                            Title("Klav fills in now")
+                        } else {
+                            Title("Fill passwords with Klav")
+                        }
+                    }
+                    Text(done
+                         ? "Tap a password field in Safari or another app and pick a login above the keyboard."
+                         : "Safari and other apps only offer your Klav logins once Klav is turned on in the iPhone’s Settings.")
+                        .font(.ui(15, relativeTo: .subheadline))
+                        .foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 8)
+                    SettingsPath(on: done)
+                        .padding(.top, 28)
+                    if let problem {
+                        Notice(text: problem).padding(.top, 16)
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 26)
+                .padding(.bottom, 16)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+            }
+            actions
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+        }
+    }
+
     private var field: some View {
         DitherView(kind: .keyhole(open: flood), palette: done ? .blue : .mask, pixel: 4, keep: flood == 0 || flood == Self.lit)
             .background(done ? Palette.marino : Palette.papel)
             .clipped()
-            .overlay(alignment: .bottom) { Rule() }
     }
 
     @ViewBuilder

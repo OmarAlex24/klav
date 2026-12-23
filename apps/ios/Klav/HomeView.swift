@@ -44,96 +44,28 @@ struct HomeView: View {
     /// The device list a «device» notification opened (ADR 0029 §7).
     @State private var devices: DevicesRequest?
     @State private var highlighted: String?
+    /// The open item, if any. It outlives folding: closed, it is the pushed
+    /// screen; open, the right pane.
+    @State private var path: [String] = []
     @FocusState private var searching: Bool
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                bar
-                // ADR 0037 §7.6, D-C: fixed above the vault, which stays
-                // readable.
-                if model.readOnly { DeletedNotice() }
-                ScrollViewReader { scroller in
-                    ScrollView {
-                        // The requests stay out of the lazy stack: a task card
-                        // can be taller than the screen, and a lazy child that
-                        // changes height while scrolled through sends the
-                        // stack into a layout loop at accessibility sizes.
-                        VStack(alignment: .leading, spacing: 0) {
-                            // ADR 0037 §7.4: above the vault while pending.
-                            DeletionBanner()
-                            if model.readOnly { DeletedAccountCard() }
-                            // Every agent paused: never out of sight (ADR 0033 §7.5).
-                            if let pause = model.everyonePaused {
-                                PausedCard(pause: pause) { agents = true }.padding(.top, 16)
-                            }
-                            if !model.readOnly {
-                                RequestsSection(highlighted: highlighted) { reviewing = $0 }
-                            }
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                searchField
-                                let tabs = VaultFilter.tabs(listed, codes: codeCount, chosen: filter)
-                                if !tabs.isEmpty {
-                                    VaultTabs(tabs: tabs, chosen: $filter).padding(.top, 12)
-                                }
-                                if model.sessionEnded {
-                                    SessionEndedNotice { signingIn = true }.padding(.top, 12)
-                                } else if let offline = model.offline {
-                                    Notice(text: offline, tone: .info).padding(.top, 12)
-                                }
-                                if let passkeys = model.passkeyNotice {
-                                    Notice(text: passkeys).padding(.top, 12)
-                                        .task(id: model.passkeyNoticeID) { await model.passkeyNoticeShown() }
-                                }
-                                if let problem {
-                                    Notice(text: problem).padding(.top, 12)
-                                }
-                                let shown = filter.filtered(listed, codeIds: codeIds)
-                                if loaded && shown.isEmpty && (filter != .codes || codeIds != nil) {
-                                    empty
-                                }
-                                if filter == .codes {
-                                    // Each row has its copy square and says so to VoiceOver.
-                                    Spacer().frame(height: 8)
-                                    ForEach(shown.sorted { $0.title.lowercased() < $1.title.lowercased() }, id: \.id) { item in
-                                        CodeRow(item: item)
-                                        Rule()
-                                    }
-                                } else {
-                                    ForEach(ItemGroup.grouping(shown)) { group in
-                                        SectionLabel(group.vault + " / " + group.project)
-                                            .padding(.top, 22)
-                                            .padding(.bottom, 4)
-                                        ForEach(group.items, id: \.id) { item in
-                                            ItemRow(item: item)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 32)
+        WidthReader { wide, _ in
+            if wide {
+                TwoPanes(ratio: 0.43) {
+                    vault(chosen: path.last).overlay(alignment: .trailing) {
+                        Rectangle().fill(Palette.linea).frame(width: 1).ignoresSafeArea()
                     }
-                    .scrollDismissesKeyboard(.immediately)
-                    .refreshable {
-                        await model.sync(force: true)
-                        await model.loadRequests()
+                } trailing: {
+                    if let id = path.last {
+                        screen(id) { path = [] }.id(id)
+                    } else {
+                        NoItemChosen()
                     }
-                    .onChange(of: model.route) { _, _ in follow(scroller) }
-                    .onChange(of: model.approvals) { _, _ in follow(scroller) }
-                    .onChange(of: model.registrations) { _, _ in follow(scroller) }
-                    .onChange(of: model.tasks) { _, _ in follow(scroller) }
-                    .onAppear { follow(scroller) }
                 }
-            }
-            .background(Palette.papel)
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: String.self) { id in
-                // An environment has its own screen (ADR 0032 §6).
-                if let env = listed.first(where: { $0.id == id && $0.kind == .environment }) {
-                    EnvironmentScreen(projectId: env.projectId, name: env.title)
-                } else {
-                    ItemView(id: id)
+            } else {
+                NavigationStack(path: $path) {
+                    vault(chosen: nil).navigationDestination(for: String.self) { id in screen(id) }
                 }
             }
         }
@@ -188,6 +120,102 @@ struct HomeView: View {
         .sheet(item: $devices) { request in
             DevicesView(highlight: request.highlight).environmentObject(model)
         }
+    }
+
+    /// An item's screen. Beside the vault it has nowhere to go back to:
+    /// `close` empties its pane once the item is in the trash.
+    @ViewBuilder
+    private func screen(_ id: String, close: (() -> Void)? = nil) -> some View {
+        // An environment has its own screen (ADR 0032 §6).
+        if let env = listed.first(where: { $0.id == id && $0.kind == .environment }) {
+            EnvironmentScreen(projectId: env.projectId, name: env.title, close: close)
+        } else {
+            ItemView(id: id, close: close)
+        }
+    }
+
+    /// The vault. `chosen`: the item open beside it, marked in the list.
+    private func vault(chosen: String?) -> some View {
+        VStack(spacing: 0) {
+            bar
+            // ADR 0037 §7.6, D-C: fixed above the vault, which stays
+            // readable.
+            if model.readOnly { DeletedNotice() }
+            ScrollViewReader { scroller in
+                ScrollView {
+                    // The requests stay out of the lazy stack: a task card
+                    // can be taller than the screen, and a lazy child that
+                    // changes height while scrolled through sends the
+                    // stack into a layout loop at accessibility sizes.
+                    VStack(alignment: .leading, spacing: 0) {
+                        // ADR 0037 §7.4: above the vault while pending.
+                        DeletionBanner()
+                        if model.readOnly { DeletedAccountCard() }
+                        // Every agent paused: never out of sight (ADR 0033 §7.5).
+                        if let pause = model.everyonePaused {
+                            PausedCard(pause: pause) { agents = true }.padding(.top, 16)
+                        }
+                        if !model.readOnly {
+                            RequestsSection(highlighted: highlighted) { reviewing = $0 }
+                        }
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            searchField
+                            let tabs = VaultFilter.tabs(listed, codes: codeCount, chosen: filter)
+                            if !tabs.isEmpty {
+                                VaultTabs(tabs: tabs, chosen: $filter).padding(.top, 12)
+                            }
+                            if model.sessionEnded {
+                                SessionEndedNotice { signingIn = true }.padding(.top, 12)
+                            } else if let offline = model.offline {
+                                Notice(text: offline, tone: .info).padding(.top, 12)
+                            }
+                            if let passkeys = model.passkeyNotice {
+                                Notice(text: passkeys).padding(.top, 12)
+                                    .task(id: model.passkeyNoticeID) { await model.passkeyNoticeShown() }
+                            }
+                            if let problem {
+                                Notice(text: problem).padding(.top, 12)
+                            }
+                            let shown = filter.filtered(listed, codeIds: codeIds)
+                            if loaded && shown.isEmpty && (filter != .codes || codeIds != nil) {
+                                empty
+                            }
+                            if filter == .codes {
+                                // Each row has its copy square and says so to VoiceOver.
+                                Spacer().frame(height: 8)
+                                ForEach(shown.sorted { $0.title.lowercased() < $1.title.lowercased() }, id: \.id) { item in
+                                    CodeRow(item: item)
+                                    Rule()
+                                }
+                            } else {
+                                ForEach(ItemGroup.grouping(shown)) { group in
+                                    SectionLabel(group.vault + " / " + group.project)
+                                        .padding(.top, 22)
+                                        .padding(.bottom, 4)
+                                    ForEach(group.items, id: \.id) { item in
+                                        ItemRow(item: item, chosen: chosen == item.id) { path = [item.id] }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 32)
+                }
+                .scrollDismissesKeyboard(.immediately)
+                .refreshable {
+                    await model.sync(force: true)
+                    await model.loadRequests()
+                }
+                .onChange(of: model.route) { _, _ in follow(scroller) }
+                .onChange(of: model.approvals) { _, _ in follow(scroller) }
+                .onChange(of: model.registrations) { _, _ in follow(scroller) }
+                .onChange(of: model.tasks) { _, _ in follow(scroller) }
+                .onAppear { follow(scroller) }
+            }
+        }
+        .background(Palette.papel)
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var bar: some View {
@@ -369,6 +397,9 @@ struct SessionEndedNotice: View {
 /// or its kind in Geist Mono.
 struct ItemRow: View {
     let item: ItemInfo
+    /// Open in the pane beside the list.
+    var chosen = false
+    let open: () -> Void
     @EnvironmentObject private var model: AppModel
     @State private var noCode = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -382,7 +413,7 @@ struct ItemRow: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
         layout {
-            NavigationLink(value: item.id) {
+            Button(action: open) {
                 HStack(spacing: 12) {
                 Tile(title: item.title, site: item.confirmedUrls.first)
                 VStack(alignment: .leading, spacing: 2) {
@@ -407,6 +438,7 @@ struct ItemRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(RowButtonStyle())
+            .accessibilityAddTraits(chosen ? .isSelected : [])
             if showsCode {
                 LiveCode(id: item.id, title: item.title, style: .row,
                          fetch: fetchCode,
@@ -427,6 +459,7 @@ struct ItemRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .rowMark(chosen)
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
     }
@@ -444,11 +477,17 @@ struct ItemRow: View {
 /// extension's chosen row.
 struct RowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, 8)
-            .background(configuration.isPressed ? Palette.niebla : Color.clear)
+        configuration.label.rowMark(configuration.isPressed)
+    }
+}
+
+private extension View {
+    /// The mark of a pressed row, or of the one open beside the list.
+    func rowMark(_ on: Bool) -> some View {
+        padding(.horizontal, 8)
+            .background(on ? Palette.niebla : Color.clear)
             .overlay(alignment: .leading) {
-                Rectangle().fill(configuration.isPressed ? Palette.cobalto : Color.clear).frame(width: 2)
+                Rectangle().fill(on ? Palette.cobalto : Color.clear).frame(width: 2)
             }
             .padding(.horizontal, -8)
     }
