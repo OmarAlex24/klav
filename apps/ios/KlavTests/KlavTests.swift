@@ -423,6 +423,15 @@ final class KlavTests: XCTestCase {
         XCTAssertEqual(spanish("Choose an item"), "Elige un elemento")
     }
 
+    /// iOS can draw the open item before SwiftUI hands it what surrounds the
+    /// vault (the open Duo going to the background): its screen must not
+    /// need the model from outside. Without it, this test crashes.
+    @MainActor
+    func testTheOpenItemBringsItsOwnModel() async throws {
+        let labels = try await hosted(OpenItem(model: AppModel(), id: "i1", environment: nil).frame(height: 400)).map(\.label)
+        XCTAssertTrue(labels.contains("Edit"), "\(labels)")
+    }
+
     /// With accessibility text the field's name keeps the whole width (one
     /// line, never "Passwor" / "d") and «Show» and copy go under the value;
     /// at the usual sizes they stay beside it.

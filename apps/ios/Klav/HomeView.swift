@@ -20,6 +20,33 @@ struct ItemGroup: Identifiable {
     }
 }
 
+/// The open item's screen. It brings the model itself instead of relying on
+/// the one around the vault: when the open iPhone Duo goes to the
+/// background, iOS lays Klav out as if it were closed, and asks the item
+/// pushed there about the status bar before SwiftUI hands it what surrounds
+/// it. Reading a model that isn't there closes the app.
+struct OpenItem: View {
+    let model: AppModel
+    let id: String
+    /// Set when the item is an environment, which has its own screen (ADR
+    /// 0032 §6).
+    let environment: ItemInfo?
+    /// Beside the vault there is nowhere to go back to: this empties the
+    /// pane once the item is in the trash.
+    var close: (() -> Void)?
+
+    var body: some View {
+        Group {
+            if let environment {
+                EnvironmentScreen(projectId: environment.projectId, name: environment.title, close: close)
+            } else {
+                ItemView(id: id, close: close)
+            }
+        }
+        .environmentObject(model)
+    }
+}
+
 /// The open vault: agents' requests on top, search, the type tabs, then
 /// every item grouped by where it lives. Logins with a one-time code show
 /// it live; «Codes» lists only those, with the code large.
@@ -122,16 +149,10 @@ struct HomeView: View {
         }
     }
 
-    /// An item's screen. Beside the vault it has nowhere to go back to:
-    /// `close` empties its pane once the item is in the trash.
-    @ViewBuilder
-    private func screen(_ id: String, close: (() -> Void)? = nil) -> some View {
-        // An environment has its own screen (ADR 0032 §6).
-        if let env = listed.first(where: { $0.id == id && $0.kind == .environment }) {
-            EnvironmentScreen(projectId: env.projectId, name: env.title, close: close)
-        } else {
-            ItemView(id: id, close: close)
-        }
+    /// An item's screen, pushed over the vault or beside it.
+    private func screen(_ id: String, close: (() -> Void)? = nil) -> OpenItem {
+        OpenItem(model: model, id: id,
+                 environment: listed.first { $0.id == id && $0.kind == .environment }, close: close)
     }
 
     /// The vault. `chosen`: the item open beside it, marked in the list.

@@ -126,6 +126,11 @@ the app keeps its single column.
 - **The open item outlives folding and turning.** `HomeView` keeps it: it is
   the pushed screen in one column and the right pane in two, where the list
   marks it and there is no back button.
+- **The open item brings its own model** (`OpenItem`). When the open Duo goes
+  to the background, iOS also takes a picture of Klav as if it were closed.
+  The item is pushed at that moment, and iOS draws it before SwiftUI hands it
+  what surrounds the vault: an `@EnvironmentObject` it took from there would
+  be missing, and Klav would close.
 - **The lock, sign-in and the AutoFill welcome** also go side by side:
   stacked, the keyboard left no room for the password. While the person types
   in sign-in, its button goes back into the form for the same reason.
