@@ -6,6 +6,8 @@ import SwiftUI
 /// (ADR 0056); once it expires, only that strip and what isn't secret stay.
 struct ItemView: View {
     let id: String
+    /// Set beside the vault, where there is no screen to go back to.
+    var close: (() -> Void)?
 
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -71,18 +73,20 @@ struct ItemView: View {
 
     private var bar: some View {
         HStack {
-            Button {
-                dismiss()
-            } label: {
-                HStack(spacing: 4) {
-                    IconView(icon: .back)
-                    Text("Your vault").font(.ui(15))
+            if close == nil {
+                Button {
+                    dismiss()
+                } label: {
+                    HStack(spacing: 4) {
+                        IconView(icon: .back)
+                        Text("Your vault").font(.ui(15))
+                    }
+                    .foregroundStyle(Palette.gris)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(Palette.gris)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             Spacer()
             // Read-only after the deletion (ADR 0037 D-C); an expired item
             // can only be extended or made permanent.
@@ -532,7 +536,7 @@ struct ItemView: View {
                 try await service.run { core, _ in try core.trashItem(id: id) }
                 model.changed()
                 model.show(Toast(text: String(localized: "Moved to the trash.")))
-                dismiss()
+                if let close { close() } else { dismiss() }
             } catch {
                 problem = describe(error)
             }

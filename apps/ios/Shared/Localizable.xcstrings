@@ -27764,6 +27764,16 @@
         }
       }
     },
+    "Choose an item": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige un elemento"
+          }
+        }
+      }
+    },
     "code": {
       "comment": "Kind of item, small tag at the end of a row",
       "localizations": {
@@ -28653,6 +28663,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "ya tiene otra passkey, que se queda"
+          }
+        }
+      }
+    },
+    "It opens here, and your vault stays beside it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se abre aquí y tu bóveda sigue al lado."
           }
         }
       }

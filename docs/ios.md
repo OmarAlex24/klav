@@ -112,6 +112,30 @@ icon grows with the text (`@ScaledMetric`).
 |---|---|---|---|
 | ![The vault with its tabs by kind](img/ios/boveda-tipos.png) | ![The large codes; a tap copies](img/ios/codigos.png) | !["Codes" in dark mode](img/ios/codigos-oscuro.png) | !["Codes" in Spanish and dark mode](img/ios/codigos-es-oscuro.png) |
 
+### iPhone Duo
+
+Open and held sideways, the iPhone Duo shows the vault and the open item side
+by side. Closed, open upright, in half of the screen and on every other iPhone,
+the app keeps its single column.
+
+- **The width decides** (`WidthReader`, 700 pt or more), not the size class:
+  open upright it is also regular, and there the system hides the second pane.
+- **The seam** is `ArrangementView`'s (`TwoPanes`), which moves it to the
+  fold while the phone is half open. It needs iOS 27.1, the Duo's first
+  version.
+- **The open item outlives folding and turning.** `HomeView` keeps it: it is
+  the pushed screen in one column and the right pane in two, where the list
+  marks it and there is no back button.
+- **The lock, sign-in and the AutoFill welcome** also go side by side:
+  stacked, the keyboard left no room for the password. While the person types
+  in sign-in, its button goes back into the form for the same reason.
+- **No `UIRequiresFullScreen`:** with it, iOS scales the app instead of
+  giving it the whole inner display.
+
+| Open | Half open | Closed |
+|---|---|---|
+| ![The vault with an agent's request, and an item beside it](img/ios/duo-open.png) | ![The panes on each side of the fold](img/ios/duo-half-open.png) | ![The same item in one column](img/ios/duo-closed.png) |
+
 ### Large text
 
 The interface follows the iPhone's text size, the accessibility sizes included
@@ -812,7 +836,8 @@ The server is configured as [self-hosting.md](self-hosting.md) §2.4 says.
 
 Requirements:
 
-- macOS with Xcode 26 or newer (tested with Xcode 27.0);
+- macOS with Xcode 27.1 or newer, for the iPhone Duo's two panes (tested with
+  Xcode 27.3);
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`);
 - Rust with the `aarch64-apple-ios`, `aarch64-apple-ios-sim` and
   `aarch64-apple-darwin` targets (the scripts install them with `rustup` if missing).
