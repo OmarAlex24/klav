@@ -235,9 +235,9 @@ struct DeleteAccountSheet: View {
     private func faceIDProblem() -> String {
         model.refreshBiometrics()
         if model.biometrics?.enrolled == false {
-            return String(localized: "Face ID changed on this iPhone, so Klav stopped using it here. Enter the master password again to delete the account.")
+            return String(localized: "\(Biometry.name) changed on this iPhone, so Klav stopped using it here. Enter the master password again to delete the account.")
         }
-        return String(localized: "Face ID isn’t available right now. Klav uses it on this iPhone, so deleting the account needs it. If Face ID is locked, unlock the iPhone with its passcode and try again. You can also delete the account from another of your devices, or turn off Face ID for Klav in Settings (the iPhone asks for its passcode).")
+        return String(localized: "\(Biometry.name) isn’t available right now. Klav uses it on this iPhone, so deleting the account needs it. If \(Biometry.name) is locked, unlock the iPhone with its passcode and try again. You can also delete the account from another of your devices, or turn off \(Biometry.name) for Klav in Settings (the iPhone asks for its passcode).")
     }
 
     private func paragraph(_ key: LocalizedStringKey) -> some View {

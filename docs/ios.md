@@ -320,6 +320,9 @@ lists.
 
 ## 2. Unlocking
 
+> "Face ID" here also means Touch ID, which the iPhone Duo has. The app's
+> texts take the name from `Biometry.name`: never write "Face ID" in one.
+
 > The steps for people who use Klav are on the public page [`iphone.mdx`](../apps/docs/src/content/docs/apps/iphone.mdx) (in `apps/docs/src/content/docs/apps/`); a change to those steps goes there first.
 
 - **Master password:** when signing in, every 14 days and after

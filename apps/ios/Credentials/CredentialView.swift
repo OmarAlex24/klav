@@ -78,7 +78,7 @@ struct CredentialView: View {
                 .clipped()
             VStack(alignment: .leading, spacing: 0) {
                 lockedTitle
-                Text("Klav uses Face ID here; the master password is only typed in the app.")
+                Text("Klav uses \(Biometry.name) here; the master password is only typed in the app.")
                     .font(.ui(14, relativeTo: .subheadline))
                     .foregroundStyle(Palette.gris)
                     .fixedSize(horizontal: false, vertical: true)
@@ -96,7 +96,7 @@ struct CredentialView: View {
                 Button {
                     model.unlock()
                 } label: {
-                    Text(model.phase == .unlocking ? "Waiting for Face ID…" : "Unlock with Face ID")
+                    Text(model.phase == .unlocking ? "Waiting for \(Biometry.name)…" : "Unlock with \(Biometry.name)")
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(model.phase == .unlocking)
@@ -143,7 +143,7 @@ struct CredentialView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Title("Open Klav first", size: 22)
                 Notice(text: message, tone: .info).padding(.top, 14)
-                Text("Only Face ID is used here: the master password is typed in the app.")
+                Text("Only \(Biometry.name) is used here: the master password is typed in the app.")
                     .font(.ui(14, relativeTo: .subheadline))
                     .foregroundStyle(Palette.gris)
                     .fixedSize(horizontal: false, vertical: true)

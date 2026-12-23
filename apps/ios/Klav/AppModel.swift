@@ -1589,7 +1589,7 @@ final class AppModel: ObservableObject {
     func disableFaceID() async throws {
         guard let service else { return }
         defer { refreshBiometrics() }
-        let reason = String(localized: "Turn off Face ID for Klav")
+        let reason = String(localized: "Turn off \(Biometry.name) for Klav")
         authenticating = true
         defer { authenticating = false }
         try await service.run { core, keystore in try core.forgetBiometrics(keystore: keystore, reason: reason) }

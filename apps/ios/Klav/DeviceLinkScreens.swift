@@ -547,7 +547,7 @@ struct AddDeviceView: View {
     private func decision(_ review: DeviceLinkReview) -> some View {
         VStack(spacing: 10) {
             Button { approve(review) } label: {
-                Text(busy ? "Waiting for Face ID…" : "They match: approve")
+                Text(busy ? "Waiting for \(Biometry.name)…" : "They match: approve")
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(busy || !review.canApprove())
@@ -577,7 +577,7 @@ struct AddDeviceView: View {
                 case .needsPassword: askPassword = true
                 }
             } catch KlavError.BiometryFailed {
-                flow.problem = String(localized: "Face ID didn’t finish. Try again, or use the master password.")
+                flow.problem = String(localized: "\(Biometry.name) didn’t finish. Try again, or use the master password.")
             } catch {
                 flow.problem = DeviceLinkWords.problem(error, describe: describe)
             }

@@ -124,10 +124,10 @@ struct SettingsView: View {
                         }
                     }
 
-                    section("Face ID") {
+                    section("\(Biometry.name)") {
                         Toggle(isOn: Binding(get: { model.biometrics?.enrolled == true && preferences.faceID },
                                              set: toggleFaceID)) {
-                            Text("Unlock with Face ID").font(.ui(16)).foregroundStyle(Palette.tinta)
+                            Text("Unlock with \(Biometry.name)").font(.ui(16)).foregroundStyle(Palette.tinta)
                         }
                         .toggleStyle(SquareToggleStyle())
                         .frame(minHeight: 52)
@@ -207,7 +207,7 @@ struct SettingsView: View {
                                 .padding(.bottom, 10)
                         }
                     }
-                    hint("Suggestions show the user name and the site; the password only comes out after Face ID.")
+                    hint("Suggestions show the user name and the site; the password only comes out after \(Biometry.name).")
                     hint("Choose Klav in Set Up Codes In to save the two-step verification codes you scan with the camera or open in Safari. You choose the login and confirm before anything is saved.")
 
                     section("Agent notifications") {
@@ -358,11 +358,11 @@ struct SettingsView: View {
 
     private var faceIDHint: String {
         if model.biometrics?.available != true {
-            return String(localized: "Set up Face ID in the iPhone’s Settings to use it with Klav.")
+            return String(localized: "Set up \(Biometry.name) in the iPhone’s Settings to use it with Klav.")
         }
         var hint = String(localized: "Klav asks for the master password every 14 days and after the iPhone restarts.")
         if model.biometrics?.enrolled == true, preferences.faceID {
-            hint += " " + String(localized: "Turning it off asks for Face ID or the iPhone’s passcode.")
+            hint += " " + String(localized: "Turning it off asks for \(Biometry.name) or the iPhone’s passcode.")
         }
         if Keystores.isSimulated {
             hint += " " + String(localized: "In the simulator the key isn’t in the Secure Enclave (debug builds only).")
@@ -380,7 +380,7 @@ struct SettingsView: View {
                 do {
                     try await model.disableFaceID()
                 } catch KlavError.BiometryFailed {
-                    problem = String(localized: "Face ID stays on in Klav: turning it off needs Face ID or the iPhone’s passcode.")
+                    problem = String(localized: "\(Biometry.name) stays on in Klav: turning it off needs \(Biometry.name) or the iPhone’s passcode.")
                 } catch {
                     problem = describe(error)
                 }
@@ -424,9 +424,9 @@ struct SettingsView: View {
 /// Asks for the master password to confirm a change: turning Face ID on,
 /// or resuming agents on an iPhone without Face ID (ADR 0033 P2).
 struct ConfirmPasswordSheet: View {
-    var title: LocalizedStringKey = "Turn on Face ID"
-    var message: LocalizedStringKey = "Enter your master password to keep this iPhone’s key behind Face ID."
-    var action: LocalizedStringKey = "Turn on Face ID"
+    var title: LocalizedStringKey = "Turn on \(Biometry.name)"
+    var message: LocalizedStringKey = "Enter your master password to keep this iPhone’s key behind \(Biometry.name)."
+    var action: LocalizedStringKey = "Turn on \(Biometry.name)"
     let confirm: (String) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""

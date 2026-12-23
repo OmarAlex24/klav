@@ -178,7 +178,7 @@ struct AgentsView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text("No agent yet").font(.ui(16, .medium)).foregroundStyle(Palette.tinta)
-                Text("When an agent asks to join your account, you compare its words and approve it here with Face ID. In the agent’s terminal: klav agent register --name <name>")
+                Text("When an agent asks to join your account, you compare its words and approve it here with \(Biometry.name). In the agent’s terminal: klav agent register --name <name>")
                     .font(.ui(14, relativeTo: .subheadline)).foregroundStyle(Palette.gris)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
