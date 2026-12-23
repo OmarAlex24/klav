@@ -120,6 +120,10 @@ impl PlatformKeystore for FakeKeystore {
         1_700_000_000
     }
 
+    fn device_id(&self) -> Option<String> {
+        None
+    }
+
     fn confirm_owner(&self, reason: String) -> Result<(), KeystoreError> {
         self.owner_prompts.lock().expect("test setup").push(reason);
         match self.owner.load(Ordering::SeqCst) {

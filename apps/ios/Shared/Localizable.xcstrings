@@ -8587,6 +8587,16 @@
         }
       }
     },
+    "Enter your master password. Nothing on this iPhone is deleted.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escribe tu contraseña maestra. No se borra nada de este iPhone."
+          }
+        }
+      }
+    },
     "Environment": {
       "comment": "Kind of item: a project's set of variables",
       "localizations": {
@@ -9042,6 +9052,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Face ID no está disponible ahora: usa tu contraseña maestra."
+          }
+        }
+      }
+    },
+    "Face ID no longer unlocks Klav on this iPhone. Open the app, turn it on in Klav’s settings and try again.": {
+      "comment": "AutoFill sheet: the key no longer opens (other faces, or a new iPhone)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Face ID ya no desbloquea Klav en este iPhone. Abre la app, actívalo en los ajustes de Klav y vuelve a intentarlo."
           }
         }
       }
@@ -21034,6 +21055,16 @@
         }
       }
     },
+    "Sign in again": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciar sesión de nuevo"
+          }
+        }
+      }
+    },
     "Sign in first.": {
       "localizations": {
         "es": {
@@ -23313,6 +23344,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esta llave de API todavía no tiene un valor que copiar."
+          }
+        }
+      }
+    },
+    "This iPhone was removed from your account. To use it again, sign out in Settings and sign in with your emergency kit.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este iPhone se quitó de tu cuenta. Para volver a usarlo, cierra sesión en Ajustes e inicia sesión con tu kit de emergencia."
+          }
+        }
+      }
+    },
+    "This iPhone was signed out. It usually happens after moving to a new iPhone. Your vault is still here, but it doesn’t sync or get your agents’ requests.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se cerró la sesión en este iPhone; suele pasar al cambiar de teléfono. Tu bóveda sigue aquí, pero no se sincroniza ni recibe solicitudes de tus agentes."
           }
         }
       }

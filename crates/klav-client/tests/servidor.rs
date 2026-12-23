@@ -276,6 +276,98 @@ async fn set_server_logs_in_there_and_keeps_only_the_same_account() {
     );
 }
 
+/// iOS moves an app's files to a new iPhone, Klav's session with them, and
+/// a refresh token works once: the old iPhone goes on renewing it and the
+/// copy is refused. Signing in again on the same server, with only the
+/// master password, brings the copy back in place, as the same device, and
+/// leaves the old iPhone's session alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_of_a_device_signs_in_again_without_losing_anything() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let old_home = Home::at(dir.path().join("old"));
+    let mut old = sign_up(&server.url, &old_home, "ana@example.com").await;
+    old.sync().await.expect("the old iPhone syncs");
+    let device = old.account().device_id;
+
+    copy_files(&dir.path().join("old"), &dir.path().join("new"));
+    let new_home = Home::at(dir.path().join("new"));
+    // The old iPhone renews twice, so the copy's token is no longer the
+    // last one it replaced (which the server takes for a stolen token).
+    for _ in 0..2 {
+        old.refresh_session_now().await.expect("renewed");
+    }
+
+    // The password opens the copy (offline), and the server refuses it.
+    let password = MasterPassword::new(PASSWORD);
+    let mut copy = unlock_with_password(&new_home, &password).expect("the vault opens");
+    assert!(matches!(
+        copy.sync().await,
+        Err(ClientError::SessionExpired)
+    ));
+    let vaults = copy.vaults().len();
+    assert!(vaults > 0, "the copy came with its vault");
+    drop(copy);
+
+    assert_eq!(
+        set_server(&new_home, &password, &server.url, DeviceKind::Cli)
+            .await
+            .expect("sign in again"),
+        server.url
+    );
+    let mut again = unlock_with_password(&new_home, &password).expect("unlock");
+    assert_eq!(again.account().device_id, device);
+    assert_eq!(again.vaults().len(), vaults);
+    again.sync().await.expect("the new iPhone syncs");
+    old.sync().await.expect("the old iPhone still does");
+}
+
+/// The old iPhone renewed once since the copy: the copy's token is the one
+/// it just replaced, the server takes it for a stolen one and revokes the
+/// session for both. Each signs in again and both go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_and_its_copy_both_sign_in_again_when_the_server_revokes_their_session() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().unwrap();
+    let password = MasterPassword::new(PASSWORD);
+    let (old_home, new_home) = (
+        Home::at(dir.path().join("old")),
+        Home::at(dir.path().join("new")),
+    );
+    let mut old = sign_up(&server.url, &old_home, "ana@example.com").await;
+    copy_files(&dir.path().join("old"), &dir.path().join("new"));
+    old.refresh_session_now().await.expect("renewed");
+
+    let mut copy = unlock_with_password(&new_home, &password).expect("the vault opens");
+    assert!(matches!(
+        copy.sync().await,
+        Err(ClientError::SessionExpired)
+    ));
+    assert!(matches!(old.sync().await, Err(ClientError::SessionExpired)));
+    drop((old, copy));
+
+    for home in [&new_home, &old_home] {
+        set_server(home, &password, &server.url, DeviceKind::Cli)
+            .await
+            .expect("sign in again");
+    }
+    for home in [&new_home, &old_home] {
+        let mut phone = unlock_with_password(home, &password).expect("unlock");
+        phone.sync().await.expect("both sync");
+    }
+}
+
+/// What iOS does with an app's files when a new iPhone is set up.
+fn copy_files(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir(to).expect("copy");
+    for file in std::fs::read_dir(from).expect("copy") {
+        let file = file.expect("copy");
+        if file.file_type().expect("copy").is_file() {
+            std::fs::copy(file.path(), to.join(file.file_name())).expect("copy");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_kit_is_rebuilt_with_todays_server_after_the_password() {
     let server = ServerProcess::start(900);

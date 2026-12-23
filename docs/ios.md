@@ -306,6 +306,11 @@ lists.
   transient keychain failure doesn't delete the setup: Klav says it failed and you can
   retry or use the password. A password time in the future
   also asks for the password.
+- **On a new iPhone** iOS copies `faceid.json`, but not the key, which stays in
+  the old iPhone's Secure Enclave. The file says which device made its key
+  (`identifierForVendor`, through the keystore's `device_id`), so the first
+  master-password unlock on another iPhone makes a new one. An enrolment
+  from before that field also gets a new key, once.
 - **Turning off Face ID** in Settings asks for the iPhone's owner: Face ID or, if it
   fails, the iPhone's passcode (`deviceOwnerAuthentication`, through
   the keystore's `confirm_owner`), never the master password alone. If the
@@ -362,6 +367,23 @@ lists.
     sign-in there and only switches if it is the same account, with the
     same identity and the same device (`set_server`). It also helps if
     a domain goes down.
+- **"Sign in again":** when the server refuses this iPhone's session
+  (`SessionExpired`), the vault shows a notice with this button, not only
+  text. The usual cause is a new iPhone: iOS copies the App Group's files,
+  the session with them, and a refresh token works once, so whichever
+  iPhone renews it first leaves the other without a session. If the copy
+  shows up right after one renewal, the server takes its token for a stolen
+  one and ends the session for both: each signs in again. The sheet asks
+  only for the master password and calls `set_server` with the server the
+  account already has: same device ID, and nothing local is deleted. Both
+  iPhones then have their own session but stay **one device** for the
+  server (one row in Devices, one push token: the last one to register
+  gets the notifications). While the session is refused the app doesn't
+  poll the requests: each try would count against the server's limit per
+  IP, the same one signing in uses.
+
+  ![The notice in Spanish, light and dark](img/ios/session-ended.png)
+
 - **Automatic move:** before each sync, `KlavFFI` moves the
   account from the old Railway URL to `api.klav.dev` if the new host
   answers with the same account and the same identity (ADR 0028 §4).
@@ -493,7 +515,12 @@ puts a screen over the vault that shows how (`Klav/AutofillWelcome.swift`).
 - **Several sites in one request:** each login in the list fills for the
   site it matched, not for the first one iOS sent.
 - **If Face ID isn't turned on**, or if it is time to ask for the password (restart or
-  14 days), the extension says "Open Klav first" and explains why.
+  14 days), the extension says "Open Klav first" and explains why. It says the
+  same when the key stops opening (the enrolled faces changed), because
+  trying again can't bring it back.
+
+  ![The AutoFill sheet in Spanish, light and dark, when the key stopped opening](img/ios/autofill-face-id-stopped.png)
+
 - **The site** is checked by `klav-core`, with the same rule as the browser
   extension (exact host or subdomain). If the item isn't for that site,
   it doesn't fill. Sites an agent added and the person didn't confirm don't

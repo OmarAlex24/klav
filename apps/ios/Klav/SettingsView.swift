@@ -469,6 +469,9 @@ struct ConfirmPasswordSheet: View {
             } catch KlavError.WrongCredentials {
                 problem = String(localized: "The master password isn’t right.")
                 busy = false
+            } catch let removed as SignInAgainError {
+                problem = removed.localizedDescription
+                busy = false
             } catch {
                 problem = describe(error)
                 busy = false

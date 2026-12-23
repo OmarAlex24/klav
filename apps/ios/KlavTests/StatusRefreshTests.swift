@@ -64,6 +64,25 @@ final class StatusRefreshTests: XCTestCase {
         XCTAssertEqual(model.biometrics?.passwordRequired, "restart")
     }
 
+    /// A session the server refused is told apart from being offline, and
+    /// locking forgets it: the next sync says it again if it still holds.
+    @MainActor
+    func testARefusedSessionIsNotShownAsOffline() async {
+        let model = AppModel()
+        model.readState = { self.state(unlocked: true) }
+        await model.refresh()
+        XCTAssertEqual(model.phase, .unlocked)
+        XCTAssertFalse(model.sessionEnded)
+
+        model.endSession()
+        XCTAssertTrue(model.sessionEnded)
+        XCTAssertNil(model.offline)
+
+        model.readState = { self.state(unlocked: false) }
+        model.lock(byHand: true)
+        XCTAssertFalse(model.sessionEnded)
+    }
+
     /// Two reads at once: the one that started last wins, whichever
     /// answers first.
     @MainActor
