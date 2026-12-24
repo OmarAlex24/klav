@@ -2,7 +2,8 @@
 
 - Status: accepted (2026-12-18). Approved by Omar.
 - Date: 2026-12-18
-- Amended: 2026-12-22, «The lists of Requests».
+- Amended: 2026-12-22, «The lists of Requests»; 2026-12-23, «The network's
+  own thread».
 - Amends [ADR 0026](0026-lecturas-sin-esperar-al-servidor.md) §2 and §5, and resolves its «Pending».
 
 ## Context
@@ -133,6 +134,31 @@ covers `approvals`, `tasks` and `agents`.
 The names of the MCP profiles on a card and in Activity come from the
 proxy's verified grant in both, not from `proxy_status`. That read keeps
 the shared hold while it asks the hosted proxy.
+
+### The network's own thread (2026-12-23)
+
+On Omar's iPhone, Klav 0.17.5 stopped for good: an edit stayed on "Saving…",
+codes stayed blank and an item showed nothing until the app was closed. A
+crash report taken in that state shows two calls waiting for each other:
+
+- A sync was applying what it fetched. It held the vault to itself and waited
+  for an answer from the server.
+- A list of Requests had its answer and waited for the vault, to read it.
+
+`KlavCore` ran on a current-thread runtime. There, one of the calls in flight
+moves the network for all of them, and here it was the list. While it waited
+for the vault, blocking its thread, nobody received the sync's answer. The
+borrows between requests of decision 1 opened this on 2026-12-19, and reading
+the lists of Requests the same way, every 8 s, made it common.
+
+`KlavCore` now runs on a multi-thread runtime with one worker, which moves
+the network. A call can wait for the vault without stopping anyone's answer.
+Nothing spawned on that runtime may wait for the vault. `klavd` never had the
+problem: its runtime was already multi-thread, and its session lock suspends
+the task instead of blocking the thread.
+
+**Rejected:** making `KlavCore`'s session lock asynchronous. Most of its
+calls block their thread by design, and the runtime alone removes the cause.
 
 ## Consequences
 
