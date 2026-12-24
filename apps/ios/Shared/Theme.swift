@@ -222,6 +222,8 @@ struct LinkButtonStyle: ButtonStyle {
 /// a stroke of almost no length, so the square cap draws it.
 enum Icon {
     case copy, close, back, plus, check, search, gear, refresh
+    /// «Edit», where there is only room for an icon.
+    case pencil
     /// All items: four squares.
     case grid
     /// A login: a field with a hidden value.
@@ -391,6 +393,9 @@ enum Icon {
             line(p(12, 4), p(4, 12))
         case .back:
             line(p(10, 3.5), p(5.5, 8), p(10, 12.5))
+        case .pencil:
+            shape(p(3, 13), p(3.5, 10.25), p(10.5, 3.25), p(12.75, 5.5), p(5.75, 12.5))
+            line(p(8.75, 5), p(11, 7.25))
         case .plus:
             line(p(8, 3.5), p(8, 12.5))
             line(p(3.5, 8), p(12.5, 8))

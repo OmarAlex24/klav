@@ -45,11 +45,14 @@ struct TwoPanes<Leading: View, Trailing: View>: View {
 
 /// The right pane before an item is chosen.
 struct NoItemChosen: View {
+    /// Items draw their bar on top here.
+    var bar = true
+
     var body: some View {
         VStack(spacing: 0) {
             // As tall as an item's bar, so its line doesn't appear and
             // disappear.
-            Color.clear.frame(height: 56).overlay(alignment: .bottom) { Rule() }
+            if bar { Color.clear.frame(height: 56).overlay(alignment: .bottom) { Rule() } }
             VStack(spacing: 0) {
                 DitherView(kind: .keyhole(open: 0), palette: .mask, pixel: 4)
                     .frame(width: 132, height: 132)

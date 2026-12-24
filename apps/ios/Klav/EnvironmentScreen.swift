@@ -54,6 +54,7 @@ struct EnvironmentScreen: View {
 
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.controlsOnSide) private var side
 
     @State private var detail: EnvironmentDetailInfo?
     @State private var reveal = EnvironmentReveal()
@@ -65,7 +66,7 @@ struct EnvironmentScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            bar
+            if !side { bar }
             ScrollView {
                 if let detail {
                     content(detail)
@@ -75,7 +76,8 @@ struct EnvironmentScreen: View {
             }
         }
         .background(Palette.papel)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar { if side, close == nil { SideBack(label: "Your vault") } }
+        .ownBar(side: side)
         .task(id: model.generation) { await load() }
         .onChange(of: model.inForeground) { _, foreground in if !foreground { reveal.hideAll() } }
         .onDisappear { reveal.hideAll() }
@@ -168,7 +170,10 @@ struct EnvironmentScreen: View {
                     .padding(.top, 24)
             }
         }
-        .padding(20)
+        .padding(.horizontal, 20)
+        // Without a bar above, its name lines up with the vault's.
+        .padding(.top, side ? 0 : 20)
+        .padding(.bottom, 20)
     }
 
     private func variableRow(_ v: VariableInfo, protected: Bool) -> some View {

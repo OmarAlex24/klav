@@ -131,15 +131,31 @@ the app keeps its single column.
   The item is pushed at that moment, and iOS draws it before SwiftUI hands it
   what surrounds the vault: an `@EnvironmentObject` it took from there would
   be missing, and Klav would close.
+- **The controls go on the side**, in the strip iOS keeps under the clock,
+  closed and open sideways (`SideControls.swift`): "+", or back and "Edit" on
+  an item, at the top; Agents, Settings and Lock at the bottom, always in the
+  same place. It is iOS's own bar (`toolbar`), so iOS moves it out of the way
+  of a Live Activity and puts what doesn't fit in a "…" menu, Lock last. Open
+  upright there is no strip, and the screens draw their bar on top as on
+  every other iPhone (`toolbarVerticalEdge`, iOS 27.1). Sheets keep theirs
+  on top too.
+- **Never override a method in an extension of `UINavigationController`:** it
+  replaces UIKit's own. `SwipeBack` did that with `viewDidLayoutSubviews`,
+  and after opening the phone the bar on the side kept the closed phone's
+  width.
 - **The lock, sign-in and the AutoFill welcome** also go side by side:
   stacked, the keyboard left no room for the password. While the person types
   in sign-in, its button goes back into the form for the same reason.
 - **No `UIRequiresFullScreen`:** with it, iOS scales the app instead of
   giving it the whole inner display.
 
-| Open | Half open | Closed |
-|---|---|---|
-| ![The vault with an agent's request, and an item beside it](img/ios/duo-open.png) | ![The panes on each side of the fold](img/ios/duo-half-open.png) | ![The same item in one column](img/ios/duo-closed.png) |
+| Open | Half open |
+|---|---|
+| ![The vault with an agent's request, an item beside it, and the controls on the right](img/ios/duo-open.png) | ![The panes on each side of the fold](img/ios/duo-half-open.png) |
+
+| Closed | Closed, with an item |
+|---|---|
+| ![The vault, with the controls on the right](img/ios/duo-closed-vault.png) | ![The same item in one column, with back and Edit at the top of the strip](img/ios/duo-closed.png) |
 
 ### Large text
 

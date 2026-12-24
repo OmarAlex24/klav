@@ -66,7 +66,7 @@ struct HealthView: View {
                 }
             }
             .background(Palette.papel)
-            .toolbar(.hidden, for: .navigationBar)
+            .ownBar()
             .navigationDestination(for: String.self) { id in ItemView(id: id) }
         }
         .task(id: "\(model.generation)|\(reload)") { await load() }

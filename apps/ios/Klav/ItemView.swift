@@ -11,6 +11,7 @@ struct ItemView: View {
 
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.controlsOnSide) private var side
 
     @State private var detail: ItemDetail?
     /// Secret values the person chose to see, by field name.
@@ -35,7 +36,7 @@ struct ItemView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            bar
+            if !side { bar }
             ScrollView {
                 if let detail {
                     content(detail)
@@ -45,7 +46,17 @@ struct ItemView: View {
             }
         }
         .background(Palette.papel)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar {
+            if side {
+                if close == nil { SideBack(label: "Your vault") } else { SideGap() }
+                if canEdit {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        SideButton(icon: .pencil, label: "Edit") { editing = true }.disabled(detail == nil)
+                    }
+                }
+            }
+        }
+        .ownBar(side: side)
         .task(id: model.generation) { await load() }
         .task(id: detail?.info.expiresAtMs) { await watchExpiry() }
         .onChange(of: model.inForeground) { _, foreground in
@@ -71,6 +82,10 @@ struct ItemView: View {
 
     private var trashTitle: String { detail?.info.title ?? "" }
 
+    /// Not when read-only after the deletion (ADR 0037 D-C); an expired
+    /// item can only be extended or made permanent.
+    private var canEdit: Bool { !model.readOnly && !expired }
+
     private var bar: some View {
         HStack {
             if close == nil {
@@ -88,9 +103,7 @@ struct ItemView: View {
                 .buttonStyle(.plain)
             }
             Spacer()
-            // Read-only after the deletion (ADR 0037 D-C); an expired item
-            // can only be extended or made permanent.
-            if !model.readOnly, !expired {
+            if canEdit {
                 Button("Edit") { editing = true }
                     .buttonStyle(SecondaryButtonStyle(compact: true))
                     .disabled(detail == nil)
@@ -149,7 +162,8 @@ struct ItemView: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.top, 22)
+        // Without a bar above, its tile lines up with the vault's name.
+        .padding(.top, side ? 0 : 22)
         .padding(.bottom, 48)
     }
 

@@ -431,6 +431,11 @@ de la app. No hay otras variantes del logo.
   (copiar, cerrar, atrás, +, ✓, buscar, ajustes y los de los tipos), sin SF
   Symbols. El área
   que se toca mide 44 pt aunque el cuadro se vea de 36.
+- **iPhone Duo:** cerrado y abierto de lado, los botones de la barra van en
+  la franja de la derecha, en la barra vertical de iOS: sus cápsulas con los
+  íconos de Klav a 22 pt. Es el único vidrio de la app. Sin las cápsulas los
+  íconos quedaban sueltos y no se leían como grupos. «Editar» es ahí un
+  lápiz y «Bloquear» un candado.
 - **Ícono de la app:** la llave en pixel (celdas de 80 px) sobre la banda en
   dither de marino a cobalto, con píxel de 16 px en 1024. La variante oscura
   usa tinta → marino oscuro con la llave en `#C9CEFF`; la teñida, solo
