@@ -77,49 +77,43 @@ struct ActivityView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             if inSheet {
-                HStack {
-                    Title("Activity", size: 22)
-                    Spacer()
-                    Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
-                }
-                .padding(.horizontal, 20)
-                .frame(minHeight: 64)
-                .overlay(alignment: .bottom) { Rule() }
+                SheetScreen(title: "Activity", action: { dismiss() }) { log }
             } else {
-                BackBar(title: "Agents")
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if !inSheet {
-                        Title("Activity").padding(.bottom, 16)
-                    }
-                    chain
-                    filters.padding(.top, 18)
-                    if let problem { Notice(text: problem).padding(.top, 16) }
-                    if loaded && lines.isEmpty { empty.padding(.top, 28) }
-                    ActivityDays(lines: lines)
-                    if lines.count >= Int(ActivityFilter.limit) {
-                        Text("Showing the newest \(Int64(ActivityFilter.limit)). Narrow the filters, or use klav log in the terminal for the rest.")
-                            .font(.ui(13, relativeTo: .footnote)).foregroundStyle(Palette.gris)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 16)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-                .padding(.bottom, 40)
-            }
-            .scrollDismissesKeyboard(.immediately)
-            .refreshable {
-                await model.sync(force: true)
-                await load(debounce: false)
+                log.backBar("Agents")
             }
         }
-        .background(Palette.papel)
-        .ownBar()
         .task(id: Key(generation: model.generation, filter: filter)) { await load(debounce: !filter.text.isEmpty) }
+    }
+
+    private var log: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if !inSheet {
+                    Title("Activity").padding(.bottom, 16)
+                }
+                chain
+                filters.padding(.top, 18)
+                if let problem { Notice(text: problem).padding(.top, 16) }
+                if loaded && lines.isEmpty { empty.padding(.top, 28) }
+                ActivityDays(lines: lines)
+                if lines.count >= Int(ActivityFilter.limit) {
+                    Text("Showing the newest \(Int64(ActivityFilter.limit)). Narrow the filters, or use klav log in the terminal for the rest.")
+                        .font(.ui(13, relativeTo: .footnote)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 16)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 40)
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .refreshable {
+            await model.sync(force: true)
+            await load(debounce: false)
+        }
     }
 
     // MARK: The chain

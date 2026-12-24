@@ -129,7 +129,7 @@ struct HomeView: View {
             }
         }
         .sheet(item: $reviewing) { agent in
-            AgentReviewView<AppModel>(agent: agent).environmentObject(model)
+            AgentReviewSheet(agent: agent).environmentObject(model)
         }
         .sheet(isPresented: $importing) {
             ImportView().environmentObject(model)

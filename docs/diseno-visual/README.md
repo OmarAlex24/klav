@@ -435,7 +435,9 @@ de la app. No hay otras variantes del logo.
   la franja de la derecha, en la barra vertical de iOS: sus cápsulas con los
   íconos de Klav a 22 pt. Es el único vidrio de la app. Sin las cápsulas los
   íconos quedaban sueltos y no se leían como grupos. «Editar» es ahí un
-  lápiz y «Bloquear» un candado.
+  lápiz y «Bloquear» un candado. Con el teléfono cerrado, el botón que cierra
+  una hoja también va ahí, como una X; el título se queda arriba y su línea
+  termina donde termina el contenido.
 - **Ícono de la app:** la llave en pixel (celdas de 80 px) sobre la banda en
   dither de marino a cobalto, con píxel de 16 px en 1024. La variante oscura
   usa tinta → marino oscuro con la llave en `#C9CEFF`; la teñida, solo

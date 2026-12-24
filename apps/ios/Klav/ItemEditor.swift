@@ -66,17 +66,7 @@ struct ItemEditor: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Title(editing == nil ? "New item" : "Edit", size: 22)
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(SecondaryButtonStyle(compact: true))
-            }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 64)
-            .overlay(alignment: .bottom) { Rule() }
-
+        SheetScreen(title: editing == nil ? "New item" : "Edit", close: "Cancel", action: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if editing == nil {
@@ -148,7 +138,6 @@ struct ItemEditor: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .background(Palette.papel)
         .sheet(isPresented: Binding(get: { generatingFor != nil }, set: { if !$0 { generatingFor = nil } })) {
             GeneratorSheet(site: generatorSite) { password in
                 if let name = generatingFor {

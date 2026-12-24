@@ -201,8 +201,7 @@ struct SaveCodeView: View {
     @FocusState private var focus: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            bar
+        SheetScreen(title: "Save code", close: isDone ? "Done" : "Cancel", back: goesBack ? back : nil, action: close) {
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -221,7 +220,6 @@ struct SaveCodeView: View {
                 .onChange(of: step) { _, _ in scroller.scrollTo("top", anchor: .top) }
             }
         }
-        .background(Palette.papel)
         .tint(Palette.tinta)
         .toastHost(model)
         .task { await load() }
@@ -229,22 +227,14 @@ struct SaveCodeView: View {
 
     // MARK: Bar
 
-    private var bar: some View {
-        HStack(spacing: 8) {
-            if case .confirm = step { IconButton(icon: .back, label: "Back") { back() } }
-            if step == .new { IconButton(icon: .back, label: "Back") { back() } }
-            Title("Save code", size: 22)
-            Spacer()
-            if case .done = step {
-                Button("Done") { close() }.buttonStyle(SecondaryButtonStyle(compact: true))
-            } else {
-                Button("Cancel") { close() }.buttonStyle(SecondaryButtonStyle(compact: true))
-                    .accessibilityIdentifier("code-cancel")
-            }
-        }
-        .padding(.horizontal, 20)
-        .frame(minHeight: 64)
-        .overlay(alignment: .bottom) { Rule() }
+    private var isDone: Bool {
+        if case .done = step { return true }
+        return false
+    }
+
+    private var goesBack: Bool {
+        if case .confirm = step { return true }
+        return step == .new
     }
 
     private func back() {

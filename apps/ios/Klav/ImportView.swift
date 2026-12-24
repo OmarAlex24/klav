@@ -144,8 +144,7 @@ struct ImportView: View {
     @FocusState private var pasting: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            bar
+        SheetScreen(title: "Import", close: "Close", back: step != .sources && step != .done ? back : nil, action: leave) {
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -165,7 +164,6 @@ struct ImportView: View {
                 .onChange(of: step) { _, _ in scroller.scrollTo("top", anchor: .top) }
             }
         }
-        .background(Palette.papel)
         // Opened from iOS, it covers whatever showed the toasts.
         .toastHost(model, when: incoming)
         .task {
@@ -191,20 +189,6 @@ struct ImportView: View {
     }
 
     // MARK: Bar
-
-    private var bar: some View {
-        HStack(spacing: 8) {
-            if step != .sources && step != .done {
-                IconButton(icon: .back, label: "Back") { back() }
-            }
-            Title("Import", size: 22)
-            Spacer()
-            Button("Close") { leave() }.buttonStyle(SecondaryButtonStyle(compact: true))
-        }
-        .padding(.horizontal, 20)
-        .frame(minHeight: 64)
-        .overlay(alignment: .bottom) { Rule() }
-    }
 
     private func back() {
         problem = nil

@@ -24,24 +24,6 @@ extension AppModel: DeviceLinkHost {
     func deviceLinkProblem(_ error: Error) -> String { describe(error) }
 }
 
-/// A sheet's top bar: its title, and the button that closes it.
-private struct SheetBar: View {
-    let title: LocalizedStringKey
-    var close: LocalizedStringKey = "Cancel"
-    let action: () -> Void
-
-    var body: some View {
-        HStack {
-            Title(title, size: 22)
-            Spacer()
-            Button(close, action: action).buttonStyle(SecondaryButtonStyle(compact: true))
-        }
-        .padding(.horizontal, 20)
-        .frame(minHeight: 64)
-        .overlay(alignment: .bottom) { Rule() }
-    }
-}
-
 private func paragraph(_ key: LocalizedStringKey) -> some View {
     Text(key)
         .font(.ui(15, relativeTo: .subheadline))
@@ -153,8 +135,7 @@ struct SignInWithDeviceView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SheetBar(title: "Sign in with another device") { dismiss() }
+        SheetScreen(title: "Sign in with another device", close: "Cancel", action: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     content
@@ -165,14 +146,12 @@ struct SignInWithDeviceView: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .background(Palette.papel)
         .task {
             if let chosen = chosenServer, flow.step == .start { await flow.showCode(server: chosen) }
         }
         .onDisappear { flow.discard() }
         .sheet(isPresented: $scanning) {
-            VStack(spacing: 0) {
-                SheetBar(title: "Scan a code") { scanning = false }
+            SheetScreen(title: "Scan a code", close: "Cancel", action: { scanning = false }) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         paragraph("On the device that’s already signed in, choose Add a device › Show a code, then scan it here.")
@@ -185,7 +164,6 @@ struct SignInWithDeviceView: View {
                     .padding(20)
                 }
             }
-            .background(Palette.papel)
         }
     }
 
@@ -393,8 +371,7 @@ struct DevicesView: View {
     @State private var adding = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            SheetBar(title: "Devices", close: "Done") { dismiss() }
+        SheetScreen(title: "Devices", action: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let device = devices?.first(where: { $0.id == highlight }) {
@@ -425,7 +402,6 @@ struct DevicesView: View {
                 .padding(20)
             }
         }
-        .background(Palette.papel)
         .task { await load() }
         .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) {
             AddDeviceView(model: model).environmentObject(model)
@@ -468,8 +444,7 @@ struct AddDeviceView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SheetBar(title: "Add a device", close: isAdded ? "Done" : "Cancel") { dismiss() }
+        SheetScreen(title: "Add a device", close: isAdded ? "Done" : "Cancel", action: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let problem = flow.problem {
@@ -483,7 +458,6 @@ struct AddDeviceView: View {
                 decision(review)
             }
         }
-        .background(Palette.papel)
         .onDisappear { flow.stop() }
         .sheet(isPresented: $askPassword) {
             ConfirmPasswordSheet(title: "Add the device",

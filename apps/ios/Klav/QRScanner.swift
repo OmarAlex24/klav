@@ -141,15 +141,7 @@ struct QRScanSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Title("Scan the QR codes", size: 22)
-                Spacer()
-                Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
-            }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 64)
-            .overlay(alignment: .bottom) { Rule() }
+        SheetScreen(title: "Scan the QR codes", action: { dismiss() }) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Point the camera at each QR code on the other phone’s Transfer accounts screen. Klav adds every one it reads.")
                     .font(.ui(15)).foregroundStyle(Palette.gris)
@@ -169,8 +161,6 @@ struct QRScanSheet: View {
                 if let problem { Notice(text: problem) }
             }
             .padding(20)
-            Spacer(minLength: 0)
         }
-        .background(Palette.papel)
     }
 }
