@@ -432,6 +432,71 @@ final class KlavTests: XCTestCase {
         XCTAssertTrue(labels.contains("Edit"), "\(labels)")
     }
 
+    /// With its controls on the side, the item draws no bar of its own.
+    @MainActor
+    func testTheItemDrawsNoBarWithItsControlsOnTheSide() async throws {
+        for (side, bar) in [(false, true), (true, false)] {
+            let item = OpenItem(model: AppModel(), id: "i1", side: side, environment: nil).frame(height: 400)
+            let labels = try await hosted(item).map(\.label)
+            XCTAssertEqual(labels.contains("Your vault"), bar, "side \(side): \(labels)")
+            XCTAssertEqual(labels.contains("Edit"), bar, "side \(side): \(labels)")
+        }
+    }
+
+    /// iOS lays its bars out in this method. An extension of ours that
+    /// overrides it replaces UIKit's code: the open iPhone Duo then kept its
+    /// side bar where the closed phone's edge would be, over the item.
+    /// The class then lists the method twice.
+    func testUIKitLaysOutItsOwnBars() {
+        var count: UInt32 = 0
+        let methods = class_copyMethodList(UINavigationController.self, &count)
+        defer { free(methods) }
+        let layout = (0..<Int(count)).compactMap { methods?[$0] }
+            .filter { method_getName($0) == #selector(UIViewController.viewDidLayoutSubviews) }
+        XCTAssertLessThan(layout.count, 2)
+    }
+
+    /// Hiding iOS's back button turns its swipe back off: `ownBar` gives it
+    /// back, but only with a screen to go back to.
+    @MainActor
+    func testTheSwipeBackNeedsAScreenToGoBackTo() async throws {
+        struct Stack: View {
+            @State var path: [String]
+            var body: some View {
+                NavigationStack(path: $path) {
+                    Text(verbatim: "root").ownBar()
+                        .navigationDestination(for: String.self) { Text(verbatim: $0).ownBar() }
+                }
+            }
+        }
+        for (path, begins) in [([String](), false), (["item"], true)] {
+            let host = UIHostingController(rootView: Stack(path: path))
+            // In the app's scene: the screens only claim the swipe on show.
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            var stack: UINavigationController?
+            for _ in 0..<40 where stack?.interactivePopGestureRecognizer?.delegate?.gestureRecognizerShouldBegin == nil
+                || stack?.viewControllers.count != path.count + 1 {
+                try await Task.sleep(for: .milliseconds(50))
+                host.view.layoutIfNeeded()
+                stack = navigationController(under: host.view)
+            }
+            let pop = try XCTUnwrap(stack?.interactivePopGestureRecognizer)
+            XCTAssertEqual(stack?.viewControllers.count, path.count + 1)
+            XCTAssertTrue(pop.isEnabled)
+            XCTAssertEqual(pop.delegate?.gestureRecognizerShouldBegin?(pop), begins, "\(path)")
+        }
+    }
+
+    @MainActor
+    private func navigationController(under view: UIView) -> UINavigationController? {
+        (view.next as? UINavigationController)
+            ?? view.subviews.lazy.compactMap { self.navigationController(under: $0) }.first
+    }
+
     /// With accessibility text the field's name keeps the whole width (one
     /// line, never "Passwor" / "d") and «Show» and copy go under the value;
     /// at the usual sizes they stay beside it.

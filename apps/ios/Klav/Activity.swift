@@ -118,7 +118,7 @@ struct ActivityView: View {
             }
         }
         .background(Palette.papel)
-        .toolbar(.hidden, for: .navigationBar)
+        .ownBar()
         .task(id: Key(generation: model.generation, filter: filter)) { await load(debounce: !filter.text.isEmpty) }
     }
 

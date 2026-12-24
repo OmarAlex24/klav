@@ -28,6 +28,8 @@ struct ItemGroup: Identifiable {
 struct OpenItem: View {
     let model: AppModel
     let id: String
+    /// Its controls go in the strip on the side (`controlsOnSide`).
+    var side = false
     /// Set when the item is an environment, which has its own screen (ADR
     /// 0032 §6).
     let environment: ItemInfo?
@@ -44,6 +46,7 @@ struct OpenItem: View {
             }
         }
         .environmentObject(model)
+        .environment(\.controlsOnSide, side)
     }
 }
 
@@ -77,22 +80,28 @@ struct HomeView: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        WidthReader { wide, _ in
-            if wide {
-                TwoPanes(ratio: 0.43) {
-                    vault(chosen: path.last).overlay(alignment: .trailing) {
-                        Rectangle().fill(Palette.linea).frame(width: 1).ignoresSafeArea()
+        SideReader { side in
+            WidthReader { wide, _ in
+                // One stack for every pose, so iOS moves its bar instead of
+                // making another. Side by side, nothing is pushed.
+                NavigationStack(path: wide ? .constant([]) : $path) {
+                    Group {
+                        if wide {
+                            panes(side: side)
+                        } else {
+                            vault(chosen: nil, side: side)
+                        }
                     }
-                } trailing: {
-                    if let id = path.last {
-                        screen(id) { path = [] }.id(id)
-                    } else {
-                        NoItemChosen()
+                    .toolbar {
+                        if side {
+                            if !model.readOnly { newItem }
+                            appControls
+                        }
                     }
-                }
-            } else {
-                NavigationStack(path: $path) {
-                    vault(chosen: nil).navigationDestination(for: String.self) { id in screen(id) }
+                    .ownBar(side: side)
+                    .navigationDestination(for: String.self) { id in
+                        screen(id, side: side).toolbar { if side { appControls } }
+                    }
                 }
             }
         }
@@ -149,16 +158,33 @@ struct HomeView: View {
         }
     }
 
+    /// The vault and the open item, side by side.
+    private func panes(side: Bool) -> some View {
+        TwoPanes(ratio: 0.43) {
+            vault(chosen: path.last, side: side).overlay(alignment: .trailing) {
+                Rectangle().fill(Palette.linea).frame(width: 1).ignoresSafeArea()
+            }
+        } trailing: {
+            if let id = path.last {
+                screen(id, side: side) { path = [] }.id(id)
+            } else {
+                NoItemChosen(bar: !side)
+            }
+        }
+    }
+
     /// An item's screen, pushed over the vault or beside it.
-    private func screen(_ id: String, close: (() -> Void)? = nil) -> OpenItem {
-        OpenItem(model: model, id: id,
+    private func screen(_ id: String, side: Bool, close: (() -> Void)? = nil) -> OpenItem {
+        OpenItem(model: model, id: id, side: side,
                  environment: listed.first { $0.id == id && $0.kind == .environment }, close: close)
     }
 
     /// The vault. `chosen`: the item open beside it, marked in the list.
-    private func vault(chosen: String?) -> some View {
+    /// `side`: its buttons are in the strip on the side, so only the name
+    /// stays, and it scrolls away with the rest.
+    private func vault(chosen: String?, side: Bool) -> some View {
         VStack(spacing: 0) {
-            bar
+            if !side { bar }
             // ADR 0037 §7.6, D-C: fixed above the vault, which stays
             // readable.
             if model.readOnly { DeletedNotice() }
@@ -169,6 +195,7 @@ struct HomeView: View {
                     // changes height while scrolled through sends the
                     // stack into a layout loop at accessibility sizes.
                     VStack(alignment: .leading, spacing: 0) {
+                        if side { Wordmark().frame(minHeight: 44) }
                         // ADR 0037 §7.4: above the vault while pending.
                         DeletionBanner()
                         if model.readOnly { DeletedAccountCard() }
@@ -236,7 +263,30 @@ struct HomeView: View {
             }
         }
         .background(Palette.papel)
-        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var newItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            SideButton(icon: .plus, label: "New item") { creating = true }
+        }
+    }
+
+    /// The bar's other buttons, for the strip on the side. They stay there
+    /// with an item open, always in the same place.
+    @ToolbarContentBuilder
+    private var appControls: some ToolbarContent {
+        if !model.readOnly {
+            ToolbarItem(placement: .bottomBar) {
+                SideButton(icon: .robot, label: "Agents") { agents = true }
+            }
+        }
+        ToolbarItem(placement: .bottomBar) {
+            SideButton(icon: .gear, label: "Settings") { settings = true }
+        }
+        ToolbarItem(placement: .bottomBar) {
+            SideButton(icon: .lock, label: "Lock") { model.lock(byHand: true) }
+        }
+        .keptInView()
     }
 
     private var bar: some View {

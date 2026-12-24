@@ -67,7 +67,7 @@ struct GeneratorSheet: View {
                 }
             }
             .background(Palette.papel)
-            .toolbar(.hidden, for: .navigationBar)
+            .ownBar()
             .navigationDestination(isPresented: $showHistory) {
                 GeneratorHistoryView().environmentObject(model)
             }
@@ -327,7 +327,7 @@ struct GeneratorHistoryView: View {
             }
         }
         .background(Palette.papel)
-        .toolbar(.hidden, for: .navigationBar)
+        .ownBar()
         .task { await load() }
         .confirmationDialog(Text("Delete the generator history?"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Delete history", role: .destructive) { clear() }

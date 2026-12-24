@@ -114,7 +114,7 @@ struct AgentsView: View {
                 }
             }
             .background(Palette.papel)
-            .toolbar(.hidden, for: .navigationBar)
+            .ownBar()
             .navigationDestination(for: AgentsRoute.self) { route in
                 switch route {
                 case .agent(let id): AgentDetailView(agentId: id)
@@ -534,7 +534,7 @@ struct AgentDetailView: View {
             .refreshable { await load() }
         }
         .background(Palette.papel)
-        .toolbar(.hidden, for: .navigationBar)
+        .ownBar()
         .task(id: "\(agentId)|\(model.generation)|\(model.pauses.count)") { await load() }
         .sheet(isPresented: $revoking) {
             AgentRevokeSheet(agentId: agentId, name: item?.agent.name ?? "")
