@@ -460,6 +460,13 @@ struct SmallAction: View {
     }
 }
 
+extension EnvironmentValues {
+    /// On the iPhone Duo: the controls of this screen go in the strip on
+    /// the side, so it draws none of its own. The vault and `SideStack` set
+    /// it; never on the Mac.
+    @Entry var controlsOnSide = false
+}
+
 /// An action icon in a square with a line around it; the touch area is
 /// 44 pt even when the square is smaller.
 struct IconButton: View {

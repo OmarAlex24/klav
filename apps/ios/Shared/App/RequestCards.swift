@@ -523,6 +523,7 @@ enum AgentApproval {
 struct AgentReviewView<Model: RequestsModel>: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.controlsOnSide) private var side
     let agent: AgentItem
     /// Another agent of the account has this name (ADR 0033 E2.2).
     var warning: String? = nil
@@ -562,8 +563,10 @@ struct AgentReviewView<Model: RequestsModel>: View {
                 HStack(alignment: .center) {
                     AgentMark(text: "New agent")
                     Spacer()
-                    Button("Cancel") { dismiss() }
-                        .buttonStyle(SecondaryButtonStyle(compact: true))
+                    if !side {
+                        Button("Cancel") { dismiss() }
+                            .buttonStyle(SecondaryButtonStyle(compact: true))
+                    }
                 }
                 Title("\(agent.name) wants to join", size: 24)
                     .padding(.top, 14)

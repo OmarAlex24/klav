@@ -432,6 +432,26 @@ final class KlavTests: XCTestCase {
         XCTAssertTrue(labels.contains("Edit"), "\(labels)")
     }
 
+    /// A sheet's buttons are in its bar or in the strip, never in both.
+    @MainActor
+    func testASheetDrawsNoButtonsWithItsControlsOnTheSide() async throws {
+        for side in [false, true] {
+            let bar = SheetBar(title: "Import", close: "Close", back: {}, action: {})
+            let sheet = try await hosted(bar.environment(\.controlsOnSide, side)).map(\.label)
+            XCTAssertTrue(sheet.contains("Import"), "side \(side): \(sheet)")
+            XCTAssertEqual(sheet.contains("Close"), !side, "side \(side): \(sheet)")
+            XCTAssertEqual(sheet.contains("Back"), !side, "side \(side): \(sheet)")
+            let agent = AgentItem(id: "a1", name: "bot", note: nil, status: "pending",
+                                  pairingWords: "one two three four five six", createdAt: 0, expiresAt: 600_000, projects: [])
+            let review = AgentReviewView<AppModel>(agent: agent).environmentObject(AppModel())
+            let cancel = try await hosted(review.environment(\.controlsOnSide, side)).map(\.label)
+            XCTAssertEqual(cancel.contains("Cancel"), !side, "side \(side): \(cancel)")
+            let pushed = NavigationStack { Text(verbatim: "Log").backBar("Agents") }
+            let labels = try await hosted(pushed.environment(\.controlsOnSide, side)).map(\.label)
+            XCTAssertTrue(labels.contains("Log"), "side \(side): \(labels)")
+        }
+    }
+
     /// With its controls on the side, the item draws no bar of its own.
     @MainActor
     func testTheItemDrawsNoBarWithItsControlsOnTheSide() async throws {

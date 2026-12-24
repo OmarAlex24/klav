@@ -34,15 +34,7 @@ struct SettingsView: View {
     @State private var devices: DevicesRequest?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Title("Settings", size: 22)
-                Spacer()
-                Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
-            }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 64)
-            .overlay(alignment: .bottom) { Rule() }
+        SheetScreen(title: "Settings", action: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     section("Account") {
@@ -253,12 +245,11 @@ struct SettingsView: View {
                 .padding(.bottom, 40)
             }
         }
-        .background(Palette.papel)
         .sheet(isPresented: $generator) {
             GeneratorSheet(site: nil).environmentObject(model)
         }
         .sheet(isPresented: $generatorHistory) {
-            GeneratorHistoryView(back: "Settings").environmentObject(model)
+            SideStack { GeneratorHistoryView(back: "Settings") }.environmentObject(model)
         }
         .sheet(isPresented: $importing) {
             ImportView().environmentObject(model)
@@ -493,43 +484,38 @@ struct EmergencyKitSheet: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Title("Emergency kit", size: 22)
-                Spacer()
-                Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
-            }
-            if let text {
-                ScrollView {
-                    Text(verbatim: text)
-                        .font(.mono(13))
-                        .foregroundStyle(Palette.tinta)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .overlay(Rectangle().stroke(Palette.tinta, lineWidth: 1))
+        SheetScreen(title: "Emergency kit", action: { dismiss() }) {
+            VStack(alignment: .leading, spacing: 14) {
+                if let text {
+                    ScrollView {
+                        Text(verbatim: text)
+                            .font(.mono(13))
+                            .foregroundStyle(Palette.tinta)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .overlay(Rectangle().stroke(Palette.tinta, lineWidth: 1))
+                    }
+                    Button("Print") { print(text) }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .accessibilityIdentifier("kit-print")
+                } else {
+                    Text("Enter your master password to see the kit. It shows your Secret Key: keep it where only you can open it.")
+                        .font(.ui(15)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SecureField("Master password", text: $password, prompt: placeholder("Master password"))
+                        .textContentType(.password)
+                        .focused($focused)
+                        .submitLabel(.go)
+                        .onSubmit(submit)
+                        .inputBox(focused: focused)
+                    if let problem { Notice(text: problem) }
+                    Button(action: submit) { Text(busy ? "Checking…" : "Show the kit") }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .disabled(busy || password.isEmpty)
                 }
-                Button("Print") { print(text) }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .accessibilityIdentifier("kit-print")
-            } else {
-                Text("Enter your master password to see the kit. It shows your Secret Key: keep it where only you can open it.")
-                    .font(.ui(15)).foregroundStyle(Palette.gris)
-                    .fixedSize(horizontal: false, vertical: true)
-                SecureField("Master password", text: $password, prompt: placeholder("Master password"))
-                    .textContentType(.password)
-                    .focused($focused)
-                    .submitLabel(.go)
-                    .onSubmit(submit)
-                    .inputBox(focused: focused)
-                if let problem { Notice(text: problem) }
-                Button(action: submit) { Text(busy ? "Checking…" : "Show the kit") }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .disabled(busy || password.isEmpty)
             }
+            .padding(20)
         }
-        .padding(24)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Palette.papel)
         .onAppear { focused = true }
         .onDisappear { text = nil }
     }
@@ -581,38 +567,33 @@ struct MoveServerSheet: View {
     enum Field: Hashable { case server, password }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Title("Use another server", size: 22)
-                Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
+        SheetScreen(title: "Use another server", close: "Cancel", action: { dismiss() }) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Now on \(serverName(server: current)). The new server must already have this account, with the same data.")
+                    .font(.ui(15)).foregroundStyle(Palette.gris)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("Server", text: $server, prompt: placeholder("https://klav.your-domain.com"))
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focus, equals: .server)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .password }
+                    .inputBox(focused: focus == .server)
+                SecureField("Master password", text: $password, prompt: placeholder("Master password"))
+                    .textContentType(.password)
+                    .focused($focus, equals: .password)
+                    .submitLabel(.go)
+                    .onSubmit(submit)
+                    .inputBox(focused: focus == .password)
+                if let problem { Notice(text: problem) }
+                Button(action: submit) { Text(busy ? "Signing in there…" : "Switch server") }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(busy || password.isEmpty || server.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            Text("Now on \(serverName(server: current)). The new server must already have this account, with the same data.")
-                .font(.ui(15)).foregroundStyle(Palette.gris)
-                .fixedSize(horizontal: false, vertical: true)
-            TextField("Server", text: $server, prompt: placeholder("https://klav.your-domain.com"))
-                .keyboardType(.URL)
-                .textContentType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .focused($focus, equals: .server)
-                .submitLabel(.next)
-                .onSubmit { focus = .password }
-                .inputBox(focused: focus == .server)
-            SecureField("Master password", text: $password, prompt: placeholder("Master password"))
-                .textContentType(.password)
-                .focused($focus, equals: .password)
-                .submitLabel(.go)
-                .onSubmit(submit)
-                .inputBox(focused: focus == .password)
-            if let problem { Notice(text: problem) }
-            Button(action: submit) { Text(busy ? "Signing in there…" : "Switch server") }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(busy || password.isEmpty || server.trimmingCharacters(in: .whitespaces).isEmpty)
+            .padding(20)
         }
-        .padding(24)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Palette.papel)
         .onAppear { focus = .server }
     }
 

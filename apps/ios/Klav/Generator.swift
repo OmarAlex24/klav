@@ -28,46 +28,34 @@ struct GeneratorSheet: View {
     @State private var started = false
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack {
-                    Title("Password generator", size: 22)
-                    Spacer()
-                    Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
-                }
-                .padding(.horizontal, 20)
-                .frame(minHeight: 64)
-                .overlay(alignment: .bottom) { Rule() }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        kinds
-                        valueRow
-                        if let generated { strength(generated) }
-                        if let note = generated.flatMap({ GeneratorWords.rulesNote($0, kind: kind, site: site) }) {
-                            Text(note)
-                                .font(.ui(13, relativeTo: .footnote))
-                                .foregroundStyle(Palette.gris)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        options
-                        if let problem { Notice(text: problem) }
-                        if onUse != nil {
-                            Button("Use this password") { use() }
-                                .buttonStyle(PrimaryButtonStyle())
-                                .disabled(generated == nil)
-                        }
-                        Toggle(isOn: Binding(get: { defaultKind == kind.key }, set: { defaultKind = $0 ? kind.key : "smart" })) {
-                            Text("Use as default for suggestions").font(.ui(15)).foregroundStyle(Palette.tinta)
-                        }
-                        .toggleStyle(SquareToggleStyle())
-                        Button("Generator history") { showHistory = true }
-                            .buttonStyle(LinkButtonStyle())
+        SheetScreen(title: "Password generator", action: { dismiss() }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    kinds
+                    valueRow
+                    if let generated { strength(generated) }
+                    if let note = generated.flatMap({ GeneratorWords.rulesNote($0, kind: kind, site: site) }) {
+                        Text(note)
+                            .font(.ui(13, relativeTo: .footnote))
+                            .foregroundStyle(Palette.gris)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(20)
+                    options
+                    if let problem { Notice(text: problem) }
+                    if onUse != nil {
+                        Button("Use this password") { use() }
+                            .buttonStyle(PrimaryButtonStyle())
+                            .disabled(generated == nil)
+                    }
+                    Toggle(isOn: Binding(get: { defaultKind == kind.key }, set: { defaultKind = $0 ? kind.key : "smart" })) {
+                        Text("Use as default for suggestions").font(.ui(15)).foregroundStyle(Palette.tinta)
+                    }
+                    .toggleStyle(SquareToggleStyle())
+                    Button("Generator history") { showHistory = true }
+                        .buttonStyle(LinkButtonStyle())
                 }
+                .padding(20)
             }
-            .background(Palette.papel)
-            .ownBar()
             .navigationDestination(isPresented: $showHistory) {
                 GeneratorHistoryView().environmentObject(model)
             }
@@ -268,7 +256,6 @@ struct GeneratorSheet: View {
 /// (ADR 0037 §3, Q2 of the re-review).
 struct GeneratorHistoryView: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
     /// Where the back button goes.
     var back: LocalizedStringKey = "Password generator"
     @State private var entries: [GeneratedEntryInfo]?
@@ -276,58 +263,37 @@ struct GeneratorHistoryView: View {
     @State private var confirmClear = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button {
-                    dismiss()
-                } label: {
-                    HStack(spacing: 4) {
-                        IconView(icon: .back)
-                        Text(back).font(.ui(15))
-                    }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Title("Generator history", size: 28).padding(.bottom, 6)
+                Text("Every password Klav generated, for a year")
+                    .font(.ui(14, relativeTo: .subheadline))
                     .foregroundStyle(Palette.gris)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Spacer()
-            }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 56)
-            .overlay(alignment: .bottom) { Rule() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Title("Generator history", size: 28).padding(.bottom, 6)
-                    Text("Every password Klav generated, for a year")
-                        .font(.ui(14, relativeTo: .subheadline))
-                        .foregroundStyle(Palette.gris)
-                        .padding(.bottom, 18)
-                    if let problem { Notice(text: problem).padding(.bottom, 12) }
-                    if let entries {
-                        if entries.isEmpty {
-                            Text("Klav hasn’t generated any password yet.")
-                                .font(.ui(15))
-                                .foregroundStyle(Palette.gris)
-                        } else {
-                            FieldBlock {
-                                ForEach(Array(entries.enumerated()), id: \.element.createdAt) { index, entry in
-                                    if index > 0 { Rule() }
-                                    row(entry, position: index + 1, count: entries.count)
-                                }
+                    .padding(.bottom, 18)
+                if let problem { Notice(text: problem).padding(.bottom, 12) }
+                if let entries {
+                    if entries.isEmpty {
+                        Text("Klav hasn’t generated any password yet.")
+                            .font(.ui(15))
+                            .foregroundStyle(Palette.gris)
+                    } else {
+                        FieldBlock {
+                            ForEach(Array(entries.enumerated()), id: \.element.createdAt) { index, entry in
+                                if index > 0 { Rule() }
+                                row(entry, position: index + 1, count: entries.count)
                             }
-                            if !model.readOnly {
-                                Button("Delete history") { confirmClear = true }
-                                    .buttonStyle(SecondaryButtonStyle(compact: true, danger: true))
-                                    .padding(.top, 20)
-                            }
+                        }
+                        if !model.readOnly {
+                            Button("Delete history") { confirmClear = true }
+                                .buttonStyle(SecondaryButtonStyle(compact: true, danger: true))
+                                .padding(.top, 20)
                         }
                     }
                 }
-                .padding(20)
             }
+            .padding(20)
         }
-        .background(Palette.papel)
-        .ownBar()
+        .backBar(back)
         .task { await load() }
         .confirmationDialog(Text("Delete the generator history?"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Delete history", role: .destructive) { clear() }

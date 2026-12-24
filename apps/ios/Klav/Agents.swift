@@ -75,46 +75,34 @@ struct AgentsView: View {
     @State private var reviewing: AgentItem?
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack {
-                    Title("Agents", size: 22)
-                    Spacer()
-                    Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
+        SheetScreen(title: "Agents", action: { dismiss() }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    PauseCard()
+                    activityLink.padding(.top, 18)
+                    Rule()
+                    if model.agentList.isEmpty { empty.padding(.top, 28) }
+                    group("Waiting for you", waiting)
+                    group("With access", active)
+                    group("Denied or revoked", others)
+                    BridgesSection()
+                    if !model.agentList.isEmpty {
+                        Text("To change what an agent can do, or to revoke it: klav agent approve and klav agent revoke in the terminal.")
+                            .font(.ui(13, relativeTo: .footnote)).foregroundStyle(Palette.gris)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .padding(.top, 16)
+                    }
                 }
                 .padding(.horizontal, 20)
-                .frame(minHeight: 64)
-                .overlay(alignment: .bottom) { Rule() }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        PauseCard()
-                        activityLink.padding(.top, 18)
-                        Rule()
-                        if model.agentList.isEmpty { empty.padding(.top, 28) }
-                        group("Waiting for you", waiting)
-                        group("With access", active)
-                        group("Denied or revoked", others)
-                        BridgesSection()
-                        if !model.agentList.isEmpty {
-                            Text("To change what an agent can do, or to revoke it: klav agent approve and klav agent revoke in the terminal.")
-                                .font(.ui(13, relativeTo: .footnote)).foregroundStyle(Palette.gris)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                                .padding(.top, 16)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 20)
-                    .padding(.bottom, 40)
-                }
-                .refreshable {
-                    await model.sync(force: true)
-                    await model.loadRequests()
-                    await model.loadBridges()
-                }
+                .padding(.top, 20)
+                .padding(.bottom, 40)
             }
-            .background(Palette.papel)
-            .ownBar()
+            .refreshable {
+                await model.sync(force: true)
+                await model.loadRequests()
+                await model.loadBridges()
+            }
             .navigationDestination(for: AgentsRoute.self) { route in
                 switch route {
                 case .agent(let id): AgentDetailView(agentId: id)
@@ -127,7 +115,7 @@ struct AgentsView: View {
             await model.loadBridges()
         }
         .sheet(item: $reviewing) { agent in
-            AgentReviewView<AppModel>(agent: agent).environmentObject(model)
+            AgentReviewSheet(agent: agent).environmentObject(model)
         }
     }
 
@@ -505,36 +493,32 @@ struct AgentDetailView: View {
     private var item: DevAgentInfo? { model.agentList.first { $0.agent.id == agentId } }
 
     var body: some View {
-        VStack(spacing: 0) {
-            BackBar(title: "Agents")
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let item { header(item) }
-                    if let problem { Notice(text: problem).padding(.top, 16) }
-                    SectionLabel("Activity").padding(.top, 28)
-                    if loaded && lines.isEmpty {
-                        Text("Nothing in the log yet")
-                            .font(.ui(14, relativeTo: .subheadline)).foregroundStyle(Palette.gris)
-                            .padding(.top, 12)
-                    }
-                    ActivityDays(lines: lines)
-                    if lines.count >= Int(Self.limit) {
-                        // No filters here: the rest are in the terminal.
-                        Text("Showing the newest \(Int64(Self.limit)). For the rest: klav log --agent in the terminal.")
-                            .font(.ui(13, relativeTo: .footnote)).foregroundStyle(Palette.gris)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                            .padding(.top, 16)
-                    }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let item { header(item) }
+                if let problem { Notice(text: problem).padding(.top, 16) }
+                SectionLabel("Activity").padding(.top, 28)
+                if loaded && lines.isEmpty {
+                    Text("Nothing in the log yet")
+                        .font(.ui(14, relativeTo: .subheadline)).foregroundStyle(Palette.gris)
+                        .padding(.top, 12)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-                .padding(.bottom, 40)
+                ActivityDays(lines: lines)
+                if lines.count >= Int(Self.limit) {
+                    // No filters here: the rest are in the terminal.
+                    Text("Showing the newest \(Int64(Self.limit)). For the rest: klav log --agent in the terminal.")
+                        .font(.ui(13, relativeTo: .footnote)).foregroundStyle(Palette.gris)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .padding(.top, 16)
+                }
             }
-            .refreshable { await load() }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 40)
         }
-        .background(Palette.papel)
-        .ownBar()
+        .refreshable { await load() }
+        .backBar("Agents")
         .task(id: "\(agentId)|\(model.generation)|\(model.pauses.count)") { await load() }
         .sheet(isPresented: $revoking) {
             AgentRevokeSheet(agentId: agentId, name: item?.agent.name ?? "")
@@ -616,6 +600,19 @@ struct AgentDetailView: View {
             problem = describe(error)
         }
         loaded = true
+    }
+}
+
+/// The review of a new agent, which the Mac shares: «Cancel» goes in the
+/// strip on the side where there is one.
+struct AgentReviewSheet: View {
+    let agent: AgentItem
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        SideStack {
+            AgentReviewView<AppModel>(agent: agent).sideControls(close: ("Cancel", { dismiss() }))
+        }
     }
 }
 

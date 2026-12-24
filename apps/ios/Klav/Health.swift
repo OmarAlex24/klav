@@ -23,50 +23,38 @@ struct HealthView: View {
     @State private var reload = 0
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack {
-                    Title("Vault health", size: 22)
-                    Spacer()
-                    Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle(compact: true))
-                }
-                .padding(.horizontal, 20)
-                .frame(minHeight: 64)
-                .overlay(alignment: .bottom) { Rule() }
-                ScrollViewReader { scroller in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(progress, id: \.taskId) { p in
-                                FixProgressCard(progress: p).padding(.top, 16)
-                            }
-                            if let problem {
-                                Notice(text: problem).padding(.top, 16)
-                            }
-                            if let offer {
-                                OfferCard<AppModel>(offer: offer, pick: { agent in Task { await showOffer(agent) } },
-                                          done: offered, cancel: { self.offer = nil })
-                                    .padding(.top, 16)
-                                    .id("offer")
-                            } else if let report {
-                                HealthSections(report: report, breachCheck: breachCheck,
-                                               fix: { Task { await showOffer(nil) } },
-                                               setBreach: setBreach)
-                            } else if problem == nil {
-                                Text("Checking your passwords…")
-                                    .font(.ui(15)).foregroundStyle(Palette.gris)
-                                    .padding(.top, 24)
-                            }
+        SheetScreen(title: "Vault health", action: { dismiss() }) {
+            ScrollViewReader { scroller in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(progress, id: \.taskId) { p in
+                            FixProgressCard(progress: p).padding(.top, 16)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 40)
+                        if let problem {
+                            Notice(text: problem).padding(.top, 16)
+                        }
+                        if let offer {
+                            OfferCard<AppModel>(offer: offer, pick: { agent in Task { await showOffer(agent) } },
+                                      done: offered, cancel: { self.offer = nil })
+                                .padding(.top, 16)
+                                .id("offer")
+                        } else if let report {
+                            HealthSections(report: report, breachCheck: breachCheck,
+                                           fix: { Task { await showOffer(nil) } },
+                                           setBreach: setBreach)
+                        } else if problem == nil {
+                            Text("Checking your passwords…")
+                                .font(.ui(15)).foregroundStyle(Palette.gris)
+                                .padding(.top, 24)
+                        }
                     }
-                    .onChange(of: offer) { _, now in
-                        if now != nil { withAnimation { scroller.scrollTo("offer", anchor: .top) } }
-                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 40)
+                }
+                .onChange(of: offer) { _, now in
+                    if now != nil { withAnimation { scroller.scrollTo("offer", anchor: .top) } }
                 }
             }
-            .background(Palette.papel)
-            .ownBar()
             .navigationDestination(for: String.self) { id in ItemView(id: id) }
         }
         .task(id: "\(model.generation)|\(reload)") { await load() }

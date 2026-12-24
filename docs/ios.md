@@ -137,8 +137,14 @@ the app keeps its single column.
   same place. It is iOS's own bar (`toolbar`), so iOS moves it out of the way
   of a Live Activity and puts what doesn't fit in a "…" menu, Lock last. Open
   upright there is no strip, and the screens draw their bar on top as on
-  every other iPhone (`toolbarVerticalEdge`, iOS 27.1). Sheets keep theirs
-  on top too.
+  every other iPhone (`toolbarVerticalEdge`, iOS 27.1).
+- **A sheet's close button goes there too, with the phone closed**
+  (`SheetScreen`): an X, below back when a step has one. Its title stays on
+  top. Open, iOS shows a sheet as a card in the middle that doesn't reach the
+  strip, so its bar stays on top. A pushed screen uses `backBar`, and both go
+  in a `SideStack`, which has the same structure in every pose: folding the
+  phone keeps what is typed. Dialogs that end in their own "Cancel", such as
+  deleting the account, have no bar.
 - **Never override a method in an extension of `UINavigationController`:** it
   replaces UIKit's own. `SwipeBack` did that with `viewDidLayoutSubviews`,
   and after opening the phone the bar on the side kept the closed phone's
@@ -153,9 +159,9 @@ the app keeps its single column.
 |---|---|
 | ![The vault with an agent's request, an item beside it, and the controls on the right](img/ios/duo-open.png) | ![The panes on each side of the fold](img/ios/duo-half-open.png) |
 
-| Closed | Closed, with an item |
-|---|---|
-| ![The vault, with the controls on the right](img/ios/duo-closed-vault.png) | ![The same item in one column, with back and Edit at the top of the strip](img/ios/duo-closed.png) |
+| Closed | Closed, with an item | Closed, Settings |
+|---|---|---|
+| ![The vault, with the controls on the right](img/ios/duo-closed-vault.png) | ![The same item in one column, with back and Edit at the top of the strip](img/ios/duo-closed.png) | ![Settings, with the X that closes it in the strip](img/ios/duo-closed-sheet.png) |
 
 ### Large text
 
