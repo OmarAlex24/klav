@@ -334,6 +334,9 @@ pub fn site_relation(host: String, urls: Vec<String>) -> Option<SiteRelation> {
 #[derive(uniffi::Object)]
 pub struct KlavCore {
     home: Home,
+    /// Multi-thread: its worker moves the network, so a call may wait for
+    /// the vault inside `block_on` ([`Session`]'s `read_session`). Nothing
+    /// spawned on it may wait for the vault.
     runtime: tokio::runtime::Runtime,
     /// The unlocked account, shared by the calls that use it ([`Session`]).
     /// Held only for an instant: a call clones the session out for its
@@ -1248,7 +1251,13 @@ impl KlavCore {
     /// Nothing is read or unlocked yet.
     #[uniffi::constructor]
     pub fn new(home_dir: String) -> KlavResult<Arc<Self>> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        // The network has a thread of its own. On a current-thread runtime
+        // one of the calls in flight drives it for all of them, and a list
+        // that then waits for the vault stops the answer of the very call
+        // that holds it: neither ever ends (ADR 0066, 2026-12-23).
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("klav-network")
             .enable_all()
             .build()
             .map_err(|e| KlavError::invalid(format!("cannot start the runtime: {e}")))?;
