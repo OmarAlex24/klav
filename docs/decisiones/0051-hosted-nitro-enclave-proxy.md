@@ -139,7 +139,7 @@ The parent can't attribute traffic to an account (it sees only SNI and bytes), s
 
 | Quota | Default | On excess |
 |---|---|---|
-| Live sandboxes | 50 | `klav_rate_limited` on `klav sandbox start` |
+| Live sandboxes | 100 | `klav_rate_limited` on `klav sandbox start` |
 | Requests per minute | 300 (60 per sandbox stays, ADR 0036 §8) | `429 klav_rate_limited` with `retry_after` |
 | Request body | 32 MiB | `413`, `klav_upstream_blocked` |
 | Egress bytes per day | 2 GiB up + down | `429` until the window rolls |
@@ -150,6 +150,8 @@ The parent can't attribute traffic to an account (it sees only SNI and bytes), s
 Fairness: one tokio task budget and a byte-based scheduler per account, so a stream-heavy tenant can't starve others. The signed host lists already stop it being an open proxy; quotas bound the bill and Klav's egress reputation. A global ceiling per instance protects the instance itself; the NLB and parent apply per-IP connection limits before any byte reaches the enclave.
 
 **Note (2026-12-03):** the hosted beta defaults were raised from `live_sandboxes` 10 to 50, `requests_per_minute` 120 to 300, and WebSocket `tunnels` 16 to 32. The 50-live ceiling matches the issuer limit the apps can sign (1–50), so Klav Cloud does not silently block an issuer authorized for 40–50 live sandboxes. An account over its live-sandbox quota still answers `429 klav_rate_limited`, but with its own message naming the account cap and directing the caller to stop a sandbox, distinct from transient request contention.
+
+**Note (2026-12-24):** `live_sandboxes` goes from 50 to 100, together with the most an issuer can be signed for (`MAX_LIVE_SANDBOXES`, 1–100). On 2026-12-25 UTC, an account with 49 of 50 live sandboxes, all claimed, had 74 starts refused in under 20 minutes. 100 is also the most sandboxes one heartbeat names (`MAX_HEARTBEAT_SANDBOXES`), so a device still sees each one's state; going past it needs a new heartbeat format. The account's cap counts every issuer, so an account with several issuers of 50 or fewer may reach 100 as soon as the enclave is updated, with nothing new to sign. The other quotas don't change: 100 sandboxes share the same 300 requests per minute, 24 SSE streams and 32 tunnels. **Order of the rollout:** builds up to 0.17.6 refuse a whole proxy grant with an issuer above 50, so the server, the enclave (§6 of the runbook) and every device of the account are updated before anyone signs one. `klav proxy issuer add` and the Mac app refuse to sign the first one without the person's word that they are (`--every-device-is-updated`).
 
 **Note (2026-12-16):** [ADR 0063](0063-hosted-traffic-policy.md) lets the operator set the egress row per account in `klav-server`'s private configuration (`KLAV_HOSTED_PROXY_DAILY_TRAFFIC`: a number of bytes, or an explicit `unlimited`), sent only to that account's hosted agent in `GET /v1/agent/me`. Without an entry, or with anything the enclave can't read, the default stays. Every other quota in this table stays as it is, and an unlimited account is still counted.
 

@@ -1719,7 +1719,7 @@ pub(crate) struct ProxyIssuerAddArgs {
     /// Longest a sandbox it starts may live (`8h`, `90m`; at most 24h).
     #[arg(long = "max-ttl", value_name = "DURATION", value_parser = parse_duration)]
     pub(crate) max_ttl: Option<std::time::Duration>,
-    /// Most of its sandboxes alive at once (default 3).
+    /// Most of its sandboxes alive at once (default 3, at most 100).
     #[arg(long = "max-live", value_name = "N")]
     pub(crate) max_live: Option<u32>,
     /// Make each `inject` of this agent ask you first (recommended: an
@@ -1741,7 +1741,8 @@ pub(crate) struct ProxyIssuerAddArgs {
     #[arg(long, value_name = "WORDS")]
     pub(crate) words: Option<String>,
     /// Every device and klav-proxy runs a Klav with sandbox issuers: needed
-    /// for the account's first issuer, which older ones cannot read.
+    /// for the account's first issuer, which older ones cannot read, and
+    /// for the first one with more than 50 live sandboxes.
     #[arg(long = "every-device-is-updated")]
     pub(crate) every_device_updated: bool,
     #[command(flatten)]

@@ -3170,7 +3170,7 @@ klav proxy local init --email CORREO [--server URL] [--json]
   alcanza), y el del proxy, que lista al emisor con sus perfiles
   (`--profile`, de 1 a 6, de los que el proxy ya tiene), cuánto puede durar
   cada sandbox (`--max-ttl`, de 5 min a 24 h, 8 h si falta) y cuántos puede
-  tener vivos (`--max-live`, de 1 a 50, 3 si falta). Pide Touch ID; el
+  tener vivos (`--max-live`, de 1 a 100, 3 si falta). Pide Touch ID; el
   diálogo dice todo eso, nada recortado salvo los nombres de los agentes.
   - Un emisor **pendiente** se aprueba aquí, sin proyectos: un emisor no
     necesita llaves. El diálogo muestra sus 6 palabras, como con el proxy;

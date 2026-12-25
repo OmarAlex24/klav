@@ -3422,7 +3422,7 @@ mod tests {
             address: &address,
             profiles: &profiles,
             max_ttl_secs: 23 * 3600 + 59 * 60,
-            max_live: 50,
+            max_live: klav_proto::agent::MAX_LIVE_SANDBOXES,
             words: Some(&words),
             inject_ask: true,
             first_on_account: true,
@@ -3439,7 +3439,7 @@ mod tests {
         }
         assert_eq!(
             (en.chars().count(), es.chars().count()),
-            (830, 868),
+            (831, 869),
             "the longest dialog"
         );
     }

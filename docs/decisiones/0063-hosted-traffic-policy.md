@@ -110,7 +110,8 @@ new counters, as it does today. The check before each call and each new
 Postgres session stays where it is. Reading the usage (§4) also rolls the
 window when 24 hours have passed, so it never reports yesterday's bytes.
 
-These quotas stay, for every account, unlimited or not: 50 live sandboxes,
+These quotas stay, for every account, unlimited or not: 50 live sandboxes
+(100 since 2026-12-24, ADR 0051 §3.3),
 300 requests per minute, 32 MiB request bodies, 24 SSE streams of at most
 1 hour each, 32 WebSocket tunnels, 64 upstream calls at once with a 5 s
 queue, 64 MiB of request bodies in memory, 4 private bridges, the

@@ -19,7 +19,8 @@ use klav_proto::Blob;
 use klav_proto::agent::{
     AgentStatus, DEFAULT_LIVE_SANDBOXES, DEFAULT_SANDBOX_TTL_SECS, GRANT_PAYLOAD_VERSION,
     GRANT_PAYLOAD_VERSION_SANDBOXES, GrantPayload, IssuerGrant, MAX_LIVE_SANDBOXES,
-    MAX_SANDBOX_TTL_SECS, MIN_SANDBOX_TTL_SECS, SandboxIssuer, SandboxProxy,
+    MAX_SANDBOX_TTL_SECS, MIN_SANDBOX_TTL_SECS, OLDER_MAX_LIVE_SANDBOXES, SandboxIssuer,
+    SandboxProxy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,10 @@ use crate::session::Unlocked;
 /// its first `v: 3` grant (`klav proxy issuer add`), shown before it and
 /// in the refusal without `--every-device-is-updated`.
 pub const OLDER_CLIENTS_ISSUERS: &str = "The first sandbox issuer changes the credential proxy's grant to a format older versions cannot read: a klav-proxy older than this one stops serving every credential until it is updated; an agent made an issuer gets a grant in that format too, so with an older Klav it can no longer read its own grant and its `run`, `inject` and MCP stop; devices with a Klav from before sandboxes can no longer list agents (CLI, klavd, and the request lists of the iPhone and Mac apps), and their `klav log verify` fails on the new grant. This lasts: `issuer remove` and revoking the agents do not undo it, since the issuer's grant keeps its new format, the server keeps revoked agents' grants and the log keeps every grant. Devices do not report their Klav version, so nothing can check this for you: update klav-proxy and Klav on every device (apps, CLI and klavd) first";
+
+/// What the person is told before the account's first issuer with more live
+/// sandboxes than older builds take ([`OLDER_MAX_LIVE_SANDBOXES`]).
+pub const OLDER_CLIENTS_LIVE_LIMIT: &str = "An issuer with more than 50 live sandboxes gives the credential proxy's grant a limit older versions refuse, and they refuse the whole grant: a proxy older than this one, Klav Cloud's included, stops serving every credential until it is updated, and devices with an older Klav can no longer list agents (CLI, klavd, and the request lists of the iPhone and Mac apps). Setting the issuer back to 50 or fewer undoes it. Devices do not report their Klav version, so nothing can check this for you: update the proxy and Klav on every device (apps, CLI and klavd) first";
 
 /// Most profiles one issuer may be given: the confirmation shows each.
 /// The format refuses more (`GrantPayload::check_format`).
@@ -129,6 +134,11 @@ pub struct IssuerChangeView {
     /// ([`crate::proxy_admin::OLDER_CLIENTS_SANDBOX_REQUESTS`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox_secret_requests_first: bool,
+    /// The proxy's grant gets its first issuer with more live sandboxes
+    /// than older builds take: it needs the person's word that every device
+    /// and the proxy are updated ([`OLDER_CLIENTS_LIVE_LIMIT`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live_limit_first: bool,
 }
 
 /// A checked issuer change, ready to sign.
@@ -161,12 +171,19 @@ impl PreparedIssuerChange {
         &self.view
     }
 
-    /// Refuses the account's first `v: 3` grant unless every device was
-    /// updated (`--every-device-is-updated`), saying what breaks.
+    /// Refuses a change older builds cannot read (the account's first
+    /// `v: 3` grant, its first issuer over [`OLDER_MAX_LIVE_SANDBOXES`], the
+    /// first opt-in to secret requests) unless every device was updated
+    /// (`--every-device-is-updated`), saying what breaks.
     pub fn require_updated_devices(&self, every_device_updated: bool) -> ClientResult<()> {
         if self.view.first_on_account && !every_device_updated {
             return Err(ClientError::Invalid(format!(
                 "this is the account's first sandbox issuer. {OLDER_CLIENTS_ISSUERS}, then run it again with --every-device-is-updated"
+            )));
+        }
+        if self.view.live_limit_first && !every_device_updated {
+            return Err(ClientError::Invalid(format!(
+                "{OLDER_CLIENTS_LIVE_LIMIT}, then run it again with --every-device-is-updated"
             )));
         }
         if self.view.sandbox_secret_requests_first && !every_device_updated {
@@ -374,7 +391,15 @@ impl Unlocked {
             )));
         }
         let first_on_account = !self.any_sandbox_grant().await?;
+        let live_limit_first = max_live > OLDER_MAX_LIVE_SANDBOXES
+            && proxy_payload
+                .issuers
+                .iter()
+                .all(|i| i.max_live <= OLDER_MAX_LIVE_SANDBOXES);
         let mut warnings = Vec::new();
+        if live_limit_first {
+            warnings.push(OLDER_CLIENTS_LIVE_LIMIT.to_owned());
+        }
         let (turns_on, requests_first) = if secret_requests && !kept {
             self.sandbox_requests_switch(&proxy_payload, &mut warnings)
                 .await?
@@ -435,6 +460,7 @@ impl Unlocked {
             secret_requests_changes: secret_requests != kept,
             turns_sandbox_secret_requests_on: turns_on,
             sandbox_secret_requests_first: requests_first,
+            live_limit_first,
         };
         Ok(PreparedIssuerChange {
             view,
@@ -564,6 +590,7 @@ impl Unlocked {
             secret_requests_changes: true,
             turns_sandbox_secret_requests_on: turns_on,
             sandbox_secret_requests_first: first,
+            live_limit_first: false,
         };
         Ok(PreparedIssuerChange {
             view,
@@ -694,6 +721,7 @@ impl Unlocked {
             secret_requests_changes: false,
             turns_sandbox_secret_requests_on: false,
             sandbox_secret_requests_first: false,
+            live_limit_first: false,
         };
         Ok(PreparedIssuerChange {
             view,

@@ -146,7 +146,10 @@ struct IssuerTarget: Equatable {
 struct IssuerDraft: Equatable {
     static let profileLimit = 6
     static let ttlRange: ClosedRange<UInt64> = 300...86_400
-    static let liveRange: ClosedRange<UInt32> = 1...50
+    static let liveRange: ClosedRange<UInt32> = 1...100
+    /// The most that versions up to 0.17.6 take: they refuse the whole
+    /// grant of a proxy with an issuer above it.
+    static let olderLiveLimit: UInt32 = 50
 
     var profiles: Set<String>
     var maxTtlSecs: UInt64
@@ -175,6 +178,11 @@ struct IssuerDraft: Equatable {
         let hours = maxTtlSecs / 3_600
         let ttl = maxTtlSecs % 3_600 == 0 ? "\(hours) h" : "\((maxTtlSecs + 59) / 60) min"
         return String(localized: "Up to \(Int64(maxLive)) at once, each for at most \(ttl)")
+    }
+
+    /// Whether a change takes an issuer past what older versions accept.
+    static func raisesPastOlder(from current: UInt32?, to next: UInt32) -> Bool {
+        next > olderLiveLimit && (current ?? 0) <= olderLiveLimit
     }
 
     static func new(url: String) -> IssuerDraft {
@@ -216,7 +224,7 @@ struct IssuerDraft: Equatable {
             return String(localized: "Sandbox lifetime must be between 5 minutes and 24 hours.")
         }
         if !Self.liveRange.contains(maxLive) {
-            return String(localized: "Live sandboxes must be between 1 and 50.")
+            return String(localized: "Live sandboxes must be between 1 and 100.")
         }
         return Self.addressProblem(url)
     }
@@ -480,7 +488,7 @@ struct IssuerProfilesSheet: View {
                 Stepper(value: Binding(get: { Int(draft.maxLive) }, set: {
                     draft.maxLive = UInt32(clamping: $0)
                     preview = nil
-                }), in: 1...50) {
+                }), in: Int(IssuerDraft.liveRange.lowerBound)...Int(IssuerDraft.liveRange.upperBound)) {
                     Text(verbatim: String(localized: "Up to \(Int64(draft.maxLive)) live sandboxes"))
                         .font(.ui(12)).foregroundStyle(Palette.tinta)
                 }
@@ -562,9 +570,15 @@ struct IssuerProfilesSheet: View {
     }
 
     private func canApply(_ shown: ProxyIssuerPreviewInfo) -> Bool {
-        !busy && (!shown.firstOnAccount || everyDeviceUpdated)
+        !busy && ((!shown.firstOnAccount && !raisesPastOlder(shown)) || everyDeviceUpdated)
             && (!shown.pending || (shown.pairingWords.split(separator: " ").count == 6 && wordsMatch))
             && selectionMatches(shown)
+    }
+
+    /// Older versions refuse this limit, so `klavd` asks for the person's
+    /// word that everything is updated. The preview's warning says why.
+    private func raisesPastOlder(_ shown: ProxyIssuerPreviewInfo) -> Bool {
+        IssuerDraft.raisesPastOlder(from: row?.maxLive, to: shown.maxLive)
     }
 
     private func selectionMatches(_ shown: ProxyIssuerPreviewInfo) -> Bool {
@@ -606,6 +620,13 @@ struct IssuerProfilesSheet: View {
                          label: String(localized: "Every device and klav-proxy runs a Klav with sandbox issuers"),
                          action: { everyDeviceUpdated.toggle() }) {
                     Text("Every device and klav-proxy runs a Klav with sandbox issuers")
+                        .font(.ui(13, .medium)).foregroundStyle(Palette.tinta)
+                }
+            } else if raisesPastOlder(shown) {
+                CheckRow(state: everyDeviceUpdated ? .on : .off,
+                         label: String(localized: "Every device and proxy is updated"),
+                         action: { everyDeviceUpdated.toggle() }) {
+                    Text("Every device and proxy is updated")
                         .font(.ui(13, .medium)).foregroundStyle(Palette.tinta)
                 }
             }
