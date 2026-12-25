@@ -330,6 +330,20 @@ pub fn site_relation(host: String, urls: Vec<String>) -> Option<SiteRelation> {
     site::host_relation(&host, &urls).and_then(SiteRelation::of)
 }
 
+/// [`KlavCore`]'s multi-thread runtime. `Runtime::block_on` compiles each
+/// future once per kind of scheduler, which added 2 MB to the Mac app
+/// (docs/macos.md §7). A multi-thread runtime's handle waits the same way and
+/// compiles it once; a current-thread one must not use this, because its
+/// handle doesn't drive the network.
+struct NetworkRuntime(tokio::runtime::Runtime);
+
+impl NetworkRuntime {
+    #[track_caller]
+    fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+        self.0.handle().block_on(future)
+    }
+}
+
 /// The account in one home directory, locked or unlocked.
 #[derive(uniffi::Object)]
 pub struct KlavCore {
@@ -337,7 +351,7 @@ pub struct KlavCore {
     /// Multi-thread: its worker moves the network, so a call may wait for
     /// the vault inside `block_on` ([`Session`]'s `read_session`). Nothing
     /// spawned on it may wait for the vault.
-    runtime: tokio::runtime::Runtime,
+    runtime: NetworkRuntime,
     /// The unlocked account, shared by the calls that use it ([`Session`]).
     /// Held only for an instant: a call clones the session out for its
     /// duration (network included), so `status()` and `lock()` never wait
@@ -1263,7 +1277,7 @@ impl KlavCore {
             .map_err(|e| KlavError::invalid(format!("cannot start the runtime: {e}")))?;
         Ok(Arc::new(Self {
             home: Home::at(home_dir),
-            runtime,
+            runtime: NetworkRuntime(runtime),
             unlocked: Mutex::new(None),
             queue: hold::Queue::default(),
             opening: Mutex::new(Opening::default()),
