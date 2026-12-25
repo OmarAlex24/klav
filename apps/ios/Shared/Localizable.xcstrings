@@ -12958,12 +12958,12 @@
         }
       }
     },
-    "Live sandboxes must be between 1 and 50.": {
+    "Live sandboxes must be between 1 and 100.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Los sandboxes vivos deben estar entre 1 y 50."
+            "value": "Los sandboxes vivos deben estar entre 1 y 100."
           }
         }
       }

@@ -900,8 +900,16 @@ final class AgentGrantsTests: XCTestCase {
         draft.maxTtlSecs = 86_400
         draft.maxLive = 0
         XCTAssertNotNil(draft.validationProblem)
-        draft.maxLive = 50
+        draft.maxLive = 100
         XCTAssertNil(draft.validationProblem)
+        draft.maxLive = 101
+        XCTAssertNotNil(draft.validationProblem)
+        // Only the step past what older versions take asks for the word that
+        // everything is updated.
+        XCTAssertTrue(IssuerDraft.raisesPastOlder(from: 50, to: 51))
+        XCTAssertTrue(IssuerDraft.raisesPastOlder(from: nil, to: 100))
+        XCTAssertFalse(IssuerDraft.raisesPastOlder(from: 3, to: 50))
+        XCTAssertFalse(IssuerDraft.raisesPastOlder(from: 60, to: 100))
 
         let es = try XCTUnwrap(Bundle(for: MacModel.self).path(forResource: "es", ofType: "lproj").flatMap(Bundle.init(path:)))
         XCTAssertEqual(es.localizedString(forKey: "Manage sandbox profiles…", value: "∅", table: nil),

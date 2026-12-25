@@ -789,6 +789,12 @@ async fn issuer_add(ctx: &mut Ctx, args: ProxyIssuerAddArgs) -> CliResult<()> {
             "this is the account's first sandbox issuer: update every device and klav-proxy first (see the warning above), then run it again with --every-device-is-updated{words}",
         )));
     }
+    if preview.live_limit_first && !args.every_device_updated {
+        return Err(usage(format!(
+            "this is the account's first issuer with more than {} live sandboxes: update every device and the credential proxy first (see the warning above), then run it again with --every-device-is-updated",
+            klav_proto::agent::OLDER_MAX_LIVE_SANDBOXES
+        )));
+    }
     if preview.sandbox_secret_requests_first && !args.every_device_updated {
         return Err(usage(
             "this lets sandboxes ask you for secrets for the first time: update every device and klav-proxy first (see the warning above), then run it again with --every-device-is-updated",

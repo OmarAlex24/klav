@@ -4,7 +4,7 @@
 //!
 //! | Quota | Where | On excess |
 //! |---|---|---|
-//! | Live sandboxes (50) | [`crate::proxy::ProxyState::with_account_live_cap`] | `429 klav_rate_limited` on start |
+//! | Live sandboxes (100) | [`crate::proxy::ProxyState::with_account_live_cap`] | `429 klav_rate_limited` on start |
 //! | Requests per minute (300) | [`enforce`] | `429 klav_rate_limited` with `retry_after` |
 //! | Request body (32 MiB) | [`enforce`] by `Content-Length`; the state's body limit for one sent in chunks | `413 klav_upstream_blocked` |
 //! | Egress bytes per day (10 GiB in the beta, up and down; ADR 0058 §4), or the operator's limit for the account, `unlimited` included (ADR 0063) | [`enforce`] | `429 klav_rate_limited` on a call or a new Postgres session until the day rolls; an unlimited account is still counted |
@@ -89,7 +89,7 @@ pub struct QuotaLimits {
 impl Default for QuotaLimits {
     fn default() -> Self {
         Self {
-            live_sandboxes: 50,
+            live_sandboxes: klav_proto::agent::MAX_LIVE_SANDBOXES as usize,
             requests_per_minute: 300,
             max_body: 32 * 1024 * 1024,
             // The invite-only beta's ceilings (ADR 0058 §4, Q12 (a)).
@@ -538,7 +538,9 @@ mod tests {
     #[test]
     fn the_hosted_defaults_match_the_beta_ceilings() {
         let defaults = QuotaLimits::default();
-        assert_eq!(defaults.live_sandboxes, 50);
+        // An issuer signed for the most it may have is never stopped short
+        // by the account's own cap.
+        assert_eq!(defaults.live_sandboxes, 100);
         assert_eq!(defaults.requests_per_minute, 300);
         assert_eq!(defaults.tunnels, 32);
     }

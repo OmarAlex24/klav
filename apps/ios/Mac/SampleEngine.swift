@@ -3834,8 +3834,8 @@ extension SampleEngine {
             guard (300...86_400).contains(spec.maxTtlSecs ?? 28_800) else {
                 throw KlavError.Invalid(message: "--max-ttl must be between 5 minutes and 24 hours")
             }
-            guard (1...50).contains(spec.maxLive ?? 3) else {
-                throw KlavError.Invalid(message: "--max-live must be between 1 and 50")
+            guard (1...100).contains(spec.maxLive ?? 3) else {
+                throw KlavError.Invalid(message: "--max-live must be between 1 and 100")
             }
             guard spec.url.hasPrefix("tls://"), spec.url.count > 6 else {
                 throw KlavError.Invalid(message: "--url: give where a sandbox reaches the proxy: tls://host:port")

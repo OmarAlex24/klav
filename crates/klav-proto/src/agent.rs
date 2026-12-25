@@ -391,8 +391,15 @@ pub const MAX_SANDBOX_TTL_SECS: u64 = 24 * 60 * 60;
 pub const MIN_SANDBOX_TTL_SECS: u64 = 5 * 60;
 /// TTL of a sandbox started without `--ttl`, capped by the issuer's limit.
 pub const DEFAULT_SANDBOX_TTL_SECS: u64 = 8 * 60 * 60;
-/// Most live sandboxes an issuer may be allowed.
-pub const MAX_LIVE_SANDBOXES: u32 = 50;
+/// Most live sandboxes an issuer may be allowed: as many as one heartbeat
+/// names ([`crate::sandbox::MAX_HEARTBEAT_SANDBOXES`]), so the person's
+/// devices can always see each one's state.
+pub const MAX_LIVE_SANDBOXES: u32 = 100;
+/// [`MAX_LIVE_SANDBOXES`] of the builds up to 0.17.6. They refuse a whole
+/// proxy grant with an issuer above it ([`GrantPayload::check_format`]), so
+/// a client signs the first one only once every device and the proxy are
+/// updated (ADR 0051 §3.3, note of 2026-12-24).
+pub const OLDER_MAX_LIVE_SANDBOXES: u32 = 50;
 /// Live sandboxes of an issuer added without `--max-live`.
 pub const DEFAULT_LIVE_SANDBOXES: u32 = 3;
 /// Most profiles one issuer may be given: the person's confirmation shows
@@ -4259,6 +4266,28 @@ mod tests {
             p.agent_id = own.agent_id;
         }
         assert!(own.check_format().is_err());
+    }
+
+    /// An issuer may have 1 to 100 live sandboxes, and never more than one
+    /// heartbeat can name: a device would not see the rest.
+    #[test]
+    fn an_issuer_has_at_most_as_many_live_sandboxes_as_a_heartbeat_names() {
+        assert_eq!(
+            usize::try_from(MAX_LIVE_SANDBOXES).expect("fits"),
+            crate::sandbox::MAX_HEARTBEAT_SANDBOXES
+        );
+        let [mut proxy, _, _] =
+            <[GrantPayload; 3]>::try_from(sandbox_vectors()).expect("three cases");
+        for (max_live, valid) in [
+            (0, false),
+            (1, true),
+            (OLDER_MAX_LIVE_SANDBOXES + 1, true),
+            (MAX_LIVE_SANDBOXES, true),
+            (MAX_LIVE_SANDBOXES + 1, false),
+        ] {
+            proxy.issuers[0].max_live = max_live;
+            assert_eq!(proxy.check_format().is_ok(), valid, "{max_live}");
+        }
     }
 
     /// ADR 0053 §9, Q3 (a): the issuer opt-in is a `v: 6` grant, only with

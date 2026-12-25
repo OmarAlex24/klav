@@ -9,7 +9,7 @@ mod common;
 
 use common::ServerProcess;
 use klav_client::agents::GrantRequest;
-use klav_client::issuers::{IssuerSpec, OLDER_CLIENTS_ISSUERS};
+use klav_client::issuers::{IssuerSpec, OLDER_CLIENTS_ISSUERS, OLDER_CLIENTS_LIVE_LIMIT};
 use klav_client::proxy_admin::{PairingCheck, ProxyCredentialSpec};
 use klav_client::{ClientError, Home, ItemLocation, SignupRequest, Unlocked, signup};
 use klav_core::crypto::kdf::MasterPassword;
@@ -711,6 +711,63 @@ async fn every_new_issuer_is_warned_about_older_klav_and_inject() {
         "{:?}",
         view.warnings
     );
+}
+
+/// Builds up to 0.17.6 refuse a whole proxy grant with an issuer above 50
+/// live sandboxes: the first one needs the person's word that everything is
+/// updated, and later changes of it don't ask again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_issuer_above_50_live_sandboxes_needs_every_device_updated() {
+    let server = ServerProcess::start(900);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut ana, proxy) = with_proxy(&server, &dir).await;
+    register(&server, &dir, "t3-code").await;
+    let with_live = |max_live| IssuerSpec {
+        max_live: Some(max_live),
+        ..issuer(&["northflank"])
+    };
+
+    // (limit, the account's first issuer, asks about the limit)
+    for (max_live, first, asks) in [(50, true, false), (51, false, true), (100, false, false)] {
+        let prepared = ana
+            .prepare_issuer_add("t3-code", &with_live(max_live), PairingCheck::InPrompt)
+            .await
+            .expect("prepare");
+        let view = prepared.view();
+        assert_eq!(
+            (view.max_live, view.first_on_account, view.live_limit_first),
+            (max_live, first, asks)
+        );
+        assert_eq!(
+            view.warnings.iter().any(|w| w == OLDER_CLIENTS_LIVE_LIMIT),
+            asks,
+            "{max_live}"
+        );
+        match prepared.require_updated_devices(false) {
+            Ok(()) => assert!(!first && !asks, "{max_live}"),
+            Err(e) => {
+                assert!(first || asks, "{max_live}: {e}");
+                assert!(e.to_string().contains("--every-device-is-updated"), "{e}");
+            }
+        }
+        prepared.require_updated_devices(true).expect("ack");
+        assert!(
+            ana.commit_issuer_change(prepared)
+                .await
+                .expect("add")
+                .complete()
+        );
+    }
+    // The proxy opens what was signed.
+    let session = Session::open(proxy).await.expect("the proxy opens it");
+    assert_eq!(session.grant().payload.issuers[0].max_live, 100);
+
+    let err = ana
+        .prepare_issuer_add("t3-code", &with_live(101), PairingCheck::InPrompt)
+        .await
+        .err()
+        .expect("over the most");
+    assert!(err.to_string().contains("between 1 and 100"), "{err}");
 }
 
 /// The proxy's reports of a sandbox's life, written by the real server,

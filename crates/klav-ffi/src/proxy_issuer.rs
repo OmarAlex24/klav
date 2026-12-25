@@ -337,6 +337,7 @@ mod tests {
             secret_requests_changes: false,
             turns_sandbox_secret_requests_on: false,
             sandbox_secret_requests_first: false,
+            live_limit_first: false,
         };
         let info = preview_info(&view);
         assert_eq!(info.issuer_id, issuer.to_string());
