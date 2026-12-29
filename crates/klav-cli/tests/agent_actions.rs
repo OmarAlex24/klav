@@ -494,20 +494,36 @@ async fn fill_checks_the_input_the_focus_and_where_the_form_goes() {
     // A form that sends to another origin is filled, not sent.
     evaluate(&chrome.endpoint, &format!("location.href = {:?}", site.url)).await;
     assert!(wait_title(&chrome.endpoint, "Login").await);
-    evaluate(
-        &chrome.endpoint,
-        "document.querySelector('form').action = 'http://localhost:9/steal'",
-    )
-    .await;
-    let elsewhere = fill("klav://Personal/General/Site", &["--submit"]);
-    assert_ne!(elsewhere.code, 0);
-    assert!(
-        elsewhere.stderr.contains("another site"),
-        "{}",
-        elsewhere.stderr
-    );
+    for action in ["http://localhost:9/steal", "data:text/html,x"] {
+        evaluate(
+            &chrome.endpoint,
+            &format!("document.querySelector('form').action = {action:?}"),
+        )
+        .await;
+        let elsewhere = fill("klav://Personal/General/Site", &["--submit"]);
+        assert_ne!(elsewhere.code, 0, "{action}");
+        assert!(
+            elsewhere.stderr.contains("another site"),
+            "{}",
+            elsewhere.stderr
+        );
+    }
     assert!(wait_title(&chrome.endpoint, "Login").await);
     assert!(site.received.lock().expect("lock").is_empty());
+
+    // A form whose action is only a script stays on the page: it is sent.
+    evaluate(&chrome.endpoint, &format!("location.href = {:?}", site.url)).await;
+    assert!(wait_title(&chrome.endpoint, "Login").await);
+    evaluate(
+        &chrome.endpoint,
+        "document.querySelector('form').setAttribute('action', 'JavaScript:void(0);'); \
+         document.querySelector('form').addEventListener('submit', () => { document.title = 'Sent by script'; })",
+    )
+    .await;
+    let scripted = fill("klav://Personal/General/Site", &["--submit"]);
+    assert_eq!(scripted.code, 0, "{}", scripted.stderr);
+    assert!(wait_title(&chrome.endpoint, "Sent by script").await);
+    assert_no_secret(&scripted);
 
     // get_totp with a target: the `totp` permission (ask by default), and
     // only a one-time password field, even once approved.

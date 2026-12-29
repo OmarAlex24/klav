@@ -85,6 +85,22 @@ describe("submitScope", () => {
     expect(submitScope(form)).toBe(false);
     expect(sent).toBe(1);
   });
+
+  it("sends a form whose action is only a script", () => {
+    const form = byId("login") as unknown as HTMLFormElement;
+    let sent = 0;
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      sent += 1;
+    });
+    form.setAttribute("action", "JavaScript:void(0);");
+    expect(submitScope(form)).toBe(true);
+    expect(sent).toBe(1);
+    // Another address without an origin of its own is still another site.
+    form.setAttribute("action", "data:text/html,x");
+    expect(submitScope(form)).toBe(false);
+    expect(sent).toBe(1);
+  });
 });
 
 describe("originOf", () => {
