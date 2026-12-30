@@ -154,13 +154,14 @@ fn the_mcp_server_hands_actions_not_values() {
     }
     // Every tool takes a reason, except reading the agent's own tasks
     // (ADR 0021 §7: `get_task(task_id)`, `list_tasks()`) or its own secret
-    // request (ADR 0046: `get_secret_request(request_id)`).
+    // request (ADR 0046: `get_secret_request(request_id)`), and ending a
+    // task, whose reason is obvious.
     assert!(
         tools
             .iter()
             .filter(|t| !matches!(
                 t["name"].as_str(),
-                Some("get_task" | "list_tasks" | "get_secret_request")
+                Some("get_task" | "list_tasks" | "get_secret_request" | "end_task")
             ))
             .all(|t| {
                 t["inputSchema"]["required"]

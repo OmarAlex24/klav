@@ -393,7 +393,7 @@ fn sandbox_error(e: SandboxError) -> CliError {
                 .to_owned(),
         ),
         SandboxError::ProxyUnreachable => Some(
-            "Check that `klav-proxy serve` runs on this machine and on this port (`--proxy-port`). If it does not, tell the person; do not retry in a loop."
+            "An agent sees only the sandboxes it started: if another agent on this device starts them (`klav agent status` lists the agents here), pass it with `--agent <name>`. Otherwise check that `klav-proxy serve` runs on this machine and on this port (`--proxy-port`). If it does not, tell the person; do not retry in a loop."
                 .to_owned(),
         ),
         SandboxError::Refused { next, .. } => Some(shown(next)),

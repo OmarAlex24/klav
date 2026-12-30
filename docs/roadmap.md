@@ -752,6 +752,12 @@ Omar lo pidió el 2026-12-16: tráfico diario sin límite solo para su cuenta, l
 - [x] Apps de Mac e iPhone: el consumo del día y el aviso en la fila de Klav Cloud Sentinel
 - [x] Activarlo en `api.klav.dev` para la cuenta de Omar (paso de quien opera el servidor, tras el despliegue del servidor y del enclave)
 
+### Que a los agentes les cueste menos usar Klav (pedido de Omar del 2026-12-30)
+
+Omar pidió revisar los chats recientes donde se usó Klav, ver dónde tropezaron los agentes y corregirlo, y que un agente pueda pedir permisos que él apruebe desde el iPhone.
+
+- [x] Tropiezos reales de los últimos 21 días, cada uno con su prueba: el agente se elige solo según el programa que corre el comando, una referencia sin campo usa el secreto principal del elemento, un proyecto o un campo que no se encuentra dice cuáles sí hay y qué hacer, `list` vale por `ls`, `end_task` no exige motivo y crear en el único proyecto compartido no pide nombrarlo
+
 ### Agentes personales en la nube (idea de Omar, sin ADR)
 Omar lo pidió el 2026-11-06: que los agentes personales como Muse (Meta), Grok Bot (xAI) y Dots (OpenAI) usen las contraseñas de la persona sin ver los valores. Los tres corren en una computadora en la nube de su proveedor (Muse en la «Muse Secure VM» de Meta, cada Dot en la suya y los Grok Bots en una compartida), y hoy Klav solo habla con los agentes por la CLI y `klav mcp` locales. Falta diseñar la pieza que los conecte. La página de `klav.dev` los lista en «También en camino», sin fecha. No cambia la fase en curso.
 - [ ] ADR que conecte a los agentes personales en la nube (Muse, Grok Bot, Dots) con Klav sin que vean los valores

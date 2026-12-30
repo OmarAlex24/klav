@@ -21,6 +21,7 @@ use klav_core::crypto::sign::{SIGNATURE_LEN, Signature};
 use klav_core::crypto::wrap::{unwrap_attachment_key, unwrap_item_key};
 use klav_core::ids::{ApprovalId, AttachmentId, ItemId, ProjectId, TaskId, VaultId};
 use klav_core::model::item::{FieldKind, FieldValue, ItemKind, Overview};
+use klav_core::model::reference::{Level, ReferenceError};
 use klav_core::model::{
     Catalog, Item, Named, Reference, SealedItem, SecretValue, check_server_expiry, is_expired,
     open_item, open_overview, open_project_meta, resolve_field,
@@ -627,7 +628,9 @@ impl Session {
         } else {
             (Reference::parse(&full)?, true)
         };
-        let resolved = parsed.resolve(self)?;
+        let resolved = parsed
+            .resolve(self)
+            .map_err(|e| self.explain_reference(&parsed, e))?;
         let field = has_field.then(|| match &resolved.field {
             klav_core::model::Selector::Name(n) => n.clone(),
             klav_core::model::Selector::Id(id) => id.to_string(),
@@ -643,6 +646,76 @@ impl Session {
             }
         }
         Ok((resolved.item, field))
+    }
+
+    /// The projects of this agent's grant, as `Vault/Project`, sorted.
+    pub fn granted_projects(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .grant
+            .keys
+            .values()
+            .map(|g| format!("{}/{}", g.labels.vault, g.labels.project))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// What a reference that names nothing here means for the agent, and
+    /// what to do next. A project outside the grant and one that does not
+    /// exist look the same from here (the agent is never told which), so
+    /// the message says both instead of letting it guess.
+    fn explain_reference(&self, reference: &Reference, e: ReferenceError) -> ClientError {
+        match e {
+            ReferenceError::NotFound(Level::Vault | Level::Project) => {
+                let wanted = format!(
+                    "{}/{}",
+                    selector_text(&reference.vault),
+                    selector_text(&reference.project)
+                );
+                let shared = self.granted_projects();
+                ClientError::NotFound(format!(
+                    "project {wanted:?}: it is not shared with this agent, or it does not exist. Shared with this agent: {}. The item may be in one of those: look for it with search_items (`klav agent search`) and use the exact reference it returns. If you do need {wanted:?}, tell the person: they choose the projects of an agent in Klav's Mac app, in Agents › Change permissions",
+                    if shared.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        shared.join(", ")
+                    }
+                ))
+            }
+            ReferenceError::NotFound(Level::Item) => ClientError::NotFound(format!(
+                "item {:?} in {}/{}: look for it with search_items (`klav agent search`) and use the exact reference it returns; if it is not in Klav, ask for it with request_secret",
+                selector_text(&reference.item),
+                selector_text(&reference.vault),
+                selector_text(&reference.project),
+            )),
+            other => other.into(),
+        }
+    }
+
+    /// The field a reference without one means: the item type's main
+    /// secret (`api_key` of an API key, `password` of a login…).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Invalid`] when the type has no single main secret,
+    /// with the fields it can have.
+    pub(crate) fn main_field(&self, reference: &str, item: ItemId) -> ClientResult<String> {
+        let kind = self.item_info(item)?.kind;
+        if let Some(field) = klav_core::model::item::main_secret_field(kind) {
+            return Ok(field.to_owned());
+        }
+        let fields: Vec<&str> = klav_core::model::item::template(kind)
+            .iter()
+            .map(|(name, _, _)| *name)
+            .collect();
+        Err(ClientError::Invalid(format!(
+            "{reference} names an item, not a field, and this type has no single main secret: add the field ({})",
+            if fields.is_empty() {
+                "get_item lists its fields; ask the person if unsure".to_owned()
+            } else {
+                fields.join(", ")
+            }
+        )))
     }
 
     /// Asks to use `item` for `permission`: checks the policy here, then on
@@ -1613,7 +1686,7 @@ pub fn field_value(item: &Item, field: &str) -> ClientResult<(FieldKind, SecretV
         Ok(id) => klav_core::model::Selector::Id(id),
         Err(_) => klav_core::model::Selector::Name(field.to_owned()),
     };
-    let f = resolve_field(item, &selector)?;
+    let f = find_field(item, &selector)?;
     let value = match f.value() {
         FieldValue::Plain(s) => SecretValue::new(s.clone()),
         FieldValue::Secret(s) => s.clone(),
@@ -1643,7 +1716,7 @@ pub fn field_bytes(
             "an OAuth item is never injected: only its OAuth proxy profile may use it (a rotating refresh token must not split-brain)".into(),
         ));
     }
-    let f = resolve_field(item, &selector)?;
+    let f = find_field(item, &selector)?;
     if f.kind() == FieldKind::Totp {
         return Err(ClientError::Denied(format!(
             "field {field:?} is a one-time password seed: it is never injected. Ask for the current code with get_totp (or `klav agent totp`), which goes through the `totp` permission"
@@ -1696,6 +1769,42 @@ fn ciphertext_bound(size: u64) -> u64 {
     (HEADER_LEN as u64)
         .saturating_add(size)
         .saturating_add(chunks.saturating_mul(TAG_LEN as u64))
+}
+
+/// A reference's segment as the agent wrote it.
+fn selector_text<I: std::fmt::Display>(selector: &klav_core::model::Selector<I>) -> String {
+    match selector {
+        klav_core::model::Selector::Name(n) => n.clone(),
+        klav_core::model::Selector::Id(id) => id.to_string(),
+    }
+}
+
+/// `resolve_field`, naming the fields the item does have (names are never
+/// secret: `get_item` shows them) when `field` is not one of them.
+fn find_field<'a>(
+    item: &'a Item,
+    selector: &klav_core::model::Selector<klav_core::ids::FieldId>,
+) -> ClientResult<&'a klav_core::model::Field> {
+    resolve_field(item, selector).map_err(|e| match e {
+        ReferenceError::NotFound(Level::Field) => {
+            let names: Vec<&str> = item
+                .fields()
+                .iter()
+                .filter(|f| !f.is_empty())
+                .map(klav_core::model::Field::name)
+                .collect();
+            ClientError::NotFound(format!(
+                "field {:?}: this item has {}",
+                selector_text(selector),
+                if names.is_empty() {
+                    "no fields with a value".to_owned()
+                } else {
+                    names.join(", ")
+                }
+            ))
+        }
+        other => other.into(),
+    })
 }
 
 /// A reference segment for a name.

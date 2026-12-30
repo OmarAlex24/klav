@@ -194,7 +194,33 @@ pub fn list(home: &Home) -> Vec<String> {
     names
 }
 
-/// The agent to use: `wanted`, else `$KLAV_AGENT`, else the only one.
+/// Variables an agent program sets for the commands it runs, and the name
+/// `klav client connect` registers that program with.
+const HOST_MARKS: [(&str, &str); 4] = [
+    ("CLAUDECODE", "claude-code"),
+    ("CODEX_THREAD_ID", "codex"),
+    ("CODEX_CI", "codex"),
+    ("CURSOR_AGENT", "cursor"),
+];
+
+/// The registered agent of the program running this command, by the marks
+/// `is_set` finds. `None` when no program is recognized, when it is not
+/// registered, or when two are (one started the other): never a guess.
+fn host_agent(names: &[String], is_set: impl Fn(&str) -> bool) -> Option<String> {
+    let mut found: Vec<&str> = HOST_MARKS
+        .iter()
+        .filter(|(mark, _)| is_set(mark))
+        .map(|(_, name)| *name)
+        .collect();
+    found.dedup();
+    match found.as_slice() {
+        [one] => names.iter().find(|n| n == one).cloned(),
+        _ => None,
+    }
+}
+
+/// The agent to use: `wanted`, else `$KLAV_AGENT`, else the only one, else
+/// the one of the agent program running this command ([`HOST_MARKS`]).
 pub fn pick(home: &Home, wanted: Option<&str>) -> ClientResult<String> {
     if let Some(name) = wanted
         .map(str::to_owned)
@@ -208,10 +234,15 @@ pub fn pick(home: &Home, wanted: Option<&str>) -> ClientResult<String> {
         [] => Err(ClientError::NotFound(
             "an agent on this device; run `klav agent register` first".into(),
         )),
-        many => Err(ClientError::Ambiguous(format!(
-            "several agents on this device ({}); choose one with --agent or {AGENT_ENV}",
-            many.join(", ")
-        ))),
+        many => host_agent(many, |mark| {
+            std::env::var_os(mark).is_some_and(|v| !v.is_empty())
+        })
+        .ok_or_else(|| {
+            ClientError::Ambiguous(format!(
+                "several agents on this device ({}); choose one with --agent or {AGENT_ENV}",
+                many.join(", ")
+            ))
+        }),
     }
 }
 

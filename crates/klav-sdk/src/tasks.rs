@@ -356,13 +356,9 @@ impl Session {
         crate::text::check_declared("reason", &spec.reason)?;
         let mut access = Vec::with_capacity(spec.access.len());
         for asked in &spec.access {
-            let (item, field) = self.locate(&asked.reference, scope)?;
-            if field.is_some() {
-                return Err(ClientError::Invalid(format!(
-                    "{}: a task asks for items, not fields",
-                    asked.reference
-                )));
-            }
+            // A task covers items: a reference to one of its fields asks
+            // for that item, which is what the card shows the person.
+            let (item, _) = self.locate(&asked.reference, scope)?;
             let entry = self
                 .items
                 .get(&item)

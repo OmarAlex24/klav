@@ -614,11 +614,12 @@ pub(crate) enum AgentTaskCommand {
         json: JsonFlag,
     },
     /// End a task of this agent when the job is done.
+    #[command(alias = "finish")]
     End {
         /// Task ID.
         id: String,
-        /// Why (mandatory; logged).
-        #[arg(long)]
+        /// Why (logged).
+        #[arg(long, default_value = "The job is done")]
         reason: String,
         /// Agent name (default: `$KLAV_AGENT` or the only one).
         #[arg(long, env = "KLAV_AGENT")]
@@ -1089,6 +1090,10 @@ pub(crate) struct AgentSearchArgs {
     /// At most this many items (max 200).
     #[arg(long, value_name = "N", default_value_t = crate::search::SEARCH_LIMIT)]
     pub(crate) limit: usize,
+    /// Accepted because every other agent command takes one; a search
+    /// reads only this device's copy and is not logged.
+    #[arg(long, hide = true)]
+    pub(crate) reason: Option<String>,
     /// Agent name (default: `$KLAV_AGENT` or the only one).
     #[arg(long)]
     pub(crate) agent: Option<String>,
@@ -1350,6 +1355,7 @@ pub(crate) enum BridgeCommand {
     Pair(Box<BridgePairArgs>),
     /// The account's bridges: the proxy, the targets its grant lets each
     /// serve, the profiles through them, and active/paused/revoked.
+    #[command(alias = "list")]
     Ls(JsonFlag),
     /// Let a bridge serve more targets through the proxy (adds it to the
     /// proxy's grant if needed). Asks for Touch ID.
@@ -1629,6 +1635,7 @@ pub(crate) enum SandboxCommand {
     /// package is never printed.
     Start(Box<SandboxStartArgs>),
     /// This agent's live sandboxes.
+    #[command(alias = "list")]
     Ls(SandboxLsArgs),
     /// End one of this agent's sandboxes now, or all of them.
     Stop(SandboxStopArgs),
@@ -2122,6 +2129,7 @@ pub(crate) struct InjectArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum EnvCommand {
     /// The environments of a project: variables, protected, last edit.
+    #[command(alias = "list")]
     Ls {
         /// Project (`Vault/Project`, a name or an ID; default: `klav.toml`'s
         /// `project`, or every project).
@@ -2460,6 +2468,7 @@ pub(crate) struct LockArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum VaultCommand {
     /// List vaults.
+    #[command(alias = "list")]
     Ls(JsonFlag),
     /// Create a vault (with a "General" project).
     Create {
@@ -2471,6 +2480,7 @@ pub(crate) enum VaultCommand {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ProjectCommand {
     /// List projects.
+    #[command(alias = "list")]
     Ls {
         /// Only this vault.
         #[arg(long)]
@@ -2730,6 +2740,7 @@ pub(crate) enum ItemCommand {
         yes: bool,
     },
     /// List items (metadata only).
+    #[command(alias = "list")]
     Ls {
         /// Only this vault.
         #[arg(long)]
@@ -2862,6 +2873,7 @@ pub(crate) enum PresenceWindowArg {
 #[derive(Debug, Subcommand)]
 pub(crate) enum GeneratedCommand {
     /// List the passwords Klav generated, newest first (values hidden).
+    #[command(alias = "list")]
     Ls {
         #[command(flatten)]
         json: JsonFlag,
