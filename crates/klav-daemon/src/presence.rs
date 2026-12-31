@@ -114,6 +114,7 @@ pub(crate) fn gate(request: &Request) -> Gate {
             },
             ..
         }
+        | Request::ApprovePermissionRequest { .. }
         | Request::GrantChangeApply { .. }
         | Request::ProxyUse { .. }
         | Request::ProxyCloud { .. }

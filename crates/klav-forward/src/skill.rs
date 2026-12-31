@@ -84,6 +84,10 @@ pub(crate) const PUBLISHED: &[(&str, &str)] = &[
         "0.3.9",
         "3b2d7526309dcf228de445894fae7aeacb28f94b630be5c06b5cda13907f2ee3",
     ),
+    (
+        "0.3.10",
+        "7f22466587cfb40939bd637b306bae5273d62a3f99da2691ee6ec022c71b55b1",
+    ),
 ];
 
 /// The skill folders of the sandbox's user, relative to its home.

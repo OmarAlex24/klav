@@ -142,7 +142,7 @@ fn the_mistakes_agents_make_most_are_completed_or_explained() {
             format!("Personal/{project}"),
             "Personal/General, Personal/Work".to_owned(),
             "search_items".to_owned(),
-            "Change permissions".to_owned(),
+            "request_permissions".to_owned(),
         ] {
             assert!(text.contains(&part), "{part:?} in {text}");
         }

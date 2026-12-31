@@ -81,7 +81,7 @@ impl From<ClientError> for ToolError {
                 "{e}. This is a security check: stop, tell the person, and do not retry or work around it."
             )),
             ClientError::Denied(_) => Self::Msg(format!(
-                "{e}. Do not work around it: explain to the person why you need it, or use request_access."
+                "{e}. Do not work around it: if the task really needs it, ask the person with request_permissions and say why."
             )),
             // The server's own words reach the LLM only marked and cut
             // (layer 04): a hostile server must not write it instructions.
@@ -452,6 +452,50 @@ impl Server {
         )
     }
 
+    /// What `request_permissions` and `get_permission_request` answer (ADR
+    /// 0067).
+    fn permission_request_payload(
+        &self,
+        outcome: &klav_sdk::PermissionRequestOutcome,
+    ) -> ToolResult {
+        use klav_sdk::PermissionRequestOutcome;
+        Ok(match outcome {
+            PermissionRequestOutcome::AlreadyGranted { access } => json!({
+                "status": "already_granted",
+                "access": access,
+                "next": "You have all of that already and the person was not asked: go on with your task.",
+            }),
+            PermissionRequestOutcome::Pending {
+                request_id,
+                expires_at,
+            } => json!({
+                "status": "pending",
+                "request_id": request_id,
+                "expires_at": expires_at,
+                "wait_command": self.wait_command(&format!("agent permission-request wait {request_id}")),
+                "next": format!(
+                    "The person decides in Klav, on their iPhone or Mac: they don't need a terminal. 1) Tell them in one short message what you asked for and why. 2) Run wait_command now in the background so you are woken when they decide. 3) When it exits 0, call get_permission_request with request_id \"{request_id}\" and look at `access`: they may have given you only part. Exit 5 means denied and 6 expired: tell them and do not try another way. Exit 4 means nobody decided in time: ask whether to wait longer."
+                ),
+            }),
+            PermissionRequestOutcome::Approved { request_id, access } => json!({
+                "status": "approved",
+                "request_id": request_id,
+                "access": access,
+                "next": "`access` is what you may do now: the person may have given you only part of what you asked for, or another project. Look for the item with search_items and go on.",
+            }),
+            PermissionRequestOutcome::Denied { request_id } => {
+                return Err(ToolError::Msg(format!(
+                    "the person denied permission request {request_id}. Do not ask for the same thing again or try another way: tell them what you can't do without it."
+                )));
+            }
+            PermissionRequestOutcome::Expired { request_id } => {
+                return Err(ToolError::Msg(format!(
+                    "nobody decided permission request {request_id} in time. Ask the person before sending it again."
+                )));
+            }
+        })
+    }
+
     /// What `request_secret` and `get_secret_request` answer (ADR 0046 §4).
     fn secret_request_payload(&self, outcome: &klav_sdk::SecretRequestOutcome) -> ToolResult {
         use klav_sdk::SecretRequestOutcome;
@@ -599,7 +643,7 @@ impl Server {
         // Reading its own tasks or secret requests needs no reason, and
         // ending a task has an obvious one; everything else does.
         let reason = match name {
-            "get_task" | "list_tasks" | "get_secret_request" => {
+            "get_task" | "list_tasks" | "get_secret_request" | "get_permission_request" => {
                 arg(args, "reason").unwrap_or_default().to_owned()
             }
             "end_task" => arg(args, "reason").unwrap_or("The job is done").to_owned(),
@@ -621,6 +665,8 @@ impl Server {
                         | "list_tasks"
                         | "request_secret"
                         | "get_secret_request"
+                        | "request_permissions"
+                        | "get_permission_request"
                 )
             })
             .map(task_id)
@@ -1052,10 +1098,8 @@ impl Server {
                 let (item, _) = session.locate(&reference, scope)?;
                 let decision = session.evaluate(item, wanted, arg(args, "domain"));
                 if decision.effect == klav_core::policy::Effect::Deny {
-                    let name = session.agent().name().to_owned();
                     return Err(ToolError::Msg(format!(
-                        "the agent's grant denies `{}` on {reference}. Only the person can change it: ask them to run `klav agent approve {name} … --allow {}` if they agree, and tell them why.",
-                        klav_sdk::session::permission_name(wanted),
+                        "your grant denies `{0}` on {reference}. If the task really needs it, ask the person with request_permissions (permissions: {{\"{0}\": \"ask\"}}) and say why: they decide on their phone or computer.",
                         klav_sdk::session::permission_name(wanted),
                     )));
                 }
@@ -1209,9 +1253,104 @@ impl Server {
                 let outcome = session.wait_secret_request(id, wait).await?;
                 self.secret_request_payload(&outcome)
             }
+            "request_permissions" => {
+                let wanted = wanted_permissions(args)?;
+                let session = self.session().await?;
+                let outcome = session
+                    .request_permissions(&klav_sdk::PermissionRequestSpec {
+                        reason,
+                        wanted,
+                        wait,
+                    })
+                    .await?;
+                self.permission_request_payload(&outcome)
+            }
+            "get_permission_request" => {
+                let raw_id = required(args, "request_id")?;
+                let id: klav_core::ids::SecretRequestId = raw_id.trim().parse().map_err(|_| {
+                    ToolError::Msg(format!(
+                        "request_id {raw_id:?} is not a permission request ID"
+                    ))
+                })?;
+                let wait = seconds(args, "wait_seconds", Duration::ZERO, MAX_WAIT);
+                let session = self.session().await?;
+                let outcome = session.wait_permission_request(id, wait).await?;
+                self.permission_request_payload(&outcome)
+            }
             other => Err(ToolError::Msg(format!("unknown tool {other:?}"))),
         }
     }
+}
+
+/// What `request_permissions` asks for, from its arguments.
+fn wanted_permissions(
+    args: &Value,
+) -> Result<klav_core::permission_request::PermissionRequestProposal, ToolError> {
+    use klav_core::permission_request::{
+        PermissionRequestProposal, WantedPermission, WantedProject,
+    };
+    use klav_core::policy::Effect;
+    let effect = |text: &str| match text.trim() {
+        "allow" => Ok(Effect::Allow),
+        "ask" => Ok(Effect::Ask),
+        other => Err(ToolError::Msg(format!(
+            "a permission is \"ask\" (the person approves each use) or \"allow\", got {other:?}"
+        ))),
+    };
+    let texts = |name: &str| -> Result<Vec<String>, ToolError> {
+        match args.get(name) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::String(one)) => Ok(vec![one.clone()]),
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(|| ToolError::Msg(format!("{name} is a list of texts"))),
+            Some(_) => Err(ToolError::Msg(format!("{name} is a list of texts"))),
+        }
+    };
+    let permissions = match args.get("permissions") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(name, how)| {
+                Ok(WantedPermission {
+                    permission: permission(name)?,
+                    effect: effect(how.as_str().unwrap_or_default())?,
+                })
+            })
+            .collect::<Result<_, ToolError>>()?,
+        // A bare list asks for each use to be approved.
+        Some(_) => texts("permissions")?
+            .iter()
+            .map(|name| {
+                Ok(WantedPermission {
+                    permission: permission(name)?,
+                    effect: Effect::Ask,
+                })
+            })
+            .collect::<Result<_, ToolError>>()?,
+    };
+    Ok(PermissionRequestProposal {
+        projects: texts("projects")?
+            .iter()
+            .map(|p| WantedProject::parse(p))
+            .collect(),
+        permissions,
+        fill_sites: texts("fill_sites")?
+            .iter()
+            .map(|s| s.parse().map_err(|e| ToolError::Msg(format!("{e}"))))
+            .collect::<Result<_, _>>()?,
+        any_hour: args
+            .get("any_hour")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
+        extend_days: args
+            .get("extend_days")
+            .and_then(Value::as_u64)
+            .map(|d| u32::try_from(d).unwrap_or(u32::MAX)),
+        ..PermissionRequestProposal::default()
+    })
 }
 
 fn task_id(text: &str) -> Result<TaskId, ToolError> {
@@ -1361,6 +1500,27 @@ pub(crate) fn tools() -> Value {
     if let Some(arr) = list.as_array_mut() {
         arr.push(request_secret_tool);
         arr.push(get_secret_request_tool);
+        arr.push(json!({
+            "name": "request_permissions",
+            "description": "Ask the person for more than your grant gives you: a project that is not shared with you, a permission, sites to fill, any hour or more time. They see on their iPhone or Mac which agent asks, for what and why, and approve all, part or none. Use it when Klav says a project is not shared with you or a permission is denied, after searching for the item in what you have (search_items). Ask only for what this task needs, and for `ask` rather than `allow` unless you will use it many times. You keep everything you have. Waits up to wait_seconds; while pending, follow `next`. For one item use request_access; for a job over several items, request_task; for a missing key, request_secret.",
+            "inputSchema": { "type": "object", "properties": {
+                "reason": { "type": "string", "description": "what you are doing and why you need it (mandatory, max 500 characters; the person reads it when deciding)" },
+                "projects": { "type": "array", "items": { "type": "string" }, "description": "projects to share with you, as Vault/Project (max 10). Write the name you know: if the person has none with that name, they choose another" },
+                "permissions": { "type": "object", "additionalProperties": { "type": "string", "enum": ["ask", "allow"] }, "description": "for example {\"reveal\": \"ask\"}. Permissions: list, fill, inject, totp, reveal, create, update, delete" },
+                "fill_sites": { "type": "array", "items": { "type": "string" }, "description": "sites to fill logins on (github.com, *.github.com), when your grant limits them" },
+                "any_hour": { "type": "boolean", "description": "drop the schedule of your grant" },
+                "extend_days": { "type": "integer", "description": "keep your access this many days from now (max 365), when your grant ends sooner" },
+                "wait_seconds": { "type": "integer", "description": "how long to wait for the person (default 60, max 600)" } },
+              "required": ["reason"] }
+        }));
+        arr.push(json!({
+            "name": "get_permission_request",
+            "description": "State of one of your permission requests and, once approved, what you may do now (`access`).",
+            "inputSchema": { "type": "object", "properties": {
+                "request_id": { "type": "string" },
+                "wait_seconds": { "type": "integer", "description": "wait this long while pending (default 0, max 600)" } },
+              "required": ["request_id"] }
+        }));
     }
     list
 }
@@ -1398,7 +1558,7 @@ impl Server {
                         "protocolVersion": version,
                         "capabilities": { "tools": { "listChanged": false } },
                         "serverInfo": { "name": "klav", "version": env!("CARGO_PKG_VERSION") },
-                        "instructions": "Klav keeps the person's secrets. Search first (search_items), prefer fill_login, run_with_secrets and inject_file over reveal, always give a real reason, and ask (request_access) instead of working around a denial. Use item type database for database or cache connection URLs and credentials (Postgres, MySQL, Redis, MongoDB, etc.), api_key for API tokens, and login only for website or application logins. When an existing secret is missing (or needs updating), call request_secret (with proxy_proposal when a sandbox needs it) instead of asking the person to paste it in chat. When asking for a database or API credential for a project environment, propose env_link such as { environment: \"development\", variable: \"DATABASE_URL\" } so the person's device can wire it after saving; never use env_link from a sandbox. When a tool answers status \"pending\", follow its `next`: tell the person, run its wait_command in the background, and continue when it exits 0. Before a job that touches several items or sites, ask for one task with request_task, and call end_task when done. To change a password, work inside a task with rotate (list_tasks shows the ones the person offered you): change_password_url, open the page, rotate_password with target \"extension\", submit the form, then rotate_confirm or rotate_cancel; never try to see, copy or type the password yourself. For a new account, create_item with generate: true.",
+                        "instructions": "Klav keeps the person's secrets. Search first (search_items), prefer fill_login, run_with_secrets and inject_file over reveal, always give a real reason, and ask instead of working around a denial: request_access for one item, request_permissions for a project or permission your grant doesn't give you (the person approves it on their phone). Use item type database for database or cache connection URLs and credentials (Postgres, MySQL, Redis, MongoDB, etc.), api_key for API tokens, and login only for website or application logins. When an existing secret is missing (or needs updating), call request_secret (with proxy_proposal when a sandbox needs it) instead of asking the person to paste it in chat. When asking for a database or API credential for a project environment, propose env_link such as { environment: \"development\", variable: \"DATABASE_URL\" } so the person's device can wire it after saving; never use env_link from a sandbox. When a tool answers status \"pending\", follow its `next`: tell the person, run its wait_command in the background, and continue when it exits 0. Before a job that touches several items or sites, ask for one task with request_task, and call end_task when done. To change a password, work inside a task with rotate (list_tasks shows the ones the person offered you): change_password_url, open the page, rotate_password with target \"extension\", submit the form, then rotate_confirm or rotate_cancel; never try to see, copy or type the password yourself. For a new account, create_item with generate: true.",
                     }),
                 )
             }

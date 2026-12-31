@@ -45,7 +45,7 @@ A grant names the projects (or whole vaults) the agent can use, and a policy tha
 | `passkey` | Sign in with your passkey through your browser | Only inside an approved task |
 | `rotate` | Change a password in your browser (assisted password change) | Only inside an approved task |
 
-When you approve an agent you can change any default, limit `fill` to some sites (`--fill-domain`), allow it only at certain hours (`--hours`) and set an end date (`--expires`). A `deny` rule always wins. To change a grant later, see [Pause, change or revoke an agent](/agents/pause-and-revoke/#change-a-grant).
+When you approve an agent you can change any default, limit `fill` to some sites (`--fill-domain`), allow it only at certain hours (`--hours`) and set an end date (`--expires`). A `deny` rule always wins. To change a grant later, see [Pause, change or revoke an agent](/agents/pause-and-revoke/#change-a-grant). An agent can also [ask you for more](/agents/approvals-and-tasks/#when-an-agent-needs-more-access).
 
 ## Actions, not values
 
@@ -82,7 +82,7 @@ The `klav agent` commands exit with these codes, and `klav mcp` answers with the
 |---|---|---|---|
 | 3 | an error | A security check failed: words that don't match, an account identity that changed, a grant or log that was tampered with | Stop and tell you |
 | 4 | `status: "pending"` | Waiting for your approval | Tell you what it asked for, wait in the background, retry with the approval |
-| 5 | `denied: …` | The policy or you denied it | Don't work around it; explain why it needs it, or use `request_access` |
+| 5 | `denied: …` | The policy or you denied it | Don't work around it; explain why it needs it, or ask you with `request_permissions` |
 | 6 | — | The request expired without a decision, or the task ended | Tell you |
 | 7 | `status: "paused"` | You paused agents (`agents_paused`) | Stop and tell you it needs Klav |
 | 8 | `status: "account_deleting"` | You asked to delete the account | Stop and tell you; don't retry |

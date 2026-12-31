@@ -24,6 +24,7 @@ pub mod narrowing;
 #[cfg(feature = "nitro-attestation")]
 pub mod nitro;
 pub mod passkey;
+pub mod permission_request;
 pub mod policy;
 pub mod secret_request;
 pub mod site;

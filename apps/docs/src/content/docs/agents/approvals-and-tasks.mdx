@@ -129,6 +129,36 @@ On Mac and iPhone, the task card disables its buttons while Klav sends your deci
 - A task ends when its time is up, when the agent ends it (`end_task`), when you end it (`klav task end <id>`, "End task" in the apps), or when you revoke the agent.
 - Each agent can have at most 5 pending and 10 running tasks. A request nobody decides expires after 10 minutes.
 
+## When an agent needs more access
+
+An approval is for one item the agent can already see. When it needs something its grant doesn't give it, such as another project or a permission you denied, it asks with `request_permissions` (or `klav agent permission-request create`). You see which agent asks, for what and why, next to what it has now.
+
+In the terminal:
+
+```sh
+klav permission-request list
+klav permission-request show <id>
+klav permission-request approve <id>
+klav permission-request deny <id>
+```
+
+```text
+  agent:   «claude-code» (name set by the agent)
+  reason:  Deploy Atlas and check its key (according to the agent)
+  has now: Personal/General, Personal/Release
+  asks for:
+    ? project Personal/Atlas: you have none with that name; choose another with --project "Personal/Atlas=Vault/Project", or leave it out
+    + totp: ask -> allow
+    + reveal: deny -> ask  (off unless you pass --also reveal)
+```
+
+- **Approving only adds.** The agent keeps every project and permission it had. `klav agent approve` is different: it writes the whole grant again.
+- **You can give less than it asks for.** In the terminal, `--without` leaves something out, `--ask` gives a permission that waits for your approval each time, and `--project` shares another of your projects.
+- `reveal` and `delete` start unchecked. In the terminal, they stay off unless you add them with `--also`.
+- Approving always asks for Touch ID, Face ID or your master password. If the agent's grant changed while you were looking, nothing is signed.
+- An agent can't tell a project you didn't share from one that doesn't exist. Only you see which it is.
+- A request expires after an hour. Each agent can have 5 pending, counting its requests for secrets.
+
 ## Next
 
 [Use secrets without seeing them](/agents/use-secrets-without-seeing-them/).

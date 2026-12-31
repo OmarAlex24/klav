@@ -43,16 +43,7 @@ use crate::session::{Unlocked, now_ms};
 /// The permissions the editor sets, in the order it shows them: every
 /// grantable one but `proxy`, which only the credential proxy's grant uses
 /// (ADR 0036 §2) and `klav proxy …` changes.
-pub const EDITABLE: [Permission; 8] = [
-    Permission::List,
-    Permission::Fill,
-    Permission::Inject,
-    Permission::Totp,
-    Permission::Reveal,
-    Permission::Create,
-    Permission::Update,
-    Permission::Delete,
-];
+pub const EDITABLE: [Permission; 8] = klav_core::permission_request::REQUESTABLE;
 
 /// One permission in the editor: an effect, or none for its default
 /// (no rule, ADR 0006 §1).
@@ -556,7 +547,7 @@ impl GrantChangeReport {
 }
 
 /// `TimeWindow` as `--hours` writes it.
-fn window_text(w: &TimeWindow) -> String {
+pub(crate) fn window_text(w: &TimeWindow) -> String {
     let days = if w.days.is_empty() {
         "daily".to_owned()
     } else {
@@ -592,7 +583,7 @@ fn read_only(payload: &GrantPayload) -> Option<ReadOnlyReason> {
 }
 
 /// The lines of the sheet between two policies (projects apart).
-fn policy_lines(old: &Policy, new: &Policy, widens: bool) -> Vec<ChangeLine> {
+pub(crate) fn policy_lines(old: &Policy, new: &Policy, widens: bool) -> Vec<ChangeLine> {
     let (Some(before), Some(after)) = (
         EditorPolicy::from_policy(old),
         EditorPolicy::from_policy(new),

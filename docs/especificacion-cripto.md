@@ -1349,6 +1349,22 @@ firma = Ed25519(cuenta, tuple(
 
 **Bases de datos y enlaces a entornos (ADR [0054](decisiones/0054-database-items.md) §3, capa 1).** `kind = database` entra en los tipos permitidos de una propuesta `create`, con `url` como campo secreto habitual; `urls` y `base_url` se rechazan con ese tipo (T313). `SecretRequestProposal` puede llevar `env_link: {environment, variable}` (que rechaza claves desconocidas): `environment` es un nombre de entorno y `variable` un nombre de variable de ADR 0032. Solo vale en una solicitud local, nunca con `sandbox_id` (T315). `SecretRequestDecision` puede llevar `env_linked` con la misma forma solo cuando está `fulfilled` e `in_grant: true` (T316); fuera del grant, o al denegar, se omite. Las dos claves no se escriben cuando faltan, así que los bytes del ADR 0046 y del ADR 0053 no cambian. El vector `create-database-fulfilled-env-linked` cubre la propuesta y la decisión enlazada.
 
+**Solicitudes de permisos (ADR [0067](decisiones/0067-agent-permission-requests.md)).** El `plaintext` del `0x25` puede tener una segunda forma, `PermissionRequestProposal`. No hay tipo de blob, etiqueta de firma, ruta ni evento nuevos, y en claro (`CreateSecretRequest`) va como `mode: "create"`, sin `target_item_id` ni `sandbox`:
+
+```json
+{"v":1,"mode":"permissions","projects":[{"vault":"Personal","project":"Atlas"}],
+ "permissions":[{"permission":"reveal","effect":"ask"}],
+ "fill_sites":["*.example.com"],"any_hour":true,"extend_days":30}
+```
+
+- `v` es `1` y `mode` siempre `"permissions"`, que no existe en `SecretRequestProposal`: ninguna de las dos formas se lee como la otra. Rechaza claves desconocidas, así que no hay dónde poner un valor. Las listas vacías, `any_hour` en `false` y `extend_days` ausente no se escriben, y tiene que pedir al menos una cosa.
+- Topes: 10 proyectos (nombres de 1 a 128 caracteres, sin caracteres ocultos; `vault` es opcional), los 8 permisos `list`, `fill`, `inject`, `totp`, `reveal`, `create`, `update` y `delete`, cada uno una vez y con efecto `allow` o `ask`, 20 sitios (nunca `*`, y nunca junto con `fill`) y de 1 a 365 días.
+- Al abrir, el dispositivo mira primero `mode`. Con `"permissions"` exige además que la solicitud del servidor sea `create`, sin elemento y sin sandbox; si no, es manipulación.
+- Los nombres son lo que el agente escribió, no una autorización. El dispositivo los busca en la bóveda de la persona, compara con el grant en vigor verificado y firma un grant nuevo (§13.4) que conserva lo que el agente ya tenía.
+- La decisión es la `SecretRequestDecision` de siempre: `fulfilled` con `in_grant: false` y `field: "permissions"`, o `denied`. No dice qué se concedió: el agente lo lee en su grant firmado.
+- Límite: HPKE en modo base no autentica a quien sella, así que un servidor puede inventar una propuesta a nombre de un agente (T382). Lo más que consigue es que la persona conceda algo a la identidad de ese agente, que el servidor no tiene.
+- Vector `permission-request-fulfilled` en [`docs/vectores/secret-request.json`](vectores/secret-request.json).
+
 Todas las firmas de esta sección son Ed25519 según §9: las del agente con su identidad, y las de la persona con la identidad de la cuenta.
 
 ### 13.16 La pasarela MCP: token de cliente local y resumen de los argumentos (ADR 0049)

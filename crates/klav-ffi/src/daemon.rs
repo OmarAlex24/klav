@@ -507,6 +507,7 @@ pub(crate) fn carries_password(request: &Request) -> bool {
         | Request::DecideTask { password, .. }
         | Request::AddToTask { password, .. }
         | Request::FulfillSecretRequest { password, .. }
+        | Request::ApprovePermissionRequest { password, .. }
         | Request::GrantChangeApply { password, .. }
         | Request::ProxyUse { password, .. }
         | Request::ProxyCloud { password, .. }

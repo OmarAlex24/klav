@@ -29,6 +29,7 @@ use klav_core::ids::{AccountId, AgentId, ItemId, ProjectId, SandboxId, SecretReq
 use klav_core::model::environment::is_production_name;
 use klav_core::model::item::{FieldKind, ItemKind, validate_field_name};
 use klav_core::model::reference::{Reference, Selector};
+use klav_core::permission_request::PermissionRequestProposal;
 use klav_core::secret_request::{
     EnvLinkDecision, EnvLinkProposal, ProxyProposal, SECRET_REQUEST_FORMAT_VERSION,
     SecretRequestDecision, SecretRequestMode, SecretRequestProposal, SecretRequestStatus,
@@ -45,6 +46,7 @@ use crate::api::Body;
 use crate::audit::{AuditRead, Download, SandboxRecord};
 use crate::error::{ClientError, ClientResult};
 use crate::ops::{FieldInput, ItemPatch, NewItem, SecretText};
+use crate::permission_requests::PermissionsCard;
 use crate::proxy_admin::{PairingCheck, ProxyCredentialSpec};
 use crate::sandboxes::SandboxStatus;
 use crate::session::{ItemSummary, SessionRead, Unlocked, now_ms};
@@ -189,12 +191,36 @@ pub struct SecretRequestCard {
     /// Unchecked by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attach_available: bool,
+    /// The agent asks for permissions, not for a secret (ADR 0067): what
+    /// it asks for, as it wrote it. `proposal` is then absent, and
+    /// `proposal_error` tells an app that doesn't know this field to
+    /// update; one that does ignores that text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_proposal: Option<PermissionRequestProposal>,
+    /// With `permission_proposal`: what approving it would change, from
+    /// this device's vault and the agent's verified grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionsCard>,
 }
+
+/// What an app older than ADR 0067 shows for a permission request.
+const PERMISSIONS_NEED_UPDATE: &str =
+    "this asks for permissions, not for a secret: update Klav on this device to decide it";
 
 impl SecretRequestCard {
     /// Whether the person can still fulfill or deny this request.
     pub fn is_pending(&self) -> bool {
         self.status == SecretRequestState::Pending
+    }
+
+    /// Whether it asks for permissions, not for a secret (ADR 0067): by its
+    /// proposal while it waits, by its decision once decided.
+    pub fn asks_permissions(&self) -> bool {
+        self.permission_proposal.is_some()
+            || self.decision.as_ref().is_some_and(|d| {
+                d.field.as_deref()
+                    == Some(klav_core::permission_request::PERMISSIONS_DECISION_FIELD)
+            })
     }
 
     /// Whether a credential proxy raised it on behalf of a sandbox (the
@@ -312,6 +338,8 @@ struct CardContext {
     proxies: HashMap<AgentId, ProxyProfiles>,
     /// Agents' names, as the server lists them.
     names: HashMap<AgentId, String>,
+    /// The agents, with their verified grants (permission requests).
+    agents: HashMap<AgentId, crate::agents::AgentView>,
     /// The account's credential proxy, from this device's preferences.
     current_proxy: Option<AgentId>,
     /// The verified chain's sandboxes, or why the chain did not verify;
@@ -448,13 +476,22 @@ fn newer_proposal_version(info: &SecretRequestInfo) -> Option<u8> {
     (version > klav_core::crypto::encoding::FORMAT_VERSION_V2).then_some(version)
 }
 
+/// A pending request's proposal, opened and checked.
+#[derive(Debug)]
+enum OpenedProposal {
+    /// A secret request (ADR 0046).
+    Secret(Box<SecretRequestProposal>, Option<SecretRequestSetupUrl>),
+    /// A permission request (ADR 0067).
+    Permissions(PermissionRequestProposal),
+}
+
 /// Opens and validates a pending request's HPKE `proposal_blob`, checking its
 /// SHA-256 digest against `info.proposal_digest` and mode/target consistency.
 fn open_and_check_proposal(
     identity: &klav_core::crypto::identity::IdentityKeyPair,
     account_id: AccountId,
     info: &SecretRequestInfo,
-) -> Result<(SecretRequestProposal, Option<SecretRequestSetupUrl>), String> {
+) -> Result<OpenedProposal, String> {
     let Some(blob) = info.proposal_blob.as_ref() else {
         return Err("missing proposal blob on pending secret request".into());
     };
@@ -474,6 +511,20 @@ fn open_and_check_proposal(
     let actual_digest = agent::body_digest(&plaintext);
     if info.proposal_digest.as_bytes() != actual_digest.as_slice() {
         return Err("proposal digest does not match decrypted proposal".into());
+    }
+    if PermissionRequestProposal::is(&plaintext) {
+        // The server lists it as a request for a new item, and only a local
+        // agent can ask: a sandbox has no grant to widen.
+        if info.mode != SecretRequestMode::Create
+            || info.target_item_id.is_some()
+            || info.sandbox_id.is_some()
+        {
+            return Err(
+                "a permission request with an item or a sandbox: it was tampered with".into(),
+            );
+        }
+        return PermissionRequestProposal::from_plaintext(&plaintext)
+            .map(OpenedProposal::Permissions);
     }
     let proposal: SecretRequestProposal =
         serde_json::from_slice(&plaintext).map_err(|e| format!("proposal JSON is invalid: {e}"))?;
@@ -507,7 +558,7 @@ fn open_and_check_proposal(
             host: u.host,
             has_punycode: u.has_punycode,
         });
-    Ok((proposal, setup_url))
+    Ok(OpenedProposal::Secret(Box::new(proposal), setup_url))
 }
 
 /// Verifies a decided request's signed [`SecretRequestDecision`] against
@@ -631,6 +682,7 @@ impl<S: SessionRead> AuditRead<'_, S> {
         if let Ok(agents) = self.agents().await {
             for a in agents {
                 ctx.names.insert(a.id, a.name.clone());
+                ctx.agents.insert(a.id, a.clone());
                 if let Some(grant) = a.grant {
                     let projects = grant
                         .projects
@@ -762,14 +814,28 @@ impl Unlocked {
         ctx: &CardContext,
     ) -> ClientResult<SecretRequestCard> {
         let pending = info.status == SecretRequestState::Pending;
+        let mut permission_proposal = None;
         let (mut proposal, setup_url, mut proposal_error) = if pending {
             match open_and_check_proposal(&self.identity, self.account.account_id, info) {
-                Ok((p, s)) => (Some(p), s, None),
+                Ok(OpenedProposal::Secret(p, s)) => (Some(*p), s, None),
+                Ok(OpenedProposal::Permissions(p)) => {
+                    permission_proposal = Some(p);
+                    (None, None, Some(PERMISSIONS_NEED_UPDATE.to_owned()))
+                }
                 Err(err) => (None, None, Some(err)),
             }
         } else {
             (None, None, None)
         };
+        let permissions = permission_proposal
+            .as_ref()
+            // Counted from when it was asked, so the card reads the same
+            // every time it is drawn (a server that says «later» changes
+            // nothing: an approval's end is checked against the clock).
+            .map(|p| {
+                let asked = info.created_at.min(ctx.now);
+                self.permissions_card(ctx.agents.get(&info.agent_id), p, asked)
+            });
         let sandbox = match ctx.sandbox_of(info) {
             Some(Ok(sandbox)) => Some(sandbox),
             Some(Err(why)) => {
@@ -851,6 +917,8 @@ impl Unlocked {
             proxy_profile_suggested,
             proxy_issuers_keeping,
             attach_available,
+            permission_proposal,
+            permissions,
         })
     }
 
@@ -1248,6 +1316,27 @@ impl Unlocked {
         }
     }
 
+    /// Signs and sends `decision` for pending request `id`, reading it again
+    /// first.
+    pub(crate) async fn decide_secret_request(
+        &mut self,
+        id: SecretRequestId,
+        decision: &SecretRequestDecision,
+    ) -> ClientResult<SecretRequestCard> {
+        let info = self.secret_request_info(id).await?;
+        if info.id != id {
+            return Err(ClientError::Security(format!(
+                "the server answered with another secret request than {id}"
+            )));
+        }
+        decision
+            .validate_for(info.sandbox_id)
+            .map_err(|e| ClientError::Invalid(e.to_string()))?;
+        let ctx = self.audit_read(self).card_context(&[&info]).await?;
+        self.send_secret_request_decision(&info, decision, &ctx)
+            .await
+    }
+
     async fn send_secret_request_decision(
         &mut self,
         info: &SecretRequestInfo,
@@ -1427,8 +1516,12 @@ mod tests {
             sandbox_id: None,
             sandbox_label: None,
         };
-        let (opened, setup) = open_and_check_proposal(&identity, account_id, &info).unwrap();
-        assert_eq!(opened, proposal);
+        let OpenedProposal::Secret(opened, setup) =
+            open_and_check_proposal(&identity, account_id, &info).unwrap()
+        else {
+            panic!("a secret request");
+        };
+        assert_eq!(*opened, proposal);
         let setup = setup.unwrap();
         assert_eq!(setup.host, "dashboard.stripe.com");
         assert!(!setup.has_punycode);
@@ -1592,7 +1685,11 @@ mod tests {
         let sandbox = SandboxId::generate();
 
         let honest = sandbox_info(&identity, account_id, proxy, Some(sandbox), Some(sandbox));
-        let (opened, _) = open_and_check_proposal(&identity, account_id, &honest).unwrap();
+        let OpenedProposal::Secret(opened, _) =
+            open_and_check_proposal(&identity, account_id, &honest).unwrap()
+        else {
+            panic!("a secret request");
+        };
         assert_eq!(opened.sandbox_id, Some(sandbox));
 
         // Swapped: the server names another sandbox of the same proxy.
@@ -1612,6 +1709,45 @@ mod tests {
         let unnamed = sandbox_info(&identity, account_id, proxy, Some(sandbox), None);
         let err = open_and_check_proposal(&identity, account_id, &unnamed).unwrap_err();
         assert!(err.contains("tampered"), "{err}");
+    }
+
+    /// ADR 0067: a permission request opens as itself, and a server that
+    /// ties it to an item or a sandbox gets a card that refuses it.
+    #[test]
+    fn a_permission_request_opens_only_as_a_local_agents_own() {
+        use klav_core::permission_request::WantedProject;
+        let account_id = AccountId::generate();
+        let identity = IdentityKeyPair::generate();
+        let agent = AgentId::generate();
+        let mut info = sandbox_info(&identity, account_id, agent, None, None);
+        let wanted = PermissionRequestProposal {
+            projects: vec![WantedProject::parse("Personal/Atlas")],
+            ..PermissionRequestProposal::default()
+        };
+        let canonical = serde_json::to_vec(&wanted).unwrap();
+        info.proposal_digest = Blob::new(agent::body_digest(&canonical).to_vec());
+        info.proposal_blob = Some(Blob::new(
+            seal_secret_request(identity.public(), account_id, agent, info.id, &canonical).unwrap(),
+        ));
+        let open = |info: &SecretRequestInfo| open_and_check_proposal(&identity, account_id, info);
+        assert!(matches!(
+            open(&info).unwrap(),
+            OpenedProposal::Permissions(p) if p == wanted
+        ));
+        for change in [
+            (|i| i.mode = SecretRequestMode::Update) as fn(&mut SecretRequestInfo),
+            |i| i.target_item_id = Some(ItemId::generate()),
+            |i| i.sandbox_id = Some(SandboxId::generate()),
+        ] {
+            let mut moved = info.clone();
+            change(&mut moved);
+            let err = open(&moved).unwrap_err();
+            assert!(err.contains("tampered"), "{err}");
+        }
+        // Another agent's name on it: the envelope is bound to who asked.
+        let mut other = info.clone();
+        other.agent_id = AgentId::generate();
+        assert!(open(&other).unwrap_err().contains("decrypt"));
     }
 
     #[test]
@@ -1681,6 +1817,8 @@ mod tests {
             proxy_profile_suggested: None,
             proxy_issuers_keeping: Vec::new(),
             attach_available: false,
+            permission_proposal: None,
+            permissions: None,
         }
     }
 

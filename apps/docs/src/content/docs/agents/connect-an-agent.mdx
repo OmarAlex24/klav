@@ -105,7 +105,7 @@ A registered agent works through `klav agent …` (see [Use secrets without seei
 
 ## `klav mcp`
 
-`klav mcp --agent <name>` is an MCP server over standard input and output, with that agent's identity. These are its tools. Every one takes a `reason`, except `get_task`, `list_tasks` and `get_secret_request` (`end_task` can go without it):
+`klav mcp --agent <name>` is an MCP server over standard input and output, with that agent's identity. These are its tools. Every one takes a `reason`, except `get_task`, `list_tasks`, `get_secret_request` and `get_permission_request` (`end_task` can go without it):
 
 | Tool | What it does | Permission |
 |---|---|---|
@@ -118,6 +118,7 @@ A registered agent works through `klav agent …` (see [Use secrets without seei
 | `create_item`, `update_item`, `delete_item` | Change items; `create_item` can generate a password the agent never sees, and make a temporary item with `ttl` or `expires_at_ms` | `create`, `update`, `delete` |
 | `request_secret`, `get_secret_request` | Ask you to save a missing secret or update a field in a hidden prompt on your device | — |
 | `request_access` | Ask you for a permission on an item instead of failing | — |
+| `request_permissions`, `get_permission_request` | Ask you for [more than its grant gives it](/agents/approvals-and-tasks/#when-an-agent-needs-more-access): a project, a permission, sites, any hour or more time | — |
 | `request_task`, `get_task`, `list_tasks`, `end_task` | [Tasks](/agents/approvals-and-tasks/#tasks): one approval for a job | — |
 | `change_password_url`, `rotate_password`, `rotate_confirm`, `rotate_cancel` | Change a password in your browser without the agent seeing it | `list`; `rotate` inside a task |
 | `passkey_sign_in` | Sign in to a site with your passkey, in your browser | `passkey` inside a task |

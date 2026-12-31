@@ -757,6 +757,7 @@ Omar lo pidió el 2026-12-16: tráfico diario sin límite solo para su cuenta, l
 Omar pidió revisar los chats recientes donde se usó Klav, ver dónde tropezaron los agentes y corregirlo, y que un agente pueda pedir permisos que él apruebe desde el iPhone.
 
 - [x] Tropiezos reales de los últimos 21 días, cada uno con su prueba: el agente se elige solo según el programa que corre el comando, una referencia sin campo usa el secreto principal del elemento, un proyecto o un campo que no se encuentra dice cuáles sí hay y qué hacer, `list` vale por `ls`, `end_task` no exige motivo y crear en el único proyecto compartido no pide nombrarlo
+- [x] Solicitudes de permisos (ADR [0067](decisiones/0067-agent-permission-requests.md)), el motor: la propuesta en `klav-core` con su vector, la tarjeta y la aprobación que solo añade en `klav-client`, `approve_permission_request` en `klavd`, `request_permissions` en `klav mcp` y el SDK, y `klav permission-request`. El servidor no cambia
 
 ### Agentes personales en la nube (idea de Omar, sin ADR)
 Omar lo pidió el 2026-11-06: que los agentes personales como Muse (Meta), Grok Bot (xAI) y Dots (OpenAI) usen las contraseñas de la persona sin ver los valores. Los tres corren en una computadora en la nube de su proveedor (Muse en la «Muse Secure VM» de Meta, cada Dot en la suya y los Grok Bots en una compartida), y hoy Klav solo habla con los agentes por la CLI y `klav mcp` locales. Falta diseñar la pieza que los conecte. La página de `klav.dev` los lista en «También en camino», sin fecha. No cambia la fase en curso.

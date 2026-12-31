@@ -132,10 +132,23 @@ impl Agent {
         reason: &str,
         proposal: &SecretRequestProposal,
     ) -> ClientResult<(PendingSecretRequest, [u8; 32])> {
-        validate_reason(reason).map_err(|e| ClientError::Invalid(e.to_string()))?;
         proposal
             .validate()
             .map_err(|e| ClientError::Invalid(e.to_string()))?;
+        self.post_request(reason, proposal.mode, proposal.target_item_id, proposal)
+            .await
+    }
+
+    /// Seals a checked `proposal` (a secret's, or permissions': ADR 0067)
+    /// and posts it.
+    pub(crate) async fn post_request(
+        &self,
+        reason: &str,
+        mode: SecretRequestMode,
+        target_item_id: Option<ItemId>,
+        proposal: &impl Serialize,
+    ) -> ClientResult<(PendingSecretRequest, [u8; 32])> {
+        validate_reason(reason).map_err(|e| ClientError::Invalid(e.to_string()))?;
         let (account, devices_read_v2) = self.account_recipient()?;
         let account_id = self.account_id()?;
         let id = SecretRequestId::generate();
@@ -146,8 +159,8 @@ impl Agent {
             account.seal_secret_request(devices_read_v2, account_id, self.id(), id, &canonical)?;
         let req = CreateSecretRequest {
             id,
-            mode: proposal.mode,
-            target_item_id: proposal.target_item_id,
+            mode,
+            target_item_id,
             reason: reason.trim().to_owned(),
             proposal_digest: Blob::new(digest.to_vec()),
             proposal_blob: Blob::new(blob),

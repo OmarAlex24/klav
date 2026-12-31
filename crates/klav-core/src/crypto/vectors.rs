@@ -2281,7 +2281,56 @@ fn secret_request_inputs() -> Vec<Value> {
         ),
         sandbox_secret_request_case(&base, false),
         sandbox_secret_request_case(&base, true),
+        permission_request_case(&base),
     ]
+}
+
+/// ADR 0067: a permission request travels as a secret request whose sealed
+/// JSON has `mode: "permissions"`. Same envelope and same decision format,
+/// which names no item: what the agent got is in its next signed grant.
+fn permission_request_case(base: &Value) -> Value {
+    use crate::permission_request::{
+        PERMISSIONS_DECISION_FIELD, PermissionRequestProposal, WantedPermission, WantedProject,
+    };
+    let request_id = crate::ids::SecretRequestId::from_bytes(det("permission request"));
+    let agent_id = AgentId::from_bytes(det("agent id"));
+    let proposal = serde_json::to_string(&PermissionRequestProposal {
+        projects: vec![WantedProject {
+            vault: Some("Personal".into()),
+            project: "Atlas".into(),
+        }],
+        permissions: vec![WantedPermission {
+            permission: Permission::Reveal,
+            effect: crate::policy::Effect::Ask,
+        }],
+        fill_sites: vec!["*.example.com".parse().expect("site")],
+        any_hour: true,
+        extend_days: Some(30),
+        ..PermissionRequestProposal::default()
+    })
+    .expect("proposal json");
+    let decision = serde_json::to_string(&crate::secret_request::SecretRequestDecision {
+        v: 1,
+        request_id,
+        agent_id,
+        status: crate::secret_request::SecretRequestStatus::Fulfilled,
+        in_grant: false,
+        vault_id: None,
+        project_id: None,
+        item_id: None,
+        field: Some(PERMISSIONS_DECISION_FIELD.into()),
+        proxy_profile: None,
+        env_linked: None,
+        attach_sandbox: None,
+    })
+    .expect("decision json");
+    let mut c = base.clone();
+    c["name"] = json!("permission-request-fulfilled");
+    c["request_id"] = json!(hx(request_id.as_bytes()));
+    c["ikm_e"] = json!(hx(&det::<32>("secret request ikm_e permissions")));
+    c["proposal"] = json!(proposal);
+    c["decision"] = json!(decision);
+    c
 }
 
 /// ADR 0053 §3 and §5: a credential proxy seals a sandbox's proposal (no
@@ -2419,11 +2468,24 @@ fn secret_request_check(case: &Value) {
     let (account, account_id, agent_id, request_id) = secret_request_parts(case);
     let proposal_str = text(case, "proposal");
     let decision_str = text(case, "decision");
-    let parsed_proposal: crate::secret_request::SecretRequestProposal =
-        serde_json::from_str(proposal_str).expect("valid proposal json");
     let parsed_decision: crate::secret_request::SecretRequestDecision =
         serde_json::from_str(decision_str).expect("valid decision json");
-    if case.get("sandbox_id").is_some() {
+    if crate::permission_request::PermissionRequestProposal::is(proposal_str.as_bytes()) {
+        // ADR 0067: only its own reader takes it; the decision is a plain
+        // secret-request decision that names no item.
+        crate::permission_request::PermissionRequestProposal::from_plaintext(
+            proposal_str.as_bytes(),
+        )
+        .expect("valid permission request");
+        assert!(
+            serde_json::from_str::<crate::secret_request::SecretRequestProposal>(proposal_str)
+                .is_err()
+        );
+        parsed_decision.validate().expect("valid decision");
+        assert!(!parsed_decision.in_grant && parsed_decision.item_id.is_none());
+    } else if case.get("sandbox_id").is_some() {
+        let parsed_proposal: crate::secret_request::SecretRequestProposal =
+            serde_json::from_str(proposal_str).expect("valid proposal json");
         // ADR 0053: a sandbox's request, checked against its sandbox; a
         // reader that doesn't know the sandbox refuses `attach_sandbox`.
         let sandbox = SandboxId::from_bytes(array(case, "sandbox_id"));
@@ -2452,6 +2514,8 @@ fn secret_request_check(case: &Value) {
                 .is_err()
         );
     } else {
+        let parsed_proposal: crate::secret_request::SecretRequestProposal =
+            serde_json::from_str(proposal_str).expect("valid proposal json");
         parsed_proposal.validate().expect("valid proposal");
         parsed_decision.validate().expect("valid decision");
         assert!(parsed_decision.attach_sandbox.is_none());
@@ -5433,7 +5497,7 @@ fn files() -> Vec<VectorFile> {
         },
         VectorFile {
             name: "secret-request",
-            description: "Agent secret requests (ADR 0046): HPKE-sealed proposal blob (kind 0x25) and account-signed decisions (fulfilled in grant, fulfilled outside grant, denied), and a sandbox's request sealed by its credential proxy with a decision that attaches the new profile to that sandbox (ADR 0053), with and without the proposal naming its sandbox",
+            description: "Agent secret requests (ADR 0046): HPKE-sealed proposal blob (kind 0x25) and account-signed decisions (fulfilled in grant, fulfilled outside grant, denied), and a sandbox's request sealed by its credential proxy with a decision that attaches the new profile to that sandbox (ADR 0053), with and without the proposal naming its sandbox; and a permission request (ADR 0067), whose sealed JSON has mode \"permissions\"",
             spec: "§13.14",
             inputs: secret_request_inputs,
             compute: secret_request_compute,
