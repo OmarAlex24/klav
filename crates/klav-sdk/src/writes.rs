@@ -271,9 +271,15 @@ impl Session {
             (None, Some(p), None) => (None, p),
             (_, None, Some((v, p))) => (Some(v), p),
             (_, None, None) => {
-                return Err(ClientError::Invalid(
-                    "say in which project (vault and project)".into(),
-                ));
+                // With one project there is nothing to choose.
+                let mut ids = self.grant.keys.keys();
+                if let (Some(only), None) = (ids.next(), ids.next()) {
+                    return Ok(*only);
+                }
+                return Err(ClientError::Invalid(format!(
+                    "say in which project, with `vault` and `project`: {}",
+                    self.granted_projects().join(", ")
+                )));
             }
         };
         if let Some((sv, sp)) = scope

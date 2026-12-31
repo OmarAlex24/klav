@@ -105,7 +105,7 @@ A registered agent works through `klav agent …` (see [Use secrets without seei
 
 ## `klav mcp`
 
-`klav mcp --agent <name>` is an MCP server over standard input and output, with that agent's identity. These are its tools. Every one takes a `reason`, except `get_task`, `list_tasks` and `get_secret_request`:
+`klav mcp --agent <name>` is an MCP server over standard input and output, with that agent's identity. These are its tools. Every one takes a `reason`, except `get_task`, `list_tasks` and `get_secret_request` (`end_task` can go without it):
 
 | Tool | What it does | Permission |
 |---|---|---|
@@ -128,7 +128,7 @@ For a secret an agent asks you to save, database and cache connection URLs are `
 
 `klav mcp` uses the `klav.toml` of the folder it starts in: short references, and only that project. If the current folder is a Git repository linked to one or more projects already in the agent's grant (`klav project link <vault/project>`), `search_items` lists items from those projects first and includes `repo_context` naming the matched repository and project(s) — strictly within the agent's existing grant.
 
-Without MCP, `klav agent search [QUERY]` finds the same items, in the same order: `--vault`, `--project`, `--kind` (or `--type`), `--repo-only` and `--limit` (50 by default, 200 at most) narrow it, and `--json` prints what `search_items` returns plus each item's field names. It prints references and metadata, never values, and like `search_items` it needs no reason, since listing is checked on the agent's side by its `list` permission. If `klav agent status` finds several agents on the machine, pass `--agent <name>` or set `KLAV_AGENT`.
+Without MCP, `klav agent search [QUERY]` finds the same items, in the same order: `--vault`, `--project`, `--kind` (or `--type`), `--repo-only` and `--limit` (50 by default, 200 at most) narrow it, and `--json` prints what `search_items` returns plus each item's field names. It prints references and metadata, never values, and like `search_items` it needs no reason, since listing is checked on the agent's side by its `list` permission. If the machine has several agents, a command run by Claude Code, Codex or Cursor uses that program's own agent. Anywhere else, pass `--agent <name>` or set `KLAV_AGENT`.
 
 ## Klav's skills
 

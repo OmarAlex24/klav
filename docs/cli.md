@@ -1371,7 +1371,24 @@ klav approval wait <id> [--timeout 10m] [--json]
   motivo: listar lo decide el permiso `list` del grant en el lado del agente,
   sin pedirle nada al servidor salvo la sincronización.
 - Con varios agentes en el mismo `KLAV_HOME`, elige uno con `--agent` o
-  `KLAV_AGENT`.
+  `KLAV_AGENT`. Sin ninguno de los dos, Klav usa el agente del programa que
+  corre el comando, si lo reconoce por las variables que ese programa pone
+  (`CLAUDECODE` → `claude-code`, `CODEX_THREAD_ID` o `CODEX_CI` → `codex`,
+  `CURSOR_AGENT` → `cursor`) y ese agente está registrado aquí. Si reconoce
+  dos programas a la vez, no adivina: pide elegir.
+- **Una referencia sin campo** (`klav://Personal/General/Stripe`) vale en
+  `run` y en `run_with_secrets` cuando el tipo tiene un solo secreto
+  principal: `password` de un login, `api_key` de una llave de API, `url` de
+  una base de datos y `private_key` de una llave SSH. En los demás tipos el
+  error nombra los campos. En una tarea, una referencia con campo cuenta como
+  su elemento.
+- **Lo que no se encuentra dice qué hacer.** Un proyecto que no está en el
+  grant y uno que no existe se ven igual desde el agente, así que el mensaje
+  dice las dos cosas, lista los proyectos que sí tiene y manda a buscar. Un
+  campo que no existe lista los que el elemento tiene (nombres, nunca
+  valores).
+- `klav agent task end` se llama también `finish`, su `--reason` es opcional
+  y `ls` se llama también `list` en todos los grupos.
 - **`totp`** genera el código como el agente. Por defecto `totp` está en
   `ask`, así que:
   - sin `--wait`, sale con el código 4, el ID de la solicitud y los comandos
@@ -2003,8 +2020,8 @@ tocar lo demás.
   - Aprobada, devuelve `task_id`, `status`, `expires_at`, `access` (`ref`,
     `permissions`, `domains`, `added_by_klav`) y `removed`.
   - `get_task(task_id, wait_seconds?)`, `list_tasks()` y
-    `end_task(task_id, reason)` completan el ciclo. `get_task` y
-    `list_tasks` no piden `reason`.
+    `end_task(task_id, reason?)` completan el ciclo. `get_task` y
+    `list_tasks` no piden `reason`, y en `end_task` es opcional.
   - Una tarea que ofreció la persona (ADR 0022 §6) sale en `list_tasks` y
     `get_task` con `offered: true` y el `reason` de la persona: el título y
     el motivo son suyos, no del agente. En las tareas que pidió el agente,

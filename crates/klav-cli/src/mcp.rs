@@ -245,7 +245,12 @@ fn inside(cwd: &Path, path: &str) -> Result<PathBuf, ToolError> {
         .ok_or_else(|| ToolError::Msg(format!("{path:?} is not a file path")))?;
     let parent = parent
         .canonicalize()
-        .map_err(|_| ToolError::Msg(format!("the directory of {path:?} does not exist")))?;
+        .map_err(|_| {
+            ToolError::Msg(format!(
+                "the directory of {path:?} does not exist: create it first (inject_file only writes inside {})",
+                cwd.display()
+            ))
+        })?;
     let root = cwd
         .canonicalize()
         .map_err(|e| ToolError::Msg(format!("working directory: {e}")))?;
@@ -591,11 +596,13 @@ impl Server {
     }
 
     async fn call(&mut self, name: &str, args: &Value) -> ToolResult {
-        // Reading its own tasks or secret requests needs no reason; everything else does.
+        // Reading its own tasks or secret requests needs no reason, and
+        // ending a task has an obvious one; everything else does.
         let reason = match name {
             "get_task" | "list_tasks" | "get_secret_request" => {
                 arg(args, "reason").unwrap_or_default().to_owned()
             }
+            "end_task" => arg(args, "reason").unwrap_or("The job is done").to_owned(),
             _ => required(args, "reason")?.to_owned(),
         };
         // The person reads these on the card (layer 04): no bidi overrides,
@@ -1210,7 +1217,11 @@ impl Server {
 fn task_id(text: &str) -> Result<TaskId, ToolError> {
     text.trim()
         .parse()
-        .map_err(|_| ToolError::Msg(format!("task_id {text:?} is not a task ID")))
+        .map_err(|_| {
+            ToolError::Msg(format!(
+                "task_id {text:?} is not a task ID: list_tasks shows yours, and task_id is optional (leave it out to use the running task that covers the action)"
+            ))
+        })
 }
 
 fn schema(properties: Value, required: &[&str]) -> Value {
@@ -1303,7 +1314,7 @@ pub(crate) fn tools() -> Value {
           "inputSchema": schema(json!({ "ref": reference, "url": { "type": "string", "description": "find the login by the page's address instead of ref" }, "target": target, "selectors": map, "submit": { "type": "boolean", "description": "submit the form after filling (default false)" } }), &["target"]) },
         { "name": "fill_card", "description": "Type a payment card into a browser page. Returns only the field names.",
           "inputSchema": schema(json!({ "ref": reference, "target": target, "selectors": map }), &["ref", "target"]) },
-        { "name": "run_with_secrets", "description": "Run a command with secrets in its environment: env: {\"API_KEY\": \"klav://…/api_key\"}, plus klav.toml's [env] and [files], or a project environment with environment: \"development\" (without it, klav.toml's default_env or the only environment; with several, the error lists them: pick one, never guess). A protected environment (production) asks the person once per call for it and the protected items it uses; approval_id retries the whole call. Never put a secret or a value in `command`. The output comes back with the values replaced by [redacted by klav] (also those inject_file wrote in this session): do not try to recover them (encoding, splitting, lengths or prefixes). The redaction is a courtesy, not a sealed channel: the command itself has the values.",
+        { "name": "run_with_secrets", "description": "Run a command with secrets in its environment: env: {\"API_KEY\": \"klav://…/api_key\"} (a reference to the item alone means its main secret: password, api_key, url or private_key), plus klav.toml's [env] and [files], or a project environment with environment: \"development\" (without it, klav.toml's default_env or the only environment; with several, the error lists them: pick one, never guess). A protected environment (production) asks the person once per call for it and the protected items it uses; approval_id retries the whole call. Never put a secret or a value in `command`. The output comes back with the values replaced by [redacted by klav] (also those inject_file wrote in this session): do not try to recover them (encoding, splitting, lengths or prefixes). The redaction is a courtesy, not a sealed channel: the command itself has the values.",
           "inputSchema": schema(json!({ "command": { "type": "array", "items": { "type": "string" }, "description": "[program, args…]; no secrets here" }, "env": map, "environment": { "type": "string", "description": "the project's environment to inject (development, staging, production…)" }, "use_project": { "type": "boolean", "description": "also load klav.toml's [env] and [files] (default true)" }, "timeout_seconds": { "type": "integer" } }), &["command"]) },
         { "name": "inject_file", "description": "Prefer run_with_secrets (with env or klav.toml's [files], which Klav removes when the command ends) whenever possible; use inject_file only when a tool needs a file on disk beforehand. Write secrets into a new 0600 file inside the working directory: one reference, or a template with at least one {{ klav://… }}. Returns the path, never the content. Pass ttl_seconds so it disappears, and tell the person the file exists. Attachments (a .p8, a certificate, a key file) go with ref (Item/<attachment name>, as get_item lists it), never in a template. Never cat the file into your context. A `warning` says git would commit the file (add it and *.klav-tmp to .gitignore, or remove the file before any commit), or names a temporary file of a write that was interrupted or is still in progress (tell the person; never delete it yourself).",
           "inputSchema": schema(json!({ "path": { "type": "string" }, "ref": reference, "template": { "type": "string" }, "ttl_seconds": { "type": "integer", "description": "remove the file after this long" }, "overwrite": { "type": "boolean" } }), &["path"]) },
@@ -1345,7 +1356,7 @@ pub(crate) fn tools() -> Value {
         { "name": "list_tasks", "description": "Your recent tasks: pending, running and ended, also those the person offered you without a request (offered: true, with their reason), such as changing reused passwords. Work only with what is in each task's access.",
           "inputSchema": { "type": "object", "properties": {} } },
         { "name": "end_task", "description": "End one of your tasks when the job is done (or to withdraw a pending one).",
-          "inputSchema": { "type": "object", "properties": { "task_id": { "type": "string" }, "reason": { "type": "string" } }, "required": ["task_id", "reason"] } },
+          "inputSchema": { "type": "object", "properties": { "task_id": { "type": "string" }, "reason": { "type": "string" } }, "required": ["task_id"] } },
     ]);
     if let Some(arr) = list.as_array_mut() {
         arr.push(request_secret_tool);

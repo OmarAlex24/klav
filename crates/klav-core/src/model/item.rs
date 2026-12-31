@@ -573,6 +573,20 @@ pub fn template(kind: ItemKind) -> &'static [(&'static str, &'static str, FieldK
     }
 }
 
+/// The field a reference to a whole item of `kind` means when it is put in
+/// a variable or a file: the one secret the type exists for. `None` for a
+/// type without one obvious secret (a card, a note, an environment) and for
+/// a one-time password seed, which is never injected.
+pub const fn main_secret_field(kind: ItemKind) -> Option<&'static str> {
+    match kind {
+        ItemKind::Login => Some("password"),
+        ItemKind::ApiKey => Some("api_key"),
+        ItemKind::Database => Some("url"),
+        ItemKind::SshKey => Some("private_key"),
+        _ => None,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawField {

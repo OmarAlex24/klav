@@ -89,11 +89,11 @@ impl Session {
         let mut located = Vec::with_capacity(references.len());
         for reference in references {
             let (item, field) = self.locate(reference, scope)?;
-            let field = field.ok_or_else(|| {
-                ClientError::Invalid(format!(
-                    "{reference} names an item, not a field (add /password, /credential…)"
-                ))
-            })?;
+            let field = match field {
+                Some(field) => field,
+                // `klav://Vault/Project/Stripe` in a variable means its key.
+                None => self.main_field(reference, item)?,
+            };
             located.push((reference.clone(), item, field));
         }
         let ids: Vec<ItemId> = located.iter().map(|(_, item, _)| *item).collect();
@@ -1386,6 +1386,15 @@ pub async fn run(
     drop(values);
     drop(from_environment);
     let mut child = spawned.map_err(|e| {
+        // The system reports a missing working directory as a missing
+        // program.
+        if let Some(cwd) = req.cwd.as_deref().filter(|c| !c.is_dir()) {
+            return ClientError::Invalid(format!(
+                "cannot run {}: the working directory {} no longer exists; start this session again in a folder that does",
+                program.to_string_lossy(),
+                cwd.display()
+            ));
+        }
         ClientError::Invalid(format!("cannot run {}: {e}", program.to_string_lossy()))
     })?;
     let stdout = child.stdout.take().map(|s| tokio::spawn(read_capped(s)));
