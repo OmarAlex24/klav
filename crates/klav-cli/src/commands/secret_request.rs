@@ -51,12 +51,21 @@ pub(crate) async fn secret_request_cmd(ctx: &mut Ctx, cmd: SecretRequestCommand)
             let rows: Vec<Vec<String>> = cards
                 .iter()
                 .map(|c| {
-                    let target = card_target(c);
+                    let permissions = c.asks_permissions();
+                    let target = if permissions {
+                        super::permission_request::wants(c)
+                    } else {
+                        card_target(c)
+                    };
                     vec![
                         c.id.to_string(),
                         c.status.as_str().to_owned(),
                         c.agent.clone(),
-                        c.mode.as_str().to_owned(),
+                        if permissions {
+                            "permissions".to_owned()
+                        } else {
+                            c.mode.as_str().to_owned()
+                        },
                         target,
                         c.reason.clone(),
                     ]
@@ -74,7 +83,11 @@ pub(crate) async fn secret_request_cmd(ctx: &mut Ctx, cmd: SecretRequestCommand)
             if json.json {
                 return output::json(card);
             }
-            print_card(card);
+            if card.asks_permissions() {
+                super::permission_request::print_card(card);
+            } else {
+                print_card(card);
+            }
             Ok(())
         }
         SecretRequestCommand::Fulfill(args) => fulfill(ctx, *args).await,
@@ -194,14 +207,14 @@ async fn stop_issuer(ctx: &mut Ctx, id: &str, json: bool) -> CliResult<()> {
     }
 }
 
-async fn cards(ctx: &mut Ctx, all: bool) -> CliResult<Vec<SecretRequestCard>> {
+pub(super) async fn cards(ctx: &mut Ctx, all: bool) -> CliResult<Vec<SecretRequestCard>> {
     Ok(match ctx.backend().await? {
         Backend::Direct(u) => u.secret_requests(all).await?,
         Backend::Daemon(d) => call(d, Request::SecretRequests { all }).await?,
     })
 }
 
-async fn deny(ctx: &mut Ctx, card: &SecretRequestCard) -> CliResult<SecretRequestCard> {
+pub(super) async fn deny(ctx: &mut Ctx, card: &SecretRequestCard) -> CliResult<SecretRequestCard> {
     let id = card.id;
     let digest = card.proposal_digest.clone();
     Ok(match ctx.backend().await? {
@@ -227,6 +240,12 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
             "secret request {} is {}, not pending",
             card.id,
             card.status.as_str()
+        )));
+    }
+    if card.asks_permissions() {
+        return Err(usage(format!(
+            "request {} asks for permissions, not for a secret: `klav permission-request approve {}`",
+            card.id, card.id
         )));
     }
     if let Some(err) = &card.proposal_error {
@@ -427,12 +446,13 @@ fn card_target(card: &SecretRequestCard) -> String {
     }
 }
 
-fn print_card(card: &SecretRequestCard) {
+/// The part every request's card starts with: who asks, why and until when.
+pub(super) fn print_request_header(card: &SecretRequestCard, what: &str) {
     output::line(&format!(
         "{}  {}  ({} · {}){}",
         card.id,
         card.status.as_str(),
-        card.mode.as_str(),
+        what,
         card.agent_id,
         if card.from_sandbox() {
             "  [From a sandbox]"
@@ -480,6 +500,10 @@ fn print_card(card: &SecretRequestCard) {
     if let Some(decided_at) = card.decided_at {
         output::line(&format!("  decided: {}", format_utc(decided_at)));
     }
+}
+
+fn print_card(card: &SecretRequestCard) {
+    print_request_header(card, card.mode.as_str());
     if let Some(err) = &card.proposal_error {
         output::warn(&format!("proposal error: {err}"));
         return;
@@ -812,13 +836,13 @@ fn build_proxy_proposal(args: &AgentSecretRequestCreateArgs) -> CliResult<Option
     Ok(Some(proposal))
 }
 
-async fn open_session(ctx: &Ctx, agent: Option<&str>) -> CliResult<Session> {
+pub(super) async fn open_session(ctx: &Ctx, agent: Option<&str>) -> CliResult<Session> {
     let name = klav_sdk::config::pick(&ctx.home, agent)?;
     let agent = Agent::load(&ctx.home, &name)?;
     Ok(Session::open(agent).await?)
 }
 
-fn secret_request_id(text: &str) -> CliResult<SecretRequestId> {
+pub(super) fn secret_request_id(text: &str) -> CliResult<SecretRequestId> {
     text.trim()
         .parse()
         .map_err(|_| usage(format!("{text:?} is not a secret request ID")))

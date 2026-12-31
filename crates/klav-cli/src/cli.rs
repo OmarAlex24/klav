@@ -119,6 +119,11 @@ pub(crate) enum Command {
     /// ADR 0046).
     #[command(subcommand, name = "secret-request")]
     SecretRequest(SecretRequestCommand),
+    /// Permission requests from agents: more projects, permissions, sites or
+    /// time than you gave them. Approving adds to what the agent has and
+    /// never takes anything away (person side, ADR 0067).
+    #[command(subcommand, name = "permission-request")]
+    PermissionRequest(PermissionRequestCommand),
     /// The audit log: who used what, when and why; `log verify` checks it.
     Log(LogArgs),
     /// Browser extension: native messaging host manifests.
@@ -758,6 +763,121 @@ pub(crate) struct SecretRequestFulfillArgs {
     pub(crate) json: JsonFlag,
 }
 
+/// `klav permission-request …` (person side, ADR 0067).
+#[derive(Debug, Subcommand)]
+pub(crate) enum PermissionRequestCommand {
+    /// List pending permission requests (or `--all` for recent ones).
+    #[command(alias = "ls")]
+    List {
+        /// Include approved, denied and expired requests.
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        json: JsonFlag,
+    },
+    /// Show what the agent asks for next to what it has now.
+    Show {
+        /// Request ID (or unique prefix).
+        id: String,
+        #[command(flatten)]
+        json: JsonFlag,
+    },
+    /// Give the agent what it asked for, or part of it, with Touch ID or
+    /// the master password. It keeps everything it had.
+    Approve(Box<PermissionRequestApproveArgs>),
+    /// Deny the whole request.
+    Deny {
+        /// Request ID (or unique prefix).
+        id: String,
+        #[command(flatten)]
+        json: JsonFlag,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PermissionRequestApproveArgs {
+    /// Request ID (or unique prefix).
+    pub(crate) id: String,
+    /// Leave something out (repeatable): a project as the agent wrote it, a
+    /// permission, `sites`, `hours` or `end`.
+    #[arg(long, value_name = "WHAT")]
+    pub(crate) without: Vec<String>,
+    /// Share another of your projects for one the agent asked for:
+    /// "Personal/Atlas=Personal/General" (repeatable).
+    #[arg(long = "project", value_name = "ASKED=YOURS")]
+    pub(crate) projects: Vec<String>,
+    /// Also give a permission that is off by default, such as `reveal` or
+    /// `delete` (repeatable).
+    #[arg(long, value_name = "PERMISSION", value_parser = parse_permission)]
+    pub(crate) also: Vec<klav_core::policy::Permission>,
+    /// Give a permission as `ask` even if the agent asked for `allow`
+    /// (repeatable).
+    #[arg(long, value_name = "PERMISSION", value_parser = parse_permission)]
+    pub(crate) ask: Vec<klav_core::policy::Permission>,
+    /// Do not ask for `[y/N]` confirmation.
+    #[arg(long, short = 'y')]
+    pub(crate) yes: bool,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
+/// `klav agent permission-request …` (agent side, ADR 0067).
+#[derive(Debug, Subcommand)]
+pub(crate) enum AgentPermissionRequestCommand {
+    /// Ask the person. What this agent has already is left out. Exit codes:
+    /// 0 approved or already granted, 4 pending, 5 denied, 6 expired.
+    Create(Box<AgentPermissionRequestCreateArgs>),
+    /// Wait for the person's decision. Exit codes: 0 approved, 4 pending,
+    /// 5 denied, 6 expired, 7 paused, 8 account deleting.
+    Wait {
+        /// Request ID.
+        id: String,
+        /// How long to wait (`10m` default).
+        #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = parse_duration)]
+        timeout: std::time::Duration,
+        /// Agent name (default: `$KLAV_AGENT` or the only one).
+        #[arg(long, env = "KLAV_AGENT")]
+        agent: Option<String>,
+        #[command(flatten)]
+        json: JsonFlag,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AgentPermissionRequestCreateArgs {
+    /// Why you need it, for the person (1 to 500 characters).
+    #[arg(long)]
+    pub(crate) reason: String,
+    /// A project, as `Vault/Project` (repeatable).
+    #[arg(long = "project", value_name = "VAULT/PROJECT")]
+    pub(crate) projects: Vec<String>,
+    /// A permission to use without asking each time (repeatable).
+    #[arg(long, value_name = "PERMISSION", value_parser = parse_permission)]
+    pub(crate) allow: Vec<klav_core::policy::Permission>,
+    /// A permission to use with the person's approval each time
+    /// (repeatable). Prefer it to `--allow`.
+    #[arg(long, value_name = "PERMISSION", value_parser = parse_permission)]
+    pub(crate) ask: Vec<klav_core::policy::Permission>,
+    /// A site to fill logins on, such as `github.com` or `*.github.com`
+    /// (repeatable), when your grant limits them.
+    #[arg(long = "fill-site", value_name = "SITE")]
+    pub(crate) fill_sites: Vec<klav_core::policy::DomainPattern>,
+    /// Work at any hour, when your grant has a schedule.
+    #[arg(long)]
+    pub(crate) any_hour: bool,
+    /// Keep the access this many days from now, when your grant ends sooner.
+    #[arg(long, value_name = "DAYS")]
+    pub(crate) extend_days: Option<u32>,
+    /// Wait this long for the decision (default: do not wait).
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub(crate) wait: Option<std::time::Duration>,
+    /// Agent name (default: `$KLAV_AGENT` or the only one).
+    #[arg(long, env = "KLAV_AGENT")]
+    pub(crate) agent: Option<String>,
+    #[command(flatten)]
+    pub(crate) json: JsonFlag,
+}
+
 /// `klav agent secret-request …` (agent side, ADR 0046).
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentSecretRequestCommand {
@@ -932,6 +1052,11 @@ pub(crate) enum AgentCommand {
     /// ever reaching this agent (agent side, ADR 0046).
     #[command(subcommand, name = "secret-request")]
     SecretRequest(AgentSecretRequestCommand),
+    /// Ask the person for more than this agent's grant gives it: a project,
+    /// a permission, a site to fill, any hour, more time (agent side, ADR
+    /// 0067).
+    #[command(subcommand, name = "permission-request")]
+    PermissionRequest(AgentPermissionRequestCommand),
     /// Approve an agent, or change its grant (person side; Touch ID or the
     /// master password). `grant` is the same command.
     #[command(alias = "grant")]

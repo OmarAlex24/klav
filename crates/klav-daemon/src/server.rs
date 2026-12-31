@@ -2476,6 +2476,7 @@ fn person_write(request: &Request) -> bool {
             | Request::EndTask { .. }
             | Request::FulfillSecretRequest { .. }
             | Request::DenySecretRequest { .. }
+            | Request::ApprovePermissionRequest { .. }
             | Request::RevokeAgent { .. }
             | Request::ProxyUse { .. }
             | Request::ProxyCloud { .. }
@@ -2624,6 +2625,7 @@ fn counts_as_use(request: &Request) -> bool {
         | Request::EndTask { .. }
         | Request::FulfillSecretRequest { .. }
         | Request::DenySecretRequest { .. }
+        | Request::ApprovePermissionRequest { .. }
         | Request::RevokeAgent { .. }
         | Request::GrantChangeApply { .. }
         | Request::ProxyUse { .. }
@@ -3969,6 +3971,7 @@ fn will_ask(state: &State, request: &Request, caller: Option<&Caller>) -> bool {
             ..
         }
         | Request::AddToTask { password, .. }
+        | Request::ApprovePermissionRequest { password, .. }
         | Request::OfferTask { password, .. }
         | Request::ProxyUse { password, .. }
         | Request::ProxyCloud { password, .. }
@@ -4917,6 +4920,7 @@ async fn dispatch(
         | Request::EndTask { .. }
         | Request::FulfillSecretRequest { .. }
         | Request::DenySecretRequest { .. }
+        | Request::ApprovePermissionRequest { .. }
         | Request::AgentRevocations
         | Request::GrantEditor { .. }
         | Request::GrantChangePrepare { .. }
@@ -5873,6 +5877,40 @@ async fn dispatch_agents(
                 u.deny_secret_request(card.id, &digest).await.map_err(e)?,
                 warnings,
             )
+        }
+        Request::ApprovePermissionRequest {
+            request,
+            input,
+            password,
+        } => {
+            let pending = u.secret_requests(false).await.map_err(e)?;
+            let id = klav_client::secret_requests::find_secret_request(&pending, &request)
+                .map_err(e)?
+                .id;
+            // Everything is checked and the new grant built before asking,
+            // so the dialog says what the agent really gets.
+            let prepared = Box::pin(u.prepare_permission_approval(id, &input))
+                .await
+                .map_err(e)?;
+            // No lines: an earlier try signed the grant and lost the
+            // connection. Telling the agent widens nothing.
+            if !prepared.lines().is_empty() {
+                let more: Vec<Widening<'_>> =
+                    prepared.lines().iter().filter_map(Widening::of).collect();
+                confirm(
+                    Prompt::GrantChange {
+                        agent: prepared.agent(),
+                        more: &more,
+                    },
+                    password,
+                )?;
+            }
+            let mut warnings = warnings;
+            warnings.extend(prepared.warnings().iter().cloned());
+            let result = Box::pin(u.commit_permission_approval(prepared))
+                .await
+                .map_err(e)?;
+            ok(result, warnings)
         }
         Request::AgentRevocations => {
             let pending = u.pending_revocations();

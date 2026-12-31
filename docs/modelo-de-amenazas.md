@@ -641,6 +641,20 @@ Columna **Fase**: número de fase del roadmap en que se implementa la mitigació
 | T378 | Un informe viejo o falso hace que la persona o Klav actúen con números equivocados | Solo informativo: el enclave nunca lo lee y nada autoriza con él; el cliente no muestra uno de más de 20 minutos, con la ventana terminada o malformado (desconocido, nunca cero) | construido (ADR 0063) |
 | T379 | El uso revela lo que hizo la persona | Solo bytes, el límite y el fin de la ventana: ni perfil, ni host, ni ruta, ni sandbox, ni cuerpo; solo lo leen las sesiones de la cuenta | construido (ADR 0063) |
 
+### 5.35 Solicitudes de permisos de un agente (propuesto, ADR 0067)
+
+> **Propuesto el 2026-12-30 (ADR [0067](decisiones/0067-agent-permission-requests.md)).** Un agente pide proyectos, permisos, sitios, horario o plazo que su grant no le da, y la persona lo decide en una tarjeta desde el iPhone, la Mac o la terminal. Viaja como una solicitud de secreto (ADR 0046) con otra forma dentro del sobre cifrado: el servidor no cambia. Las IDs siguen a T380 y el riesgo al 168.
+
+| ID | Amenaza | Mitigación | Fase |
+|---|---|---|---|
+| T381 | Un agente comprometido o confundido pide de más, o insiste hasta que la persona aprueba por cansancio | La tarjeta la arma el dispositivo con el grant en vigor y la bóveda de la persona; el motivo va marcado como palabras del agente; `reveal`, `delete` y el `inject` sin preguntar de un emisor de sandboxes empiezan sin marcar y, marcados, se dan preguntando cada vez salvo que la persona diga otra cosa; la tarjeta nombra todos los proyectos donde valdrá cada permiso, y el botón dice si se queda fuera un proyecto que la persona no tiene; se puede dar `ask` en lugar de `allow` o solo una parte; aprobar pide presencia siempre; como mucho 5 pendientes por agente, y la pausa de agentes las corta. Riesgo 169 | construido (ADR 0067) |
+| T382 | El servidor inventa una solicitud a nombre de un agente, o cambia el motivo | HPKE en modo base no autentica a quien sella, como en ADR 0046. Lo concedido va en un grant para la identidad pública de ese agente, tomada del grant firmado en vigor, que el servidor no tiene. El motivo va en claro y se muestra como del agente, no como de Klav | construido (ADR 0067) |
+| T383 | La tarjeta cambia entre que se muestra y se firma (otra propuesta, otro grant, un proyecto renombrado) | La aprobación nombra el resumen de la propuesta, la versión del grant y los proyectos por ID; el dispositivo vuelve a leer y verificar todo y no firma si algo cambió | construido (ADR 0067) |
+| T384 | Aprobar quita al agente algo que tenía, o afloja una regla que la persona no vio | El grant nuevo parte del que está en vigor y solo añade; un efecto, un sitio o una fecha más amplios que lo pedido se rechazan; las reglas heredadas de un entorno protegido se conservan (ADR 0032 §4.3); un grant con reglas escritas a mano solo acepta proyectos | construido (ADR 0067) |
+| T385 | El agente aprende, pidiendo nombres, qué proyectos tiene la persona | La respuesta de crear es la misma exista o no el proyecto. Solo aprende de lo que se le concede, en su grant | construido (ADR 0067) |
+| T386 | Un programa local o la extensión aprueba sin la persona | `klavd` pide Touch ID o la contraseña maestra en cada aprobación, con lo que el agente recibe armado por él; la extensión puede ver y denegar, nunca aprobar; el iPhone pide Face ID | construido (ADR 0067) |
+| T387 | Un dispositivo sin actualizar guarda como secreto lo que pide una solicitud de permisos, o la toma por manipulación | `mode: "permissions"` no existe en el formato de secretos: la propuesta no se lee, la tarjeta pide actualizar Klav y solo deja denegar. La bitácora no tiene acciones nuevas | construido (ADR 0067) |
+
 ## 6. Fuera de alcance (explícito)
 
 - **Malware con privilegios de root o administrador** en el dispositivo del usuario o en la máquina del agente mientras está desbloqueado: puede leer memoria, teclado y pantalla. Klav solo reduce la ventana (bloqueo rápido, `zeroize`, `mlock`).
@@ -899,3 +913,7 @@ Riesgos de las capas 11 y 12 del ADR [0057](decisiones/0057-post-quantum-cryptog
 Riesgos del ADR [0063](decisiones/0063-hosted-traffic-policy.md), propuesto el 2026-12-16:
 
 168. **Un servidor comprometido puede quitarle el límite diario a una cuenta** (T376, **aceptado; construido**, ADR 0063 §1 y §2): la política vive en la configuración de `klav-server`, no en la imagen firmada del enclave, así que quien controla el servidor puede dar `unlimited` a una cuenta suya y gastar la salida de Klav por el enclave. No lee ni usa credenciales de nadie: siguen las demás cuotas por cuenta (50 sandboxes, 300 peticiones por minuto, cuerpos de 32 MiB, 24 *streams*, 32 túneles, 64 llamadas a la vez, 4 puentes), las listas de hosts firmadas por cada persona y los límites por IP del anfitrión. Los informes de uso muestran cuánto gasta cada cuenta.
+
+Riesgos del ADR [0067](decisiones/0067-agent-permission-requests.md), propuesto el 2026-12-30:
+
+169. **La persona puede dar de más desde el teléfono** (T381, **aceptado; construido**, ADR 0067 §3 y §4): una tarjeta bien escrita por un agente comprometido puede convencerla. Los frenos son las casillas sin marcar, el motivo a la vista, la presencia y que todo queda en la bitácora; quitar permisos sigue en la app de Mac y en la terminal, y pausar a los agentes funciona desde el iPhone.

@@ -1889,7 +1889,8 @@ tocar lo demás.
 - **Herramientas** (todas con `reason` obligatorio, y `wait_seconds`,
   `approval_id` y `task_id` opcionales): `search_items`, `get_item`, `fill_login`, `fill_card`,
   `run_with_secrets`, `inject_file`, `get_totp`, `reveal`, `create_item`,
-  `update_item`, `delete_item` y `request_access`, y las del cambio
+  `update_item`, `delete_item`, `request_access`, `request_permissions` y
+  `get_permission_request` (arriba), y las del cambio
   asistido (abajo).
 - **`create_item` con `generate`** (ADR 0022 §7): `generate: true`, o
   `{type?, site?, field?}`. `type` es el del generador (`smart` por
@@ -2429,6 +2430,51 @@ klav approval wait <id> [--timeout 10m] [--agent NOMBRE] [--json]   # el agente
   llave del agente. Si la llave solo está en `KLAV_AGENT_KEY` (sin llavero
   ni archivo), la terminal donde el agente corre `klav approval wait`
   también necesita esa variable (ADR 0015).
+
+### Solicitudes de permisos
+
+Cuando a un agente le falta algo que su grant no le da, lo pide y tú decides
+(ADR [0067](decisiones/0067-agent-permission-requests.md)). Es lo mismo que
+muestra «Cambiar permisos…» en la app de Mac: proyectos, permisos, sitios,
+horario y plazo.
+
+```sh
+klav permission-request list [--all] [--json]
+klav permission-request show <id> [--json]
+klav permission-request approve <id> [--without QUE]… [--project PEDIDO=TUYO]…
+    [--also PERMISO]… [--ask PERMISO]… [-y] [--json]
+klav permission-request deny <id> [--json]
+
+klav agent permission-request create --reason "…" [--project BOVEDA/PROYECTO]…
+    [--allow PERMISO]… [--ask PERMISO]… [--fill-site SITIO]… [--any-hour]
+    [--extend-days N] [--wait 10m] [--agent NOMBRE] [--json]
+klav agent permission-request wait <id> [--timeout 10m] [--agent NOMBRE] [--json]
+```
+
+- **`show`** pone lo que pide junto a lo que el agente tiene ahora: `+` cambia,
+  `=` ya lo tiene, `?` no tienes un proyecto con ese nombre (o tienes varios) y
+  `x` no se puede dar desde aquí.
+- **`approve` solo añade.** El agente conserva todos los proyectos y permisos
+  que tenía, al contrario que `klav agent approve`, que escribe el grant
+  entero. Pide Touch ID o la contraseña maestra siempre.
+  - `reveal`, `delete` y el `inject` sin preguntar de un agente que arranca
+    sandboxes no se dan salvo que los nombres con `--also`.
+  - `--project "Personal/Atlas=Personal/General"` comparte uno de tus
+    proyectos en lugar del que el agente nombró.
+  - `--ask` da un permiso en `ask` aunque pidiera `allow`. `--without` deja
+    fuera un proyecto, un permiso, `sites`, `hours` o `end`.
+  - Si el grant del agente cambió desde que viste la solicitud, no firma nada.
+- **`create`** quita lo que el agente ya tiene. Si no queda nada, sale con 0 y
+  no te molesta. Un proyecto que no está en su grant y uno que no existe se
+  ven igual desde el agente: lo sabes tú, en la tarjeta.
+- **`wait`** sale con 0 (aprobada), 4 (pendiente), 5 (denegada) o 6 (vencida).
+  Con `--json`, `access` dice qué puede hacer el agente ahora: puede ser solo
+  una parte de lo que pidió. Una solicitud vence en una hora y cada agente
+  puede tener 5 pendientes, contando las de secretos.
+- En `klav mcp` son `request_permissions` y `get_permission_request`.
+- Un dispositivo sin actualizar dice que no puede leer la solicitud y solo
+  deja denegarla. `klav secret-request list` también las muestra, con el modo
+  `permissions`.
 
 ### Tareas
 

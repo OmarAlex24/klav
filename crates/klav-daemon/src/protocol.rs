@@ -509,6 +509,20 @@ pub enum Request {
         /// Card's `proposal_digest` (hex): refuses if the request changed.
         digest: String,
     },
+    /// Approves an agent's permission request (ADR 0067) with what the
+    /// person left checked: signs a new grant that only adds to the one in
+    /// force, and then the request's decision. Always asks for presence
+    /// (Touch ID, or `password`), saying what the agent gets. Listing and
+    /// denying are `secret_requests` and `deny_secret_request`. Answer:
+    /// `ApprovePermissionsResult`.
+    ApprovePermissionRequest {
+        /// Request ID or unique prefix.
+        request: String,
+        /// The card's digest and grant version, and what was chosen.
+        input: klav_client::permission_requests::ApprovePermissions,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretText>,
+    },
     /// What an agent saw, from its grant and the audit log.
     AgentExposure {
         agent: klav_core::ids::AgentId,

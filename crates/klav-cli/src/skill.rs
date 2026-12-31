@@ -146,6 +146,10 @@ const PUBLISHED: &[(&str, &str)] = &[
         "0.3.9",
         "3b2d7526309dcf228de445894fae7aeacb28f94b630be5c06b5cda13907f2ee3",
     ),
+    (
+        "0.3.10",
+        "7f22466587cfb40939bd637b306bae5273d62a3f99da2691ee6ec022c71b55b1",
+    ),
 ];
 
 /// Every skill Klav published as `name: klav-migrate`, oldest first.
@@ -528,6 +532,9 @@ mod tests {
             "environment",
             "development",
             "default_env",
+            // What the agent has now, in the answer to `request_permissions`
+            // (ADR 0067).
+            "access",
         ];
         let tools = crate::mcp::tools();
         let names: Vec<&str> = tools

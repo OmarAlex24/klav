@@ -2052,6 +2052,8 @@ Una negativa del proxy a una petición con `id` es HTTP `200` con un error JSON-
 
 ADR [0046](decisiones/0046-agent-secret-requests.md). Un agente activo que no sea un proxy de credenciales pide a la persona que añada un elemento que falta (`mode: "create"`) o actualice un campo secreto de uno existente (`mode: "update"`). La propuesta viaja cifrada con HPKE a la identidad X25519 de la cuenta (`proposal_blob`, tipo `0x25`, especificación §13.14); por estas rutas nunca pasa un valor secreto.
 
+> **Solicitudes de permisos (ADR [0067](decisiones/0067-agent-permission-requests.md)).** Usan estas mismas rutas, con `mode: "create"` y otra forma de la propuesta dentro del `0x25` (especificación §13.14). El servidor no las distingue: no ve qué piden, y sus topes, avisos y eventos son los de una solicitud de secreto.
+
 **El agente** (peticiones firmadas, §8.2):
 
 | Método y ruta | Cuerpo | Respuesta |

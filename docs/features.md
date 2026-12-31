@@ -156,6 +156,7 @@ An agent has its own identity and a grant you approve: a set of projects and a p
 | `reveal` | A value into the agent's context. Denied by default | — | Rust `Session::access` |
 | `create_item`, `update_item`, `delete_item` | Change items. `create_item` can generate a password the agent never sees, and makes a temporary item with `ttl` or `expires_at_ms`. Only the person changes an expiry: `update_item` and the server refuse an agent's | — | Rust `Session::create_item`, `update_item`, `trash_item`, `create_item_generated` |
 | `request_access` | Ask you for a permission instead of failing | — | Rust `Session::access` |
+| `request_permissions`, `get_permission_request` | Ask you for a project, a permission, sites, any hour or more time its grant doesn't give it | `klav agent permission-request create\|wait` | Rust `Session::request_permissions` |
 | `request_task`, `get_task`, `list_tasks`, `end_task` | Tasks (see below) | `klav agent task request\|wait\|show\|end` | Rust and Node |
 | `change_password_url`, `rotate_password`, `rotate_confirm`, `rotate_cancel` | Assisted password change | — | Rust `klav_sdk::rotate` |
 | `passkey_sign_in` | Sign in with your passkey, inside a task | — | Rust `klav_sdk::passkeys` |
@@ -182,6 +183,7 @@ The Rust SDK has every action. With only `klav agent …`, an agent cannot searc
 
 - **Approvals:** when the policy says `ask`, the agent's request waits for you. Approve once, for a while ("approve for 15 min", up to 24 h), or deny. The agent waits in the background (`klav approval wait`) and retries with the approval. [cli.md](cli.md#aprobaciones-ask)
 - **Tasks:** before a job over several items or sites, the agent asks once with `request_task`. You see one card, uncheck what you don't want and approve. "End task" stops it. `reveal` and `delete` never go in a task; `passkey` and `rotate` only work inside one. A request outside the task can be approved once or added to the task. [cli.md](cli.md#tareas)
+- **Permission requests:** when an agent needs something its grant doesn't give it, it asks for it with `request_permissions`. You see which agent, what and why, next to what it has now, and approve all, part or none (`klav permission-request`). Approving adds to what the agent has, never takes anything away, and always asks for Touch ID, Face ID or the master password. [cli.md](cli.md#solicitudes-de-permisos), [ADR 0067](decisiones/0067-agent-permission-requests.md)
 - **Where you decide:** CLI `klav approval` and `klav task`, the popup, the iOS app (with push notifications and Face ID), and the Mac app's Requests (with Touch ID or the master password).
 
 ### Audit log

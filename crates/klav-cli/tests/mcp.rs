@@ -149,19 +149,28 @@ fn the_mcp_server_hands_actions_not_values() {
         "passkey_sign_in",
         "request_secret",
         "get_secret_request",
+        "request_permissions",
+        "get_permission_request",
     ] {
         assert!(names.contains(&wanted), "{wanted} missing");
     }
     // Every tool takes a reason, except reading the agent's own tasks
     // (ADR 0021 §7: `get_task(task_id)`, `list_tasks()`) or its own secret
-    // request (ADR 0046: `get_secret_request(request_id)`), and ending a
+    // request (ADR 0046: `get_secret_request(request_id)`) or permission
+    // request (ADR 0067), and ending a
     // task, whose reason is obvious.
     assert!(
         tools
             .iter()
             .filter(|t| !matches!(
                 t["name"].as_str(),
-                Some("get_task" | "list_tasks" | "get_secret_request" | "end_task")
+                Some(
+                    "get_task"
+                        | "list_tasks"
+                        | "get_secret_request"
+                        | "get_permission_request"
+                        | "end_task"
+                )
             ))
             .all(|t| {
                 t["inputSchema"]["required"]
@@ -404,7 +413,7 @@ fn the_mcp_server_hands_actions_not_values() {
         "request_access",
         json!({ "ref": "Site", "permission": "reveal", "reason": "need it" }),
     );
-    assert!(err && text.contains("klav agent approve claude"), "{text}");
+    assert!(err && text.contains("request_permissions"), "{text}");
     let (text, err) = mcp.tool("delete_item", json!({ "ref": "New", "reason": "clean up" }));
     assert!(err && text.contains("denies"), "{text}");
 

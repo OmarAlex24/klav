@@ -674,7 +674,7 @@ impl Session {
                 );
                 let shared = self.granted_projects();
                 ClientError::NotFound(format!(
-                    "project {wanted:?}: it is not shared with this agent, or it does not exist. Shared with this agent: {}. The item may be in one of those: look for it with search_items (`klav agent search`) and use the exact reference it returns. If you do need {wanted:?}, tell the person: they choose the projects of an agent in Klav's Mac app, in Agents › Change permissions",
+                    "project {wanted:?}: it is not shared with this agent, or it does not exist. Shared with this agent: {}. The item may be in one of those: look for it with search_items (`klav agent search`) and use the exact reference it returns. If you do need {wanted:?}, ask the person for it with request_permissions (`klav agent permission-request create`): they decide on their phone or computer",
                     if shared.is_empty() {
                         "none".to_owned()
                     } else {

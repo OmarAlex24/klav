@@ -48,6 +48,9 @@ pub(crate) async fn agent_cmd(ctx: &mut Ctx, cmd: AgentCommand) -> CliResult<()>
         AgentCommand::SecretRequest(cmd) => {
             super::secret_request::agent_secret_request_cmd(ctx, cmd).await
         }
+        AgentCommand::PermissionRequest(cmd) => {
+            super::permission_request::agent_permission_request_cmd(ctx, cmd).await
+        }
         AgentCommand::Show { agent, json } => {
             let found = find(ctx, &agent).await?;
             let exposure: Exposure = match ctx.backend().await? {

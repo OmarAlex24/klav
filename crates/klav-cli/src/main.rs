@@ -36,8 +36,8 @@ use klav_client::Home;
 use crate::cli::{Cli, Command};
 use crate::commands::{
     account, agent, bridge, client, deletion, device, env, extension, generate, generated, health,
-    import, inject, item, log, pqc, presence as presence_command, proxy, release,
-    run as run_command, sandbox, secret_request, skill as skill_command, task, vault,
+    import, inject, item, log, permission_request, pqc, presence as presence_command, proxy,
+    release, run as run_command, sandbox, secret_request, skill as skill_command, task, vault,
 };
 use crate::context::Ctx;
 use crate::error::CliResult;
@@ -79,6 +79,9 @@ async fn run(cli: Cli) -> CliResult<()> {
         Command::Approval(cmd) => agent::approval_cmd(&mut ctx, cmd).await,
         Command::Task(cmd) => task::task_cmd(&mut ctx, cmd).await,
         Command::SecretRequest(cmd) => secret_request::secret_request_cmd(&mut ctx, cmd).await,
+        Command::PermissionRequest(cmd) => {
+            permission_request::permission_request_cmd(&mut ctx, cmd).await
+        }
         Command::Log(args) => log::log_cmd(&mut ctx, args).await,
         Command::Extension(cmd) => extension::extension_cmd(&mut ctx, cmd).await,
         Command::Mcp(args) => mcp::mcp_cmd(&ctx, args).await,
