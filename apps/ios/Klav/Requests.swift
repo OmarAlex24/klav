@@ -19,7 +19,7 @@ struct RequestsSection: View {
                         .id(agent.id)
                 }
                 ForEach(model.secretRequests, id: \.decisionKey) { sr in
-                    SecretRequestCard<AppModel>(card: sr, highlighted: highlighted == sr.id)
+                    AgentAskCard<AppModel>(card: sr, highlighted: highlighted == sr.id)
                         .padding(.top, 16)
                         .id(sr.id)
                 }

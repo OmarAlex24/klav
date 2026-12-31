@@ -349,6 +349,36 @@
         }
       }
     },
+    "%@ has the permissions you chose.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ya tiene los permisos que elegiste."
+          }
+        }
+      }
+    },
+    "%@ has what you chose, without the project %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ tiene lo que elegiste, sin el proyecto %@."
+          }
+        }
+      }
+    },
+    "%@ has what you chose, without the projects it asked for.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ tiene lo que elegiste, sin los proyectos que pidió."
+          }
+        }
+      }
+    },
     "%@ header": {
       "comment": "Allow a credential in Sentinel: the header a preset puts the value in, such as x-api-key",
       "localizations": {
@@ -474,6 +504,17 @@
         }
       }
     },
+    "%@ knows it already has them.": {
+      "comment": "Toast: the agent had every permission it asked for",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ya sabe que los tiene."
+          }
+        }
+      }
+    },
     "%@ left · ends at %@": {
       "localizations": {
         "es": {
@@ -542,6 +583,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ usados · Sin límite diario"
+          }
+        }
+      }
+    },
+    "%@ wants more access to your Klav": {
+      "comment": "A permission request: the agent's name in bold",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ quiere más acceso a tu Klav"
           }
         }
       }
@@ -1740,6 +1792,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld más"
+          }
+        }
+      }
+    },
+    "%lld more days": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld días más"
           }
         }
       }
@@ -4896,6 +4958,16 @@
         }
       }
     },
+    "Approve without the project": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobar sin el proyecto"
+          }
+        }
+      }
+    },
     "Approved by": {
       "extractionState": "manual",
       "localizations": {
@@ -4995,6 +5067,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Preguntar por cada herramienta"
+          }
+        }
+      }
+    },
+    "Ask me each time": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preguntarme"
           }
         }
       }
@@ -6287,6 +6369,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Elegir otro login"
+          }
+        }
+      }
+    },
+    "Choose another project": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elegir otro proyecto"
           }
         }
       }
@@ -7685,6 +7777,16 @@
         }
       }
     },
+    "Create “%@”": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crear «%@»"
+          }
+        }
+      }
+    },
     "Create “%@” project": {
       "comment": "Mac, «Link a repository»: opens «New project» with the repository’s name",
       "localizations": {
@@ -8261,6 +8363,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Listo"
+          }
+        }
+      }
+    },
+    "Don’t ask me": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin preguntarme"
           }
         }
       }
@@ -9158,6 +9270,17 @@
         }
       }
     },
+    "Fill on %@": {
+      "comment": "A permission request: more sites where the agent may fill a login",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rellenar en %@"
+          }
+        }
+      }
+    },
     "Fill passwords with Klav": {
       "extractionState": "manual",
       "localizations": {
@@ -9766,6 +9889,17 @@
         }
       }
     },
+    "Give an agent the permissions you chose": {
+      "comment": "What Face ID or the master password is asked for",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dar a un agente los permisos que elegiste"
+          }
+        }
+      }
+    },
     "Go": {
       "localizations": {
         "es": {
@@ -10296,6 +10430,27 @@
         }
       }
     },
+    "In all its projects: %@": {
+      "comment": "A permission request: where the permissions below count",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En todos sus proyectos: %@"
+          }
+        }
+      }
+    },
+    "In place of “%@”": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En lugar de «%@»"
+          }
+        }
+      }
+    },
     "In the Bitwarden web vault, open Tools → Export vault. In the apps it’s File → Export vault, or Settings → Export vault.": {
       "localizations": {
         "es": {
@@ -10610,12 +10765,32 @@
         }
       }
     },
+    "It already has everything it asks for. Let it know so it can go on.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya tiene todo lo que pide. Avísale para que siga."
+          }
+        }
+      }
+    },
     "It already has their keys. With an honest server it can’t use them any more; a dishonest one could still let it open what you add there later. Changing the keys wraps those projects’ items again and gives the other agents that hold them a new grant, without asking you.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Ya tiene sus llaves. Con un servidor honrado deja de poder usarlas; uno malicioso podría dejarle abrir lo que añadas ahí después. Cambiar las llaves vuelve a envolver los elementos de esos proyectos y da un grant nuevo a los demás agentes que los tienen, sin preguntarte."
+          }
+        }
+      }
+    },
+    "It already has: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya tiene: %@"
           }
         }
       }
@@ -10656,6 +10831,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Se instaló con cargo install. Para usar el klav de esta app, quítalo en Terminal:"
+          }
+        }
+      }
+    },
+    "It can’t see it today.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoy no lo ve."
           }
         }
       }
@@ -10810,6 +10995,16 @@
         }
       }
     },
+    "It keeps what it has now: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conserva lo que ya tiene: %@"
+          }
+        }
+      }
+    },
     "It loses every access at once, and its pending requests expire. This doesn’t ask for Face ID or Touch ID: it only takes access away.": {
       "localizations": {
         "es": {
@@ -10917,6 +11112,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se confirmó que eres tú. No se aprobó nada."
+          }
+        }
+      }
+    },
+    "It will be able to delete any item in those projects.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Podrá borrar cualquier elemento de esos proyectos."
           }
         }
       }
@@ -11122,6 +11327,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Conservarla"
+          }
+        }
+      }
+    },
+    "Keep its access until %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conservar su acceso hasta el %@"
           }
         }
       }
@@ -12715,6 +12930,16 @@
         }
       }
     },
+    "Let it know": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avisarle"
+          }
+        }
+      }
+    },
     "Let one confirmation last 5 minutes": {
       "localizations": {
         "es": {
@@ -13947,6 +14172,16 @@
         }
       }
     },
+    "New and still empty: save in it what the agent needs.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuevo y todavía vacío: guarda ahí lo que el agente necesite."
+          }
+        }
+      }
+    },
     "New environment": {
       "localizations": {
         "es": {
@@ -14924,6 +15159,16 @@
         }
       }
     },
+    "Not from here: %@. This agent’s own rules limit it in another way; change them in Agents on your Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desde aquí no: %@. Las reglas de este agente lo limitan de otra forma; cámbialas en Agentes, en tu Mac."
+          }
+        }
+      }
+    },
     "Not in use": {
       "comment": "Development › Map (docs/macos.md §13)",
       "localizations": {
@@ -15353,6 +15598,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ahora borra la exportación"
+          }
+        }
+      }
+    },
+    "Now it ends on %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ahora termina el %@."
           }
         }
       }
@@ -16692,31 +16947,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open it to enter the value directly in Klav."
+            "value": "Open it to see what it asks for and decide in Klav."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ábrelo para escribir el valor directo en Klav."
+            "value": "Ábrelo para ver qué pide y decidir en Klav."
           }
         }
       }
     },
     "PUSH_SECRET_REQUEST_TITLE": {
-      "comment": "Secret request push (ADR 0046): the server sends only this key",
+      "comment": "Secret request push (ADR 0046): the server sends only this key. An agent's permission request (ADR 0067) uses it too, so it names neither.",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "An agent is asking for a secret"
+            "value": "An agent needs something from you"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Un agente pide un secreto"
+            "value": "Un agente necesita algo de ti"
           }
         }
       }
@@ -18184,6 +18439,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pedir una invitación"
+          }
+        }
+      }
+    },
+    "Request denied.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Petición denegada."
           }
         }
       }
@@ -20181,6 +20446,17 @@
         }
       }
     },
+    "See the project %@": {
+      "comment": "A permission request: one project the agent would get",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver el proyecto %@"
+          }
+        }
+      }
+    },
     "See the theft signal in %@": {
       "localizations": {
         "es": {
@@ -20685,6 +20961,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Configuración"
+          }
+        }
+      }
+    },
+    "Several of your projects have this name. Choose which one to share.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varios de tus proyectos se llaman así. Elige cuál compartir."
           }
         }
       }
@@ -22148,6 +22434,16 @@
         }
       }
     },
+    "The agent will read your passwords and keys as they are, not just use them.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El agente leerá tus contraseñas y llaves tal cual, no solo las usará."
+          }
+        }
+      }
+    },
     "The agent will sign in with your passkey; your approval counts as verification": {
       "localizations": {
         "es": {
@@ -23548,6 +23844,16 @@
         }
       }
     },
+    "This agent has no access to your Klav anymore: there is nothing to approve.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente ya no tiene acceso a tu Klav: no hay nada que aprobar."
+          }
+        }
+      }
+    },
     "This agent has no grant to change.": {
       "localizations": {
         "es": {
@@ -23610,6 +23916,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este agente inicia sandboxes. Elige «Gestionar perfiles de sandbox…» para revisar sus permisos y la dirección del proxy."
+          }
+        }
+      }
+    },
+    "This agent starts sandboxes: it could hand them your secrets without you knowing.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente inicia sandboxes: podría pasarles tus secretos sin que lo sepas."
           }
         }
       }
@@ -23731,6 +24047,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este dispositivo"
+          }
+        }
+      }
+    },
+    "This device can’t read what the agent has now, so it doesn’t change it. Update Klav.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo no puede leer lo que el agente tiene ahora, así que no lo cambia. Actualiza Klav."
           }
         }
       }
@@ -23949,6 +24275,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esto es lo que va a cambiar Klav:"
+          }
+        }
+      }
+    },
+    "This is your credential proxy. Choose what it may use in Sentinel, on your Mac.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este es tu proxy de credenciales. Elige qué puede usar en Sentinel, en tu Mac."
           }
         }
       }
@@ -24348,6 +24684,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hoy"
+          }
+        }
+      }
+    },
+    "Today it asks you each time.": {
+      "comment": "A permission request: what the agent has now",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoy te pregunta cada vez."
+          }
+        }
+      }
+    },
+    "Today it can’t.": {
+      "comment": "A permission request: what the agent has now",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoy no puede."
+          }
+        }
+      }
+    },
+    "Today, only %@.": {
+      "comment": "A permission request: the hours the agent has now («Mon–Fri 08:00–20:00»)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoy, solo %@."
+          }
+        }
+      }
+    },
+    "Today, only on %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoy, solo en %@."
+          }
+        }
+      }
+    },
+    "Today, only on the sites you chose.": {
+      "comment": "A permission request: what the agent has now",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoy, solo en los sitios que elegiste."
           }
         }
       }
@@ -25130,6 +25520,16 @@
         }
       }
     },
+    "Use Klav at any hour": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar Klav a cualquier hora"
+          }
+        }
+      }
+    },
     "Use Klav’s (keep a copy)": {
       "localizations": {
         "es": {
@@ -25728,6 +26128,17 @@
         }
       }
     },
+    "Wants more access": {
+      "comment": "A permission request (ADR 0067): the line above the agent's name, and the notification",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pide más acceso"
+          }
+        }
+      }
+    },
     "Wants the one-time code for %@": {
       "localizations": {
         "es": {
@@ -25785,6 +26196,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Quiere borrar %@"
+          }
+        }
+      }
+    },
+    "Wants to do it without asking you.": {
+      "comment": "A permission request: what the agent asks for",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pide hacerlo sin preguntarte."
+          }
+        }
+      }
+    },
+    "Wants to do it, asking you each time.": {
+      "comment": "A permission request: what the agent asks for",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pide hacerlo preguntándote cada vez."
           }
         }
       }
@@ -26512,12 +26945,12 @@
         }
       }
     },
-    "You answered a secret request": {
+    "You answered an agent’s request": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Respondiste una solicitud de secreto"
+            "value": "Respondiste a la petición de un agente"
           }
         }
       }
@@ -26612,16 +27045,6 @@
         }
       }
     },
-    "You denied a secret request": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Denegaste una solicitud de secreto"
-          }
-        }
-      }
-    },
     "You denied a task": {
       "localizations": {
         "es": {
@@ -26652,12 +27075,32 @@
         }
       }
     },
+    "You denied an agent’s request": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denegaste la petición de un agente"
+          }
+        }
+      }
+    },
     "You gave an agent access": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Diste acceso a un agente"
+          }
+        }
+      }
+    },
+    "You gave an agent the permissions it asked for": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le diste a un agente los permisos que pidió"
           }
         }
       }
@@ -26669,6 +27112,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Le das acceso a"
+          }
+        }
+      }
+    },
+    "You have no project with this name. Choose where its keys are, or create an empty one.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No tienes ningún proyecto con este nombre. Elige dónde están sus llaves o crea uno vacío."
           }
         }
       }
@@ -27447,12 +27900,12 @@
         }
       }
     },
-    "answered a secret request": {
+    "answered an agent’s request": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "respondió una solicitud de secreto"
+            "value": "respondió a la petición de un agente"
           }
         }
       }
@@ -27549,12 +28002,12 @@
         }
       }
     },
-    "asked you for a secret": {
+    "asked you for a secret or permissions": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "te pidió un secreto"
+            "value": "te pidió un secreto o permisos"
           }
         }
       }
@@ -27759,16 +28212,6 @@
         }
       }
     },
-    "denied a secret request": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "denegó una solicitud de secreto"
-          }
-        }
-      }
-    },
     "denied a task": {
       "localizations": {
         "es": {
@@ -27785,6 +28228,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "denegó un agente"
+          }
+        }
+      }
+    },
+    "denied an agent’s request": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "denegó la petición de un agente"
           }
         }
       }
@@ -28391,6 +28844,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "dio acceso a un agente"
+          }
+        }
+      }
+    },
+    "gave an agent the permissions it asked for": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "le dio a un agente los permisos que pidió"
           }
         }
       }

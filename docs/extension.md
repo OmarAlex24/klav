@@ -1251,6 +1251,13 @@ can read `input.value` after the fill ([threat
 model](modelo-de-amenazas.md) T102). Klav only keeps the values
 out of its API's responses.
 
+### Permission requests
+
+A permission request ([ADR 0067](decisiones/0067-agent-permission-requests.md))
+shows who asks, for what and why (`src/ui/permissionRequests.ts`), and only
+"Deny": approving is on the iPhone, the Mac and the CLI, and the native host
+refuses `approve_permission_request` from the browser.
+
 ### Task requests
 
 A task ([ADR 0021](decisiones/0021-solicitudes-de-tarea.md)) shows at the top

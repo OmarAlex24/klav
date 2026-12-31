@@ -1791,8 +1791,29 @@ final class MacModel: ObservableObject, RequestsModel {
         let digest = card.proposalDigest
         _ = try await run { try $0.denySecretRequest(id: id, proposalDigest: digest) }
         secretRequests.removeAll { $0.id == id }
-        show(Toast(text: String(localized: "Secret request denied.")))
+        show(Toast(text: card.permissions == nil ? String(localized: "Secret request denied.") : PermissionWords.denied))
         changed()
+    }
+
+    /// Gives an agent what the person left checked on its permission
+    /// request (ADR 0067): `klavd` always asks for Touch ID, or the master
+    /// password where there is none.
+    func approvePermissions(_ card: SecretRequestItem, input: PermissionApprovalInput) async throws {
+        let id = card.id
+        do {
+            try await withPresenceResult(PermissionWords.presenceReason) { engine, password in
+                try engine.approvePermissionRequestWithPassword(id: id, input: input, password: password)
+            } done: { [weak self] report in
+                // Agents shows the new permissions the next time it opens.
+                self?.invalidate([.agents])
+                self?.secretRequests.removeAll { $0.id == id }
+                self?.show(Toast(text: PermissionWords.approved(card, input, report)))
+            }
+        } catch {
+            // What the agent has may have changed since the card: show it.
+            loadRequests()
+            throw error
+        }
     }
 
     /// Signs the agent's grant for these projects (the CLI's default policy).

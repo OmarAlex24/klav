@@ -10,6 +10,7 @@ import { daemon } from "../shared/messages";
 import { type ApprovalView, DaemonError, type DaemonStatus, type Permission, type SecretRequestCard, type TaskCard } from "../shared/protocol";
 import { h } from "./dom";
 import { presence } from "./presence";
+import { asksPermissions, pendingPermissionRequest } from "./permissionRequests";
 import { pendingSecretRequest } from "./secretRequests";
 import { describeTarget, errorText } from "./strings";
 import { liveTask, pendingTask } from "./tasks";
@@ -159,7 +160,10 @@ export function watchApprovals(section: HTMLElement, status: DaemonStatus, quiet
     const wanted: [string, () => Shown][] = [
       ...secretRequests
         .filter((c) => c.status === "pending")
-        .map((c): [string, () => Shown] => [`secret:${c.id}:${c.proposal_digest}`, () => pendingSecretRequest(c, status, again)]),
+        .map((c): [string, () => Shown] => [
+          `secret:${c.id}:${c.proposal_digest}`,
+          () => (asksPermissions(c) ? pendingPermissionRequest(c, again) : pendingSecretRequest(c, status, again)),
+        ]),
       ...tasks.filter((c) => c.status === "pending").map((c): [string, () => Shown] => [`ask:${c.id}:${c.request_digest}`, () => pendingTask(c, status, again)]),
       ...pending.map((a): [string, () => Shown] => [`approval:${a.id}:${a.request_digest}:${a.task?.id ?? ""}:${String(a.task?.can_add ?? false)}`, () => card(a, status, again)]),
       ...tasks

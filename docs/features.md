@@ -177,13 +177,13 @@ The Rust SDK has every action. With only `klav agent …`, an agent cannot searc
 ### Grants and policies
 
 - `klav agent approve` sets the projects or vaults, `allow`/`ask`/`deny` per permission, the sites where `fill` works (`--fill-domain`), weekly hours, an expiry and a policy file. Running it again changes the grant.
-- **Change a grant:** the CLI (`klav agent approve` on an active agent) and the Mac app (Development › Agents › "Change permissions…"). Both show only what changes before anything is signed. Widening asks for Touch ID or the master password; narrowing asks for nothing. The iOS app shows agents but cannot change their permissions yet.
+- **Change a grant:** the CLI (`klav agent approve` on an active agent) and the Mac app (Development › Agents › "Change permissions…"). Both show only what changes before anything is signed. Widening asks for Touch ID or the master password; narrowing asks for nothing. The iOS app can't change them by itself, but approves what an agent asks for (see "Permission requests" below).
 
 ### Approvals and tasks
 
 - **Approvals:** when the policy says `ask`, the agent's request waits for you. Approve once, for a while ("approve for 15 min", up to 24 h), or deny. The agent waits in the background (`klav approval wait`) and retries with the approval. [cli.md](cli.md#aprobaciones-ask)
 - **Tasks:** before a job over several items or sites, the agent asks once with `request_task`. You see one card, uncheck what you don't want and approve. "End task" stops it. `reveal` and `delete` never go in a task; `passkey` and `rotate` only work inside one. A request outside the task can be approved once or added to the task. [cli.md](cli.md#tareas)
-- **Permission requests:** when an agent needs something its grant doesn't give it, it asks for it with `request_permissions`. You see which agent, what and why, next to what it has now, and approve all, part or none (`klav permission-request`). Approving adds to what the agent has, never takes anything away, and always asks for Touch ID, Face ID or the master password. [cli.md](cli.md#solicitudes-de-permisos), [ADR 0067](decisiones/0067-agent-permission-requests.md)
+- **Permission requests:** when an agent needs something its grant doesn't give it, it asks for it with `request_permissions`. You see which agent, what and why, next to what it has now, and approve all, part or none (`klav permission-request`). Approving adds to what the agent has, never takes anything away, and always asks for Touch ID, Face ID or the master password. The iPhone and the Mac show it as a card in Requests, where you can also create a project the agent asked for and you don't have; the extension shows it and can only deny it. [cli.md](cli.md#solicitudes-de-permisos), [ADR 0067](decisiones/0067-agent-permission-requests.md)
 - **Where you decide:** CLI `klav approval` and `klav task`, the popup, the iOS app (with push notifications and Face ID), and the Mac app's Requests (with Touch ID or the master password).
 
 ### Audit log

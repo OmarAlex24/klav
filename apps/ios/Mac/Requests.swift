@@ -21,7 +21,7 @@ struct RequestsPane: View {
                                                    matched: model.launchedMatch(agent)) { reviewing = agent }
                     }
                     ForEach(model.secretRequests, id: \.decisionKey) { sr in
-                        SecretRequestCard<MacModel>(card: sr)
+                        AgentAskCard<MacModel>(card: sr)
                     }
                     ForEach(model.tasks.filter { $0.status == "pending" }, id: \.decisionKey) { task in
                         PendingTaskCard<MacModel>(card: task)

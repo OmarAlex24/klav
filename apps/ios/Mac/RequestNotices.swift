@@ -56,6 +56,7 @@ enum RequestNotices {
     /// in quotes, the agent's words. From a sandbox, the issuer that
     /// started it, with «From a sandbox» (ADR 0053 §3.3).
     static func secretRequest(_ sr: SecretRequestItem) -> RequestNotice {
+        if sr.permissions != nil { return permissions(sr) }
         let who = sr.fromSandbox
             ? (SandboxRequestWords.issuer(sr) ?? ActivityWords.shown(sr.agent, max: 40))
             : ActivityWords.shown(sr.agent, max: 40)
@@ -76,6 +77,15 @@ enum RequestNotices {
                              subtitle: sr.fromSandbox ? SandboxRequestWords.badge : "",
                              body: reason.isEmpty ? what : "\(what)\n“\(reason)”",
                              thread: sr.agentId)
+    }
+
+    /// «claude-code» · «Wants more access» and its reason. What it
+    /// asks for is on the card: a notification is no place to decide it.
+    private static func permissions(_ sr: SecretRequestItem) -> RequestNotice {
+        let what = PermissionWords.mark
+        let reason = ActivityWords.shown(sr.reason, max: 120)
+        return RequestNotice(id: sr.id, title: ActivityWords.shown(sr.agent, max: 40),
+                             body: reason.isEmpty ? what : "\(what)\n“\(reason)”", thread: sr.agentId)
     }
 
     /// The kind a request names, in the interface's words; nil for one

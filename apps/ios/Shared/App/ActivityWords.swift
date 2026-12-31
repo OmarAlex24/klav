@@ -49,9 +49,13 @@ enum ActivityWords {
         case "agent.egress_pinned": return String(localized: "You pinned where an agent may connect")
         case "secret_request.decided":
             switch e.outcome {
-            case "fulfilled": return String(localized: "You saved a secret an agent asked for")
-            case "denied": return String(localized: "You denied a secret request")
-            default: return String(localized: "You answered a secret request")
+            // A secret names the item it was saved in; permissions (ADR
+            // 0067) travel as the same request and name none.
+            case "fulfilled": return e.itemId == nil
+                ? String(localized: "You gave an agent the permissions it asked for")
+                : String(localized: "You saved a secret an agent asked for")
+            case "denied": return String(localized: "You denied an agent’s request")
+            default: return String(localized: "You answered an agent’s request")
             }
         default: return String(localized: "You") + " " + did(e)
         }
@@ -122,12 +126,14 @@ enum ActivityWords {
         case ("sandbox.revoked", _): return sandboxEnded(e.outcome)
         case ("sandbox.store_reset", _): return String(localized: "started a new sandbox store")
         case ("sandbox.revoke_requested", _): return String(localized: "revoked sandbox access")
-        case ("secret_request.created", _): return String(localized: "asked you for a secret")
+        case ("secret_request.created", _): return String(localized: "asked you for a secret or permissions")
         case ("secret_request.decided", _):
             switch e.outcome {
-            case "fulfilled": return String(localized: "saved a secret an agent asked for")
-            case "denied": return String(localized: "denied a secret request")
-            default: return String(localized: "answered a secret request")
+            case "fulfilled": return e.itemId == nil
+                ? String(localized: "gave an agent the permissions it asked for")
+                : String(localized: "saved a secret an agent asked for")
+            case "denied": return String(localized: "denied an agent’s request")
+            default: return String(localized: "answered an agent’s request")
             }
         default: return e.action
         }

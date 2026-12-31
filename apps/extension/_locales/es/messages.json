@@ -2001,5 +2001,56 @@
   },
   "cancel": {
     "message": "Cancelar"
+  },
+  "pr_agent_asks": {
+    "message": "$1 pide más acceso"
+  },
+  "pr_project": {
+    "message": "Proyecto $1"
+  },
+  "pr_allow": {
+    "message": "$1, sin preguntarte",
+    "description": "$1: a permission."
+  },
+  "pr_ask": {
+    "message": "$1, preguntándote cada vez",
+    "description": "$1: a permission."
+  },
+  "pr_list": {
+    "message": "Ver la lista"
+  },
+  "pr_fill": {
+    "message": "Rellenar en el navegador"
+  },
+  "pr_inject": {
+    "message": "Inyectar en comandos"
+  },
+  "pr_totp": {
+    "message": "Códigos de un solo uso"
+  },
+  "pr_reveal": {
+    "message": "Ver valores"
+  },
+  "pr_create": {
+    "message": "Crear elementos"
+  },
+  "pr_update": {
+    "message": "Editar elementos"
+  },
+  "pr_delete": {
+    "message": "Borrar elementos"
+  },
+  "pr_sites": {
+    "message": "Rellenar en $1",
+    "description": "$1: sites."
+  },
+  "pr_hours": {
+    "message": "Usar Klav a cualquier hora"
+  },
+  "pr_days": {
+    "message": "$1 días más"
+  },
+  "pr_where": {
+    "message": "Apruébalo en Klav, en tu iPhone o tu Mac. Desde aquí solo puedes denegarlo."
   }
 }

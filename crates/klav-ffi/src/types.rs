@@ -1450,6 +1450,11 @@ pub struct SecretRequestItem {
     /// The card may offer "Also let this sandbox use it now" (Q6 (a)),
     /// unchecked by default, under the proxy toggle.
     pub attach_available: bool,
+    /// The agent asks for more access, not for a secret (ADR 0067): the
+    /// card shows this instead of a hidden field, and ignores
+    /// `proposal_error`, which is what an older app shows.
+    #[uniffi(default = None)]
+    pub permissions: Option<crate::PermissionRequestInfo>,
 }
 
 /// Values the person enters to fulfill a pending secret request (ADR 0046).
