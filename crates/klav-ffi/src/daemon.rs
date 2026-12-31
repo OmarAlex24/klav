@@ -51,6 +51,10 @@ use crate::health::{
 };
 use crate::import::{count, file_info, missing, row};
 use crate::pause::{DevAgentInfo, PauseInfo, agent_id, dev_agents, optional_agent};
+use crate::permission_requests::{
+    PermissionApprovalInput, PermissionApprovalReport, permission_approval,
+    permission_approval_report,
+};
 use crate::presence::{
     CHANGED_WHILE_CONFIRMING, HELD_WAIT, Held, HeldInfo, PASSWORD_CHECK_RUNNING, PresenceSetting,
     UnlockOutcome, UnlockQuestionInfo,
@@ -1629,6 +1633,35 @@ impl DaemonEngine {
             password: password.map(SecretText::new),
         })?;
         Ok(fulfill_secret_request_output(res))
+    }
+
+    /// Approves an agent's permission request with what the person left
+    /// checked (ADR 0067). `klavd` always asks for Touch ID.
+    pub fn approve_permission_request(
+        &self,
+        id: String,
+        input: PermissionApprovalInput,
+    ) -> KlavResult<PermissionApprovalReport> {
+        self.approve_permission_request_with_password(id, input, None)
+    }
+
+    /// `approve_permission_request` with the master password instead of
+    /// Touch ID.
+    pub fn approve_permission_request_with_password(
+        &self,
+        id: String,
+        input: PermissionApprovalInput,
+        password: Option<String>,
+    ) -> KlavResult<PermissionApprovalReport> {
+        let result: Option<klav_client::permission_requests::ApprovePermissionsResult> = self
+            .call_new(Request::ApprovePermissionRequest {
+                request: id,
+                input: permission_approval(&input)?,
+                password: password.map(SecretText::new),
+            })?;
+        result
+            .map(permission_approval_report)
+            .ok_or_else(update_klavd)
     }
 
     /// Denies a pending secret request through `klavd` (signed by the account).

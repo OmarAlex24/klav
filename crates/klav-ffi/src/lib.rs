@@ -41,6 +41,10 @@ use klav_proto::auth::{DeviceKind, PushEnvironment};
 use secrecy::ExposeSecret;
 use serde::Serialize;
 
+use crate::permission_requests::{
+    permission_approval, permission_approval_report, permission_request_info,
+};
+
 mod activity;
 mod biometric;
 mod bridges;
@@ -59,6 +63,7 @@ mod import;
 mod local_proxy;
 mod mcp;
 mod pause;
+mod permission_requests;
 #[cfg(feature = "daemon")]
 mod presence;
 mod proxy_grant;
@@ -97,6 +102,7 @@ pub use import::ImportSession;
 pub use local_proxy::{LocalProxyInfo, LocalProxyState, LocalRevokeInfo, LocalSandboxInfo};
 pub use mcp::{McpLocalClientInfo, McpServerInfo, McpServersInfo};
 pub use pause::{AgentPauseInfo, AgentRole, DevAgentInfo, PauseInfo};
+pub use permission_requests::*;
 #[cfg(feature = "daemon")]
 pub use presence::{
     HeldInfo, HoldState, PresenceAskInfo, PresenceKeyKind, PresenceLasts, PresenceSetting,
@@ -955,6 +961,7 @@ pub(crate) fn secret_request_item(card: SecretRequestCard) -> SecretRequestItem 
             .map(|n| klav_core::text::shown(n, MAX_AGENT_TEXT))
             .collect(),
         attach_available: card.attach_available,
+        permissions: card.permissions.map(permission_request_info),
     }
 }
 
@@ -2004,6 +2011,42 @@ impl KlavCore {
             let req = fulfill_secret_request_input(input);
             let res = self.runtime.block_on(u.fulfill_secret_request(id, &req))?;
             Ok(fulfill_secret_request_output(res))
+        })
+    }
+
+    /// Approves an agent's permission request with what the person left
+    /// checked (ADR 0067; the app checks Face ID first): signs a new grant
+    /// that only adds to the one in force, and then the decision. Nothing
+    /// is signed if the request or the grant changed since the card.
+    pub fn approve_permission_request(
+        &self,
+        id: String,
+        input: PermissionApprovalInput,
+    ) -> KlavResult<PermissionApprovalReport> {
+        self.with(|u| {
+            let id = secret_request_id(&id)?;
+            let input = permission_approval(&input)?;
+            let result = self.runtime.block_on(async {
+                let prepared = Box::pin(u.prepare_permission_approval(id, &input)).await?;
+                Box::pin(u.commit_permission_approval(prepared)).await
+            })?;
+            Ok(permission_approval_report(result))
+        })
+    }
+
+    /// Creates a project in `vault_id`: the card's «Create» for a project
+    /// an agent asked for and the person doesn't have.
+    pub fn create_project(&self, vault_id: String, name: String) -> KlavResult<ProjectInfo> {
+        self.with(|u| {
+            let vault = VaultId::from_str(vault_id.trim())
+                .map_err(|_| KlavError::invalid("not a vault ID"))?;
+            let id = self
+                .runtime
+                .block_on(u.create_project(vault, name.trim()))?;
+            project_infos(u.projects(Some(vault)))
+                .into_iter()
+                .find(|p| p.id == id.to_string())
+                .ok_or_else(|| KlavError::invalid("the project was created but can't be read yet"))
         })
     }
 

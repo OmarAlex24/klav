@@ -53,7 +53,7 @@ fn agent_line(line: &str) -> String {
     }
 }
 
-fn effect_name(effect: Effect) -> String {
+pub(crate) fn effect_name(effect: Effect) -> String {
     match effect {
         Effect::Allow => "allow",
         Effect::Ask => "ask",
@@ -62,7 +62,7 @@ fn effect_name(effect: Effect) -> String {
     .to_owned()
 }
 
-fn effect(name: &str) -> KlavResult<Effect> {
+pub(crate) fn effect(name: &str) -> KlavResult<Effect> {
     match name.trim() {
         "allow" => Ok(Effect::Allow),
         "ask" => Ok(Effect::Ask),
@@ -692,7 +692,7 @@ pub struct GrantEditorInfo {
     pub expires_at_secs: Option<u64>,
 }
 
-fn read_only_kind(r: ReadOnlyReason) -> ReadOnlyKind {
+pub(crate) fn read_only_kind(r: ReadOnlyReason) -> ReadOnlyKind {
     match r {
         ReadOnlyReason::NotActive => ReadOnlyKind::NotActive,
         ReadOnlyReason::NoGrant => ReadOnlyKind::NoGrant,
@@ -890,11 +890,11 @@ pub struct ChangeLineInfo {
     pub widens: bool,
 }
 
-fn windows(list: &[String]) -> Vec<TimeWindowInfo> {
+pub(crate) fn windows(list: &[String]) -> Vec<TimeWindowInfo> {
     list.iter().filter_map(|w| window_text_info(w)).collect()
 }
 
-fn change_line(l: &ChangeLine) -> ChangeLineInfo {
+pub(crate) fn change_line(l: &ChangeLine) -> ChangeLineInfo {
     let kind = match &l.what {
         ChangeWhat::ProjectAdded { project } => ChangeKind::ProjectAdded {
             project: project.clone(),

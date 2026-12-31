@@ -64,13 +64,17 @@ final class ActivityPaneTests: XCTestCase {
 
     func testProxyAndSecretRequestEventsAreWords() {
         XCTAssertEqual(ActivityWords.did(line("agent.access", permission: "proxy")), "used it through the proxy")
-        XCTAssertEqual(ActivityWords.did(line("secret_request.created")), "asked you for a secret")
+        XCTAssertEqual(ActivityWords.did(line("secret_request.created")), "asked you for a secret or permissions")
         XCTAssertEqual(ActivityWords.permissionName("proxy"), "Proxy")
         // The person's own.
-        XCTAssertEqual(ActivityWords.yours(line("secret_request.decided", outcome: "fulfilled", byAgent: false)),
-                       "You saved a secret an agent asked for")
+        var saved = line("secret_request.decided", outcome: "fulfilled", byAgent: false)
+        saved.itemId = "i1"
+        XCTAssertEqual(ActivityWords.yours(saved), "You saved a secret an agent asked for")
+        // Permissions travel as the same request, and name no item (ADR 0067).
+        saved.itemId = nil
+        XCTAssertEqual(ActivityWords.yours(saved), "You gave an agent the permissions it asked for")
         XCTAssertEqual(ActivityWords.yours(line("secret_request.decided", outcome: "denied", byAgent: false)),
-                       "You denied a secret request")
+                       "You denied an agent’s request")
         XCTAssertEqual(ActivityWords.yours(line("sandbox.revoke_requested", byAgent: false)), "You revoked sandbox access")
         XCTAssertEqual(ActivityWords.yours(line("agent.egress_pinned", byAgent: false)),
                        "You pinned where an agent may connect")
@@ -105,7 +109,8 @@ final class ActivityPaneTests: XCTestCase {
                      ("activated a sandbox", "activó un sandbox"),
                      ("ended a sandbox after a theft signal", "terminó un sandbox tras una señal de robo"),
                      ("used it through the proxy", "lo usó a través del proxy"),
-                     ("asked you for a secret", "te pidió un secreto"),
+                     ("asked you for a secret or permissions", "te pidió un secreto o permisos"),
+                     ("You gave an agent the permissions it asked for", "Le diste a un agente los permisos que pidió"),
                      ("You revoked sandbox access", "Revocaste el acceso de sandboxes"),
                      ("Load more", "Cargar más")]
         for (key, spanish) in pairs {

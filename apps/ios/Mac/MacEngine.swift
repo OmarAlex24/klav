@@ -26,6 +26,8 @@ protocol MacEngine: VaultEngine {
     func addToTaskWithPassword(approvalId: String, requestDigest: String, password: String?) throws -> TaskItem
     func fulfillSecretRequestWithPassword(id: String, input: SecretRequestFulfillInput,
                                           password: String?) throws -> SecretRequestFulfillOutput
+    func approvePermissionRequestWithPassword(id: String, input: PermissionApprovalInput,
+                                              password: String?) throws -> PermissionApprovalReport
     func approveAgentWithPassword(id: String, pairingWords: String, projectIds: [String],
                                   expiresInDays: UInt32?, password: String?) throws -> AgentItem
 
@@ -176,7 +178,6 @@ protocol MacEngine: VaultEngine {
     // attachments. Writes ask for nothing (ADR 0041 §3, P6); an
     // attachment's bytes are a value, so they go through the presence gate.
     func createVault(name: String) throws -> VaultInfo
-    func createProject(vaultId: String, name: String) throws -> ProjectInfo
     func restoreItem(id: String) throws
     func purgeItem(id: String) throws
     /// «Move…»: `klav item move`. A copy in the destination project, under

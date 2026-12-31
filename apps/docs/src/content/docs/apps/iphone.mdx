@@ -60,6 +60,7 @@ If Klav is locked, it asks you to unlock first and keeps the link in memory only
 ## Agents
 
 - **Requests** appear above your vault: what the agent wants, on which item and site, its reason and how long you have. Choose "Approve once", "Approve 15 min" or "Deny". Approving asks for Face ID; denying asks nothing. On a task card, "Waiting for Face ID…" changes to "Approving…" when you finish confirming. If the connection is slow, wait for the result. A running task has "End task". See [Approvals and tasks](/agents/approvals-and-tasks/).
+- **An agent that needs more access** shows a card with what it asks for, why, and what it has now. Uncheck what you don't want to give, and approve with Face ID. If it names a project you don't have, create it right there or choose another. The agent keeps what it had. See [When an agent needs more access](/agents/approvals-and-tasks/#when-an-agent-needs-more-access).
 - **A new agent** that wants to join leads to "Compare words": check the six words against the agent's, choose the projects to share and when access ends. To set permissions one by one, use `klav agent approve` (see [Connect an agent](/agents/connect-an-agent/)).
 - **Notifications:** turn on "Agent notifications" in Settings to hear about requests. A notification carries no details: the app fetches them when you open it. Without notifications, requests still show while the app is open.
 - **The Agents sheet**, the robot button next to "+", has "Pause agents", "Activity" and your agents. An agent with access has "Pause" on its row; open it to "Revoke…" it. See [Pause, change or revoke an agent](/agents/pause-and-revoke/) and [The activity log](/agents/activity-log/).
@@ -101,6 +102,6 @@ You’ll see a warning at 80%. If you reach the limit, retry after the reset. **
 ## What the iPhone app can't do yet
 
 - **Fill cards through AutoFill.** Copy them from the item.
-- **Change an agent's permissions.** Use the Mac app or `klav agent approve`.
+- **Change an agent's permissions on your own.** You can approve what an agent asks for; for anything else, use the Mac app or `klav agent approve`.
 - **Restore from the trash, or remove a device.** The CLI restores with `klav item restore`. Settings › Devices lists your devices and adds one with a QR code; to stop using Klav on a device, sign out on it.
 - **Create an account.** Create it with the Mac app or the CLI, then sign in.

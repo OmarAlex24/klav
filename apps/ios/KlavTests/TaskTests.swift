@@ -121,8 +121,8 @@ extension KlavTests {
     func testTaskNotificationsAndWordsInSpanish() {
         XCTAssertEqual(PushRoute(userInfo: ["klav": ["type": "task", "id": "t1"]]), .task("t1"))
         XCTAssertEqual(PushRoute(userInfo: ["klav": ["type": "secret_request", "id": "sr1"]]), .secretRequest("sr1"))
-        XCTAssertEqual(String(localized: "PUSH_SECRET_REQUEST_TITLE"), "An agent is asking for a secret")
-        XCTAssertEqual(spanish("PUSH_SECRET_REQUEST_TITLE"), "Un agente pide un secreto")
+        XCTAssertEqual(String(localized: "PUSH_SECRET_REQUEST_TITLE"), "An agent needs something from you")
+        XCTAssertEqual(spanish("PUSH_SECRET_REQUEST_TITLE"), "Un agente necesita algo de ti")
         XCTAssertFalse(spanish("PUSH_SECRET_REQUEST_BODY").contains("PUSH"))
         XCTAssertEqual(String(localized: "PUSH_TASK_TITLE"), "An agent is asking for a task")
         XCTAssertEqual(spanish("PUSH_TASK_TITLE"), "Un agente pide una tarea")

@@ -38,6 +38,10 @@ import Foundation
 /// `-KlavSampleDatabaseRequest YES` adds two database requests that
 /// propose an environment link (ADR 0054 §3): `development`, unprotected,
 /// and `production`, protected (`DatabaseRequestSamples`).
+/// `-KlavSamplePermissionRequest YES` adds three permission requests (ADR
+/// 0067): a project that doesn't exist with a sensitive permission, a known
+/// one with sites, hours and an end, and one the agent has already
+/// (`PermissionRequestSamples`); `<id>` instead of YES shows only that one.
 /// `-KlavSampleStopped YES` has no `klavd` answering, as when macOS
 /// enabled its LaunchAgent and never started it (with `-KlavSampleAgent
 /// YES`, «Set up, but not running yet»).
@@ -62,6 +66,10 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             ? DatabaseRequestSamples.cards(now: SampleEngine.now) : [])
         + (UserDefaults.standard.bool(forKey: "KlavSampleSandboxRequest")
             ? SandboxRequestSamples.cards(now: SampleEngine.now) : [])
+        + PermissionRequestSamples.cards(UserDefaults.standard.string(forKey: "KlavSamplePermissionRequest"),
+                                         now: SampleEngine.now)
+    /// Tests: every approval of a permission request, as the card sent it.
+    private(set) var permissionApprovals: [PermissionApprovalInput] = []
     /// Tests: every environment link a fulfilled request asked for.
     private(set) var envLinkCalls: [SecretRequestEnvLinkInput] = []
     /// The issuers whose opt-in a card turned off (ADR 0053 T297).
@@ -1536,6 +1544,55 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
         mutex.lock()
         defer { mutex.unlock() }
         secretRequestList = DatabaseRequestSamples.cards(now: Self.now)
+    }
+
+    /// The permission requests of `PermissionRequestSamples`, for the tests.
+    func showPermissionRequests() {
+        mutex.lock()
+        defer { mutex.unlock() }
+        secretRequestList = PermissionRequestSamples.cards("YES", now: Self.now)
+    }
+
+    func approvePermissionRequest(id: String, input: PermissionApprovalInput) throws -> PermissionApprovalReport {
+        try approvePermissionRequestWithPassword(id: id, input: input, password: nil)
+    }
+
+    func approvePermissionRequestWithPassword(id: String, input: PermissionApprovalInput,
+                                              password: String?) throws -> PermissionApprovalReport {
+        // Every approval lets the agent do more: klavd always asks.
+        try presence(true, password)
+        return try locked {
+            guard let index = secretRequestList.firstIndex(where: { $0.id == id }) else {
+                throw KlavError.NotFound(message: id)
+            }
+            var card = secretRequestList[index]
+            guard card.proposalDigest == input.digest, card.permissions?.grantVersion == input.grantVersion else {
+                throw KlavError.Security(message: "the permissions changed while you were looking at the request")
+            }
+            secretRequestList.remove(at: index)
+            permissionApprovals.append(input)
+            card.status = "fulfilled"
+            card.decidedAt = Self.now
+            var lines = input.projectIds.map { id -> ChangeLineInfo in
+                let project = sampleProjects.first { $0.id == id }
+                return ChangeLineInfo(kind: .projectAdded(project: "\(project?.vault ?? "")/\(project?.name ?? "")"), widens: true)
+            }
+            for given in input.permissions {
+                let before = card.permissions?.permissions.first { $0.permission == given.permission }?.before ?? "deny"
+                lines.append(ChangeLineInfo(kind: .permission(permission: given.permission, before: before, beforeDefault: false,
+                                                              after: given.effect ?? before, afterDefault: false), widens: true))
+            }
+            if var grant = grants[card.agentId] {
+                grant.projects += input.projectIds.compactMap { id in
+                    sampleProjects.first { $0.id == id }.map {
+                        GrantedProjectInfo(vaultId: $0.vaultId, vault: $0.vault, projectId: $0.id, project: $0.name)
+                    }
+                }
+                grant.version += 1
+                grants[card.agentId] = grant
+            }
+            return PermissionApprovalReport(card: card, lines: lines)
+        }
     }
 
     func stopIssuerSecretRequestsWithPassword(id: String, password: String?) throws -> Bool {

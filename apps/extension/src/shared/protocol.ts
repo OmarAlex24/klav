@@ -792,6 +792,19 @@ export interface SecretRequestCard {
   proxy_issuers_keeping?: string[];
   /** The Mac and iPhone may offer "also let this sandbox use it now" (Q6); the extension never does. */
   attach_available?: boolean;
+  /** The agent asks for permissions, not for a secret (ADR 0067): what it wants, as it wrote it. */
+  permission_proposal?: PermissionProposal | null;
+  /** With it: what the person has under those names. The apps show the rest of it. */
+  permissions?: { projects?: { wanted: string; project?: { id: string; name: string } | null }[] } | null;
+}
+
+/** What an agent asks to be allowed (ADR 0067). */
+export interface PermissionProposal {
+  projects?: { vault?: string | null; project: string }[];
+  permissions?: { permission: string; effect: "allow" | "ask" }[];
+  fill_sites?: string[];
+  any_hour?: boolean;
+  extend_days?: number | null;
 }
 
 /** The sandbox on a secret request's card (ADR 0053 §3.3), from the verified log. */

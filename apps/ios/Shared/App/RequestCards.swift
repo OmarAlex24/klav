@@ -17,6 +17,11 @@ protocol RequestsModel: ObservableObject {
     func endTask(_ card: TaskItem) async throws
     func fulfillSecretRequest(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> SecretRequestFulfillOutput
     func denySecretRequest(_ card: SecretRequestItem) async throws
+    /// Gives an agent what the person left checked on its permission
+    /// request (ADR 0067), always with presence.
+    func approvePermissions(_ card: SecretRequestItem, input: PermissionApprovalInput) async throws
+    /// Creates the project an agent asked for and the person doesn't have.
+    func createProject(vaultId: String, name: String) async throws -> ProjectInfo
     /// «Stop this sandbox» on a sandbox's secret request (ADR 0053 §3.3):
     /// revokes it without presence; says what the server answered.
     func stopSandbox(_ card: SecretRequestItem) async throws -> String
@@ -1022,7 +1027,7 @@ struct AgentKey<Model: RequestsModel>: View {
 
     static func line(id: String, words: String?) -> String {
         let short = String(id.prefix(8))
-        guard let words else { return String(localized: "Agent \(short)…") }
+        guard let words, !words.isEmpty else { return String(localized: "Agent \(short)…") }
         return String(localized: "Agent \(short)… · words: \(words)")
     }
 }

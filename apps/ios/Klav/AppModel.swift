@@ -1304,8 +1304,38 @@ final class AppModel: ObservableObject {
             try core.denySecretRequest(id: id, proposalDigest: digest)
         }
         secretRequests.removeAll { $0.id == id }
-        show(Toast(text: String(localized: "Secret request denied.")))
+        show(Toast(text: card.permissions == nil ? String(localized: "Secret request denied.") : PermissionWords.denied))
         await loadRequests()
+    }
+
+    /// Gives an agent what the person left checked on its permission
+    /// request (ADR 0067): it always lets the agent do more, so it always
+    /// asks for Face ID.
+    func approvePermissions(_ card: SecretRequestItem, input: PermissionApprovalInput) async throws {
+        guard let service else { throw KlavError.Locked }
+        guard await confirmPresence(PermissionWords.presenceReason) else {
+            throw RequestError.notConfirmed
+        }
+        let id = card.id
+        do {
+            let report = try await service.run { core, _ in try core.approvePermissionRequest(id: id, input: input) }
+            secretRequests.removeAll { $0.id == id }
+            generation += 1
+            show(Toast(text: PermissionWords.approved(card, input, report)))
+        } catch {
+            // What the agent has may have changed since the card: show it.
+            await loadRequests()
+            throw error
+        }
+        await loadRequests()
+    }
+
+    func createProject(vaultId: String, name: String) async throws -> ProjectInfo {
+        guard let service else { throw KlavError.Locked }
+        let project = try await service.run { core, _ in try core.createProject(vaultId: vaultId, name: name) }
+        show(Toast(text: String(localized: "Project “\(project.name)” created.")))
+        generation += 1
+        return project
     }
 
     /// «Fix my reused passwords» (ADR 0022 §6): everything that can fail is

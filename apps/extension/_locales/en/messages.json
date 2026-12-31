@@ -2127,5 +2127,56 @@
   },
   "cancel": {
     "message": "Cancel"
+  },
+  "pr_agent_asks": {
+    "message": "$1 wants more access"
+  },
+  "pr_project": {
+    "message": "Project $1"
+  },
+  "pr_allow": {
+    "message": "$1, without asking you",
+    "description": "$1: a permission."
+  },
+  "pr_ask": {
+    "message": "$1, asking you each time",
+    "description": "$1: a permission."
+  },
+  "pr_list": {
+    "message": "See the list"
+  },
+  "pr_fill": {
+    "message": "Fill in the browser"
+  },
+  "pr_inject": {
+    "message": "Inject into commands"
+  },
+  "pr_totp": {
+    "message": "One-time codes"
+  },
+  "pr_reveal": {
+    "message": "See values"
+  },
+  "pr_create": {
+    "message": "Create items"
+  },
+  "pr_update": {
+    "message": "Edit items"
+  },
+  "pr_delete": {
+    "message": "Delete items"
+  },
+  "pr_sites": {
+    "message": "Fill on $1",
+    "description": "$1: sites."
+  },
+  "pr_hours": {
+    "message": "Use Klav at any hour"
+  },
+  "pr_days": {
+    "message": "$1 more days"
+  },
+  "pr_where": {
+    "message": "Approve it in Klav on your iPhone or your Mac. From here you can only deny it."
   }
 }

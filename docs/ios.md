@@ -768,6 +768,24 @@ iPhone's camera, Safari (long-pressing a QR code) and
   grammar shows "Security problem" with fixed text and no buttons; nothing the
   server sent reaches the card, and neither the app nor `klav-client` decides it
   or asks for Face ID.
+- **Permission requests** ([ADR 0067](decisiones/0067-agent-permission-requests.md)):
+  "*agent* wants more access to your Klav", its reason ("According to the
+  agent") and one row with a checkbox per thing it would get, with what it has
+  today ("Wants to do it without asking you. Today it asks you each time.").
+  Permissions count in every project of the agent, so a line above them lists
+  those projects as they are checked. The requests arrive in the secret requests'
+  list with `permissions` set; `AgentAskCard` picks the card, which the Mac
+  shares (`Shared/App/PermissionRequestCard.swift`). `reveal`, `delete` and
+  `inject` for an agent that starts sandboxes start unchecked, with what they
+  imply. What it asks to `allow` and has denied can be given as "Ask me each
+  time", which is how the sensitive ones start. A project the person doesn't
+  have shows no checkbox: they choose another or create it there
+  (`create_project`), and until then the button says "Approve without the
+  project". Approving always asks for Face ID and
+  calls `approve_permission_request`, which only adds; if the agent's grant
+  changed since, nothing is signed and the card is read again. When the agent
+  has it all already, "Let it know" only signs the decision. What the person
+  checks survives the refresh; a row whose state changed meanwhile starts over.
 - **Tasks** ([ADR 0021](decisiones/0021-solicitudes-de-tarea.md)): an agent asks for several
   items and permissions for a job, and the person approves them with a single
   card, "*agent* asks for a task". It carries the task's name and the reason
@@ -855,6 +873,10 @@ iPhone's camera, Safari (long-pressing a QR code) and
 | A task | Opened from a notification | Dark |
 |---|---|---|
 | ![A task with the code unchecked and 1 h](img/ios/peticion-tarea.png) | ![The task highlighted in cobalt](img/ios/peticion-tarea-aviso.png) | ![The task in dark mode](img/ios/peticion-tarea-oscuro.png) |
+
+| Permissions, with a project the person doesn't have | Dark |
+|---|---|
+| ![codex asks for the project Atlas and to delete items; "Approve" waits for a project](img/ios/peticion-permisos.png) | ![The same request in dark mode](img/ios/peticion-permisos-oscuro.png) |
 
 | Large text | In English | Current task, in English | Outside the task, in English |
 |---|---|---|---|

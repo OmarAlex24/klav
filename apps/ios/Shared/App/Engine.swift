@@ -53,6 +53,10 @@ protocol VaultEngine: AnyObject, Sendable {
     func secretRequests() throws -> [SecretRequestItem]
     func fulfillSecretRequest(id: String, input: SecretRequestFulfillInput) throws -> SecretRequestFulfillOutput
     func denySecretRequest(id: String, proposalDigest: String) throws -> SecretRequestItem
+    // An agent's permission request (ADR 0067): what the person left
+    // checked, and the project it asked for when there is none.
+    func approvePermissionRequest(id: String, input: PermissionApprovalInput) throws -> PermissionApprovalReport
+    func createProject(vaultId: String, name: String) throws -> ProjectInfo
     func agents() throws -> [AgentItem]
     func approveAgent(id: String, pairingWords: String, projectIds: [String], expiresInDays: UInt32?) throws -> AgentItem
     func denyAgent(id: String) throws
