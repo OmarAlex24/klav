@@ -191,6 +191,15 @@ git clone --single-branch --branch main "https://github.com/<owner>/<repo>.git"
 
 On later boots, run `git fetch origin main` in the checkout to avoid fetching unused branches. For heavy CI jobs or large monorepos, a self-hosted `klav-proxy` has no daily traffic cap.
 
+## GitHub's CLI
+
+Give the sandbox the `github` profile (`klav proxy grant ITEM --preset github`) and `gh` works there as it is: `gh api`, `gh pr list`, `gh pr create` or `gh issue list`, with no `gh auth login` and no token to set. `klav-forward` puts a small script named `gh` first in the sandbox's `PATH`. It runs the real `gh` through Klav's proxy with a placeholder, and the proxy adds your token on the way out.
+
+- **The profile's rules apply.** With the `github` preset, a `DELETE` asks you first and a `PUT` is refused.
+- **It needs the setup lines.** `gh` has to be installed in the sandbox, and the shell has to run `eval "$(klav-forward env)"`.
+- **If Git rewrites your remote** with an `insteadOf` rule, `gh` can't tell which repository you're in. Name it with `gh pr list -R <owner>/<repo>`.
+- **A profile added to a running sandbox** works at its local address. `gh` needs the next sandbox.
+
 ## When a connection fails
 
 Before sending a request, `klav-forward` can try up to three times to open the pinned channel. Klav Cloud can also try up to three times to connect to the provider, checking every address again on each attempt. These connection retries never replay a request body or retry a provider's HTTP response.

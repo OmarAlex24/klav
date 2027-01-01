@@ -3705,6 +3705,14 @@ klav sandbox stop ID | --all [--json]
       probablemente fallan a través del proxy (ADR
       [0036](decisiones/0036-sandboxes-de-agentes.md) §5, decisión del
       2026-11-16).
+    - Con un perfil de `api.github.com` (el *preset* `github`) no hace falta
+      ninguna línea: `klav-forward up` escribe un *shim* de `gh`, y la línea
+      `eval` lo pone primero en el `PATH`. `gh api`, `gh pr list`, `gh pr
+      create` y `gh issue list` funcionan sin `gh auth login` y sin token en
+      el sandbox (ADR [0068](decisiones/0068-one-click-setup.md) §5). Valen
+      las reglas del perfil: con el *preset*, `DELETE` pregunta y `PUT` se
+      rechaza. Si una regla `insteadOf` de Git reescribe el remoto del
+      repositorio, `gh` no lo reconoce: dile cuál es con `-R dueño/repo`.
     - Solo si el sandbox lleva el perfil `maple` (la puerta MCP, ADR 0036
       §7, nota del 2026-11-19, decisión 6), dos líneas que escriben la
       entrada MCP con la CLI de cada cliente, solo donde está instalado

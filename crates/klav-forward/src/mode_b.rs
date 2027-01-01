@@ -10,8 +10,9 @@
 //! - **The files** ([`write_files`]), none secret, under the state
 //!   directory: `mode-b/ca.pem` (`NODE_EXTRA_CA_CERTS`), `mode-b/bundle.pem`
 //!   (the system roots, then `ca.pem`: `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
-//!   `CURL_CA_BUNDLE`), `mode-b/state.json`, and a shim in `bin/` for each
-//!   profile named in [`SHIMS`]. Never the system trust store (T285).
+//!   `CURL_CA_BUNDLE`), `mode-b/state.json`, and the shims of [`SHIMS`] this
+//!   sandbox's profiles call for, in `bin/`. Never the system trust store
+//!   (T285).
 //! - **The listener** ([`serve`]) reads one `CONNECT host:port` head, at most
 //!   [`MAX_CONNECT_HEAD`] within [`CONNECT_HEAD_WAIT`], and answers anything
 //!   else `405 klav_not_allowed`. Then:
@@ -77,10 +78,80 @@ pub const BIN_DIR: &str = "bin";
 /// The only [`ModeBState`] format this version reads and writes.
 pub const STATE_VERSION: u32 = 1;
 
-/// The profiles that get a shim, by name, and the command it wraps (draft
-/// ADR 0043 §1, adopted by ADR 0052 §1): a convention on the name the
-/// presets give a profile. Any other command runs with `klav-forward run`.
-pub const SHIMS: &[(&str, &str)] = &[("northflank", "northflank")];
+/// What a tool that insists on a token gets in its place: the proxy drops
+/// it and adds the real one.
+pub const PLACEHOLDER: &str = "klav-placeholder";
+
+/// When a sandbox gets a [`Shim`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// A profile has this name: a convention on the name its preset gives.
+    Profile(&'static str),
+    /// Mode (b) opens this host on 443, whatever its profile is called. An
+    /// MCP profile never does: it is served only at its base URL.
+    Host(&'static str),
+}
+
+/// A command `up` wraps in a script of its own name (draft ADR 0043 §1,
+/// adopted by ADR 0052 §1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shim {
+    /// The command.
+    pub command: &'static str,
+    when: When,
+}
+
+/// The commands that may get a shim. Any other runs with `klav-forward run`.
+/// - `northflank`, with the `northflank` profile.
+/// - `gh`, when a profile calls `api.github.com` (ADR 0068 §5). It can't
+///   take mode (a)'s base URL: it speaks only HTTPS to any host, and it
+///   makes no call without a token of its own ([`shim_env`]).
+pub const SHIMS: &[Shim] = &[
+    Shim {
+        command: "northflank",
+        when: When::Profile("northflank"),
+    },
+    Shim {
+        command: "gh",
+        when: When::Host("api.github.com"),
+    },
+];
+
+impl Shim {
+    /// Whether a sandbox with these profiles and mode (b) hosts gets it.
+    fn wanted(&self, hosts: &Hosts, profiles: &[String]) -> bool {
+        match self.when {
+            When::Profile(name) => profiles.iter().any(|p| p == name),
+            When::Host(host) => hosts.intercepts(host, 443),
+        }
+    }
+}
+
+/// The variables the shim of `command` sets on top of [`run_env`], none
+/// secret. For `gh`:
+/// - `GH_TOKEN`, the placeholder: without a token `gh` stops before calling.
+///   It also wins over a `GITHUB_TOKEN` or a login the sandbox may have, so
+///   no other token is sent to the proxy.
+/// - `GIT_SSL_CAINFO`: `gh` runs `git`, which inherits `HTTPS_PROXY` but
+///   does not read `CURL_CA_BUNDLE`, nor `SSL_CERT_FILE` where it is built
+///   on GnuTLS (Debian, Ubuntu). It matters when a profile opens
+///   `github.com` too.
+pub fn shim_env(state_dir: &Path, command: &str) -> BTreeMap<&'static str, String> {
+    match command {
+        "gh" => BTreeMap::from([
+            ("GH_TOKEN", PLACEHOLDER.to_owned()),
+            (
+                "GIT_SSL_CAINFO",
+                state_dir
+                    .join(DIR)
+                    .join(BUNDLE_FILE)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        ]),
+        _ => BTreeMap::new(),
+    }
+}
 
 /// Where a system's CA bundle usually is (Debian and Ubuntu, Fedora and
 /// RHEL, openSUSE, Alpine and macOS), after `SSL_CERT_FILE` at `up`.
@@ -853,7 +924,8 @@ fn quoted(text: &str) -> String {
 }
 
 /// Writes mode (b)'s files (ADR 0052 §1.1): `mode-b/` (the CA, the
-/// bundle, the state) and the shims of [`SHIMS`] for `profiles` in `bin/`.
+/// bundle, the state) and, in `bin/`, the shims of [`SHIMS`] that `hosts`
+/// and `profiles` call for.
 /// Whatever an earlier forwarder left is removed first. `exe` is this
 /// program, which the shims run.
 pub fn write_files(
@@ -886,8 +958,8 @@ pub fn write_files(
     let mut shims = Vec::new();
     let wanted: Vec<&str> = SHIMS
         .iter()
-        .filter(|(profile, _)| profiles.iter().any(|p| p == profile))
-        .map(|(_, command)| *command)
+        .filter(|shim| shim.wanted(hosts, profiles))
+        .map(|shim| shim.command)
         .collect();
     if !wanted.is_empty() {
         let bin = state_dir.join(BIN_DIR);
@@ -927,7 +999,7 @@ pub fn remove_files(state_dir: &Path) -> std::io::Result<()> {
     if let Ok(Some(state)) = load_state(state_dir) {
         for shim in &state.shims {
             // A name from our own table: never a path.
-            if SHIMS.iter().any(|(_, command)| command == shim) {
+            if SHIMS.iter().any(|s| s.command == shim) {
                 match std::fs::remove_file(bin.join(shim)) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
                     _ => {}
@@ -1102,6 +1174,39 @@ mod tests {
         assert!(!state_dir.join(BIN_DIR).join("northflank").exists());
         assert!(state_dir.join(BIN_DIR).join("mine").exists());
         assert_eq!(state.shims, list(&["northflank"]));
+    }
+
+    /// `gh` gets its shim by host: whatever the profile is called, and never
+    /// for an MCP profile named `github`, whose host mode (b) does not open.
+    #[test]
+    fn gh_gets_a_shim_only_when_a_profile_opens_githubs_api() {
+        let shims = |hosts: &[&str], profiles: &[&str]| -> Vec<&str> {
+            let (hosts, _) = Hosts::parse(&list(hosts));
+            SHIMS
+                .iter()
+                .filter(|s| s.wanted(&hosts, &list(profiles)))
+                .map(|s| s.command)
+                .collect()
+        };
+        assert_eq!(shims(&["api.github.com"], &["github"]), ["gh"]);
+        assert_eq!(shims(&["api.github.com"], &["github-2"]), ["gh"]);
+        assert_eq!(
+            shims(
+                &["api.github.com", "api.northflank.com"],
+                &["github", "northflank"]
+            ),
+            ["northflank", "gh"]
+        );
+        assert!(shims(&["api.example.com"], &["github"]).is_empty());
+        assert!(shims(&["github.com"], &["github-git"]).is_empty());
+        assert!(shims(&["api.github.com:8443"], &["github"]).is_empty());
+
+        // Only the placeholder, and only for `gh`.
+        let env = shim_env(Path::new("/s"), "gh");
+        assert_eq!(env["GH_TOKEN"], "klav-placeholder");
+        assert_eq!(env["GIT_SSL_CAINFO"], "/s/mode-b/bundle.pem");
+        assert_eq!(env.len(), 2);
+        assert!(shim_env(Path::new("/s"), "northflank").is_empty());
     }
 
     #[test]

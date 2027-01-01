@@ -13,7 +13,7 @@ use klav_core::ids::ItemId;
 use klav_core::policy::Effect;
 use klav_proto::agent::McpHeader;
 
-use super::sandbox::{MAPLE_MCP_PATH, MAPLE_PROFILE, NORTHFLANK_PROFILE};
+use super::sandbox::{GITHUB_PROFILE, MAPLE_MCP_PATH, MAPLE_PROFILE, NORTHFLANK_PROFILE};
 use crate::cli::ProxyGrantArgs;
 use crate::error::{CliResult, usage};
 
@@ -142,7 +142,7 @@ pub(crate) const OPENAI: Preset = Preset {
 /// scoped to the repositories the agent needs is the least it can use.
 pub(crate) const GITHUB: Preset = Preset {
     name: "github",
-    profile: "github",
+    profile: GITHUB_PROFILE,
     upstream: "https://api.github.com",
     header: "authorization",
     prefix: "Bearer ",

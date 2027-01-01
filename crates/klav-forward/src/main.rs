@@ -2282,6 +2282,9 @@ fn run(state_dir: &Path, profile: Option<&str>, shim: Option<&str>, command: &[S
     };
     let mut child = std::process::Command::new(&program);
     child.args(args).envs(mode_b::run_env(state_dir, &state));
+    if let Some(name) = shim {
+        child.envs(mode_b::shim_env(state_dir, name));
+    }
     if let Some(path) = path {
         child.env("PATH", path);
     }
