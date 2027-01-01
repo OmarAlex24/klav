@@ -748,6 +748,10 @@ pub(crate) struct SecretRequestFulfillArgs {
     /// a live sandbox and a base-URL profile.
     #[arg(long = "attach-sandbox", requires = "grant_proxy")]
     pub(crate) attach_sandbox: bool,
+    /// Also let the sandboxes that issuer starts from now on use the new
+    /// profile (ADR 0068 §4; off by default). Only with --attach-sandbox.
+    #[arg(long = "future-sandboxes", requires = "attach_sandbox")]
+    pub(crate) future_sandboxes: bool,
     /// Confirm every device runs a Klav with per-item grants (only for the
     /// account's first per-item grant).
     #[arg(long = "every-device-is-updated")]

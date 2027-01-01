@@ -524,6 +524,7 @@ async fn proposals_and_statements_go_in_v2_only_once_every_device_reads_it() {
         env_link: None,
         proxy_profile: None,
         attach_sandbox: false,
+        future_sandboxes: false,
     };
     match ana
         .fulfill_secret_request(r1, &fulfill(&updated.proposal_digest))

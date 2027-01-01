@@ -116,8 +116,37 @@ enum SandboxRequestWords {
         return String(localized: "Also let “\(label)” use it now, until that sandbox ends")
     }
 
-    /// After saving: what the signed decision did for the sandbox.
+    // MARK: Its issuer's future sandboxes (ADR 0068 §4)
+
+    /// The third toggle shows only once the attach is checked, and only
+    /// while `klav-ffi` says the issuer can gain the profile.
+    static func showsFuture(_ card: SecretRequestItem, grantProxy: Bool, attach checked: Bool) -> Bool {
+        attach(card, grantProxy: grantProxy, checked: checked) && card.futureAvailable && issuer(card) != nil
+    }
+
+    /// What the save sends: never `true` unless the toggle shows and the
+    /// person checked it.
+    static func future(_ card: SecretRequestItem, grantProxy: Bool, attach: Bool, checked: Bool) -> Bool {
+        showsFuture(card, grantProxy: grantProxy, attach: attach) && checked
+    }
+
+    static func futureLabel(_ card: SecretRequestItem) -> String {
+        String(localized: "Also let the sandboxes \(issuerOrThis(card)) starts from now on use it")
+    }
+
+    /// The iPhone's presence reason when the approval outlives the sandbox:
+    /// fixed words, never a name the agent chose (T140).
+    static var futureReason: String { String(localized: "Save, grant to the proxy and allow future sandboxes") }
+
+    /// After saving: what the signed decision and grant did.
     static func saved(_ card: SecretRequestItem, output: SecretRequestFulfillOutput, attachAsked: Bool) -> String {
+        if output.futureIssuer != nil, let profile = output.proxyProfile {
+            guard output.attachedSandbox != nil else {
+                return String(localized: "Saved to Klav and granted to the proxy. That sandbox ended meanwhile, but the ones \(issuerOrThis(card)) starts from now on can use it.")
+            }
+            let label = card.sandboxLabel.map { AgentText.line($0, max: 64) } ?? String(localized: "this sandbox")
+            return String(localized: "Saved to Klav. “\(label)” can use “\(AgentText.line(profile, max: 64))” now, and so can the sandboxes \(issuerOrThis(card)) starts from now on.")
+        }
         if output.attachedSandbox != nil, let profile = output.proxyProfile {
             let label = card.sandboxLabel.map { AgentText.line($0, max: 64) } ?? String(localized: "this sandbox")
             return String(localized: "Saved to Klav. “\(label)” can use “\(AgentText.line(profile, max: 64))” now.")

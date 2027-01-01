@@ -281,6 +281,12 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
         }));
     }
 
+    if args.future_sandboxes && !card.future_available {
+        return Err(usage(
+            "this sandbox's issuer can't get the profile for its future sandboxes (it is no longer an active issuer of the account's proxy, or it has no room for another profile); omit --future-sandboxes",
+        ));
+    }
+
     let field_name = args.field.clone().unwrap_or_else(|| proposal.field.clone());
 
     // T234: never auto-save agent-suggested `login` URLs unless the person
@@ -361,6 +367,7 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
         env_link,
         proxy_profile: args.proxy_profile,
         attach_sandbox: args.attach_sandbox,
+        future_sandboxes: args.future_sandboxes,
     };
 
     let id = card.id;
@@ -427,7 +434,21 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
             "«{label}» may use it now, until it ends (added by you for this sandbox)."
         ));
     }
+    if result.future_issuer.is_some() {
+        output::info(&format!(
+            "The sandboxes «{}» starts from now on may use it too.",
+            card_issuer(&result.card)
+        ));
+    }
     Ok(())
+}
+
+/// The issuer that started the card's sandbox, as the card names it.
+fn card_issuer(card: &SecretRequestCard) -> &str {
+    card.sandbox
+        .as_ref()
+        .and_then(|s| s.issuer.as_deref())
+        .unwrap_or("its issuer")
 }
 
 fn card_target(card: &SecretRequestCard) -> String {
@@ -644,6 +665,12 @@ fn print_card(card: &SecretRequestCard) {
                     card.sandbox
                         .as_ref()
                         .map_or("the sandbox", |s| s.label.as_str())
+                ));
+            }
+            if card.future_available {
+                output::line(&format!(
+                    "    future:   off by default; add --future-sandboxes to let the sandboxes «{}» starts from now on use it too",
+                    card_issuer(card)
                 ));
             }
         }

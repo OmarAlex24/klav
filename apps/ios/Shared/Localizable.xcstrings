@@ -4482,6 +4482,16 @@
         }
       }
     },
+    "Also let the sandboxes %@ starts from now on use it": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que lo usen también los sandboxes que %@ inicie a partir de ahora"
+          }
+        }
+      }
+    },
     "Also link as %@ in %@": {
       "comment": "Secret request card: link the saved item into a project environment's variable (ADR 0054)",
       "localizations": {
@@ -19835,6 +19845,16 @@
         }
       }
     },
+    "Save, grant to the proxy and allow future sandboxes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar, conceder al proxy y permitirlo en futuros sandboxes"
+          }
+        }
+      }
+    },
     "Save and link %@ in %@ for %@": {
       "comment": "Touch ID or Face ID prompt: save an agent's secret request and link it into an environment",
       "localizations": {
@@ -20062,6 +20082,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Guardado en Klav. «%1$@» ya puede usar «%2$@»."
+          }
+        }
+      }
+    },
+    "Saved to Klav. “%@” can use “%@” now, and so can the sandboxes %@ starts from now on.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado en Klav. «%1$@» ya puede usar «%2$@», igual que los sandboxes que %3$@ inicie a partir de ahora."
+          }
+        }
+      }
+    },
+    "Saved to Klav and granted to the proxy. That sandbox ended meanwhile, but the ones %@ starts from now on can use it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado en Klav y concedido al proxy. Ese sandbox terminó mientras tanto, pero los que %@ inicie a partir de ahora podrán usarlo."
           }
         }
       }
