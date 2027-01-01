@@ -191,6 +191,15 @@ git clone --single-branch --branch main "https://github.com/<owner>/<repo>.git"
 
 On later boots, run `git fetch origin main` in the checkout to avoid fetching unused branches. For heavy CI jobs or large monorepos, a self-hosted `klav-proxy` has no daily traffic cap.
 
+## GitHub's CLI
+
+Give the sandbox the `github` profile (`klav proxy grant ITEM --preset github`) and `gh` works there as it is: `gh api`, `gh pr list`, `gh pr create` or `gh issue list`, with no `gh auth login` and no token to set. `klav-forward` puts a small script named `gh` first in the sandbox's `PATH`. It runs the real `gh` through Klav's proxy with a placeholder, and the proxy adds your token on the way out.
+
+- **The profile's rules apply.** With the `github` preset, a `DELETE` asks you first and a `PUT` is refused.
+- **It needs the setup lines.** `gh` has to be installed in the sandbox, and the shell has to run `eval "$(klav-forward env)"`.
+- **If Git rewrites your remote** with an `insteadOf` rule, `gh` can't tell which repository you're in. Name it with `gh pr list -R <owner>/<repo>`.
+- **A profile added to a running sandbox** works at its local address. `gh` needs the next sandbox.
+
 ## When a connection fails
 
 Before sending a request, `klav-forward` can try up to three times to open the pinned channel. Klav Cloud can also try up to three times to connect to the provider, checking every address again on each attempt. These connection retries never replay a request body or retry a provider's HTTP response.
@@ -261,6 +270,7 @@ An agent inside a sandbox can't see your vault, so it doesn't know which service
 - **It sets itself up.** When your proxy supports it, the setup lines `klav sandbox start` prints add two more, which register the tool in Claude Code and Codex with their own commands, as `klav-sandbox`. Klav never edits their settings files.
 - **It asks you for a missing key.** When an API key is missing or has expired, the agent calls `request_secret` instead of asking you to paste it in the chat. A card marked "From a sandbox", with the sandbox's name and who started it, opens on your Mac or iPhone, and you type the key into a hidden field there. It goes into your vault and to your proxy, never into the sandbox. The agent can't name your vaults, projects or items, and can't send a value.
 - **A new key works in that sandbox right away, if you say so.** For a new API key, the agent can propose a profile for your proxy. If you grant it and turn on "Also let this sandbox use it now", the agent's next call to its local address goes through. That's for an API base URL only: a new MCP server, database or tunnel still needs a new sandbox.
+- **And in the next ones, if you say that too.** Under that toggle there's another, also off by default, that lets the sandboxes the same issuer starts from now on use the key. In the terminal it's `--future-sandboxes`.
 - **You decide who may ask.** Requests from sandboxes are off until you turn them on for your account (`klav proxy sandbox-secret-requests enable`) and for each issuer (`klav proxy issuer add … --secret-requests`). Each sandbox can have at most 2 open requests, and 6 an hour, and its open requests end when the sandbox does. The card also lets you stop the sandbox, or stop that issuer's sandboxes from asking again.
 - **Early preview:** verified end-to-end from a Boat sandbox through Klav Cloud with Claude Code, Codex and the iPhone app; pre-installed Boat templates update with `v0.13.0`.
 

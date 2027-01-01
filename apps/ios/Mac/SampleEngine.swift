@@ -1623,6 +1623,10 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
             if input.attachSandbox && !(input.grantProxy && asked.attachAvailable && asked.sandboxLive) {
                 throw KlavError.Invalid(message: "this request can't attach a profile to its sandbox")
             }
+            // And ADR 0068 §4: future sandboxes only on top of the attach.
+            if input.futureSandboxes && !(input.attachSandbox && asked.futureAvailable) {
+                throw KlavError.Invalid(message: "this sandbox's issuer can't get the profile for its future sandboxes")
+            }
             if asked.proxyProfileTaken, let name = input.proxyProfile, name == asked.proxyProposal?.profile {
                 throw KlavError.Invalid(message: "a sandbox can't propose a profile name the proxy already has")
             }
@@ -1691,7 +1695,8 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                 inGrant: !card.fromSandbox,
                 proxyProfile: profile,
                 proxyWarnings: [],
-                attachedSandbox: attached
+                attachedSandbox: attached,
+                futureIssuer: input.futureSandboxes ? card.sandboxIssuerId : nil
             )
         }
     }
@@ -4029,7 +4034,7 @@ enum SandboxRequestSamples {
             proxyProposal: proxy, envLink: nil, agentProjects: [], fromSandbox: true, sandboxId: sandbox, sandboxLabel: label,
             sandboxIssuerId: issuer, sandboxIssuer: issuerName, sandboxLive: live,
             sandboxExpiresAt: now + 5 * 3_600_000, proxyProfileTaken: taken, proxyProfileSuggested: suggested,
-            proxyIssuersKeeping: keeping, attachAvailable: attach)
+            proxyIssuersKeeping: keeping, attachAvailable: attach, futureAvailable: attach)
     }
 
     static func cards(now: Int64) -> [SecretRequestItem] {

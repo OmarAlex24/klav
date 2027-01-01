@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-05
+- Amended by [ADR 0068](0068-one-click-setup.md) §3: only the person runs `klav env import` (an agent may `--dry-run`), and the Mac app will import a dropped `.env`
 
 > Omar answered the core decisions and the three questions of PR #176, and added that references inherit the protection (§"Omar's answer", answers 6–9). Accepted on 2026-11-05.
 

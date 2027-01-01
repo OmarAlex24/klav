@@ -1237,7 +1237,10 @@ final class AppModel: ObservableObject {
     func fulfillSecretRequest(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> SecretRequestFulfillOutput {
         guard let service else { throw KlavError.Locked }
         if input.grantProxy {
-            guard await confirmPresence(String(localized: "Save and grant credential proxy for \(card.agent)")) else {
+            let reason = input.futureSandboxes
+                ? SandboxRequestWords.futureReason
+                : String(localized: "Save and grant credential proxy for \(card.agent)")
+            guard await confirmPresence(reason) else {
                 throw RequestError.notConfirmed
             }
         } else if let link = input.envLink {

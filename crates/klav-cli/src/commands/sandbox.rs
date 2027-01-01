@@ -78,6 +78,11 @@ pub(crate) const NORTHFLANK_LOGIN_CHECK: (&str, &str) = ("GET", "/v1/login");
 /// through `HTTPS_PROXY`.
 pub(crate) const NORTHFLANK_SETUP: &str = "northflank login -n klav -t klav-placeholder --override --host \"$KLAV_FORWARD_NORTHFLANK_URL\"";
 
+/// The profile the `github` preset of `klav proxy grant` makes. It needs no
+/// setup line: `klav-forward up` writes the shim `gh` runs through (ADR 0068
+/// §5), and `start`'s next step says so.
+pub(crate) const GITHUB_PROFILE: &str = "github";
+
 /// The profile whose sandboxes get [`MAPLE_SETUP`]: the one the `maple`
 /// preset of `klav proxy grant` makes (ADR 0036 §7, the MCP gate).
 pub(crate) const MAPLE_PROFILE: &str = "maple";
@@ -188,6 +193,11 @@ fn start_next(id: SandboxId, profiles: &[String], mcp: &[McpEndpoint]) -> String
         next.push_str(&format!(
             " The `northflank login` line needs the `northflank` profile to allow `{method} {path}` without an approval step."
         ));
+    }
+    if profiles.iter().any(|p| p == GITHUB_PROFILE) && mcp_endpoint(GITHUB_PROFILE, mcp).is_none() {
+        next.push_str(
+            " With the `github` profile, `gh` works in the sandbox as it is, through the proxy: no `gh auth login`, and no token to set.",
+        );
     }
     let listed: Vec<(&str, &str)> = profiles
         .iter()
@@ -975,6 +985,22 @@ mod tests {
             let next = start_next(SandboxId::generate(), &profiles(with), &[]);
             assert!(next.contains("GET /v1/login"), "{next}");
         }
+    }
+
+    /// `gh` needs no setup line, only a word in the next step, and none when
+    /// `github` is an MCP profile: mode (b) does not open its host.
+    #[test]
+    fn gh_is_announced_only_with_the_github_api_profile() {
+        let plain = setup_lines(&[], &[], false);
+        assert_eq!(setup_lines(&profiles(&["github"]), &[], false), plain);
+        let id = SandboxId::generate();
+        assert!(start_next(id, &profiles(&["github"]), &[]).contains("no `gh auth login`"));
+        let mcp = [McpEndpoint {
+            profile: "github".into(),
+            endpoint: "/mcp".into(),
+        }];
+        assert!(!start_next(id, &profiles(&["github"]), &mcp).contains("gh auth"));
+        assert!(!start_next(id, &profiles(&["github-git"]), &[]).contains("gh auth"));
     }
 
     /// The two `maple` lines come after the others, only with the `maple`

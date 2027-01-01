@@ -1450,6 +1450,10 @@ pub struct SecretRequestItem {
     /// The card may offer "Also let this sandbox use it now" (Q6 (a)),
     /// unchecked by default, under the proxy toggle.
     pub attach_available: bool,
+    /// The card may offer "Also for its future sandboxes" (ADR 0068 §4),
+    /// unchecked by default, under the attach toggle.
+    #[uniffi(default = false)]
+    pub future_available: bool,
     /// The agent asks for more access, not for a secret (ADR 0067): the
     /// card shows this instead of a hidden field, and ignores
     /// `proposal_error`, which is what an older app shows.
@@ -1500,6 +1504,11 @@ pub struct SecretRequestFulfillInput {
     /// default.
     #[uniffi(default = false)]
     pub attach_sandbox: bool,
+    /// "Also for its future sandboxes" (ADR 0068 §4): only with
+    /// `attach_sandbox`, only when the card's `future_available`. Unchecked
+    /// by default.
+    #[uniffi(default = false)]
+    pub future_sandboxes: bool,
 }
 
 /// Result of fulfilling a secret request (ADR 0046). Carries no secret values.
@@ -1517,6 +1526,9 @@ pub struct SecretRequestFulfillOutput {
     pub proxy_warnings: Vec<String>,
     /// The sandbox the signed decision attached the profile to, if any.
     pub attached_sandbox: Option<String>,
+    /// The issuer that gained the profile for its future sandboxes, if any.
+    #[uniffi(default = None)]
+    pub future_issuer: Option<String>,
 }
 
 #[cfg(test)]

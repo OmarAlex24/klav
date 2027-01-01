@@ -153,10 +153,16 @@ const PUBLISHED: &[(&str, &str)] = &[
 ];
 
 /// Every skill Klav published as `name: klav-migrate`, oldest first.
-const MIGRATE_PUBLISHED: &[(&str, &str)] = &[(
-    "0.2.0",
-    "7e2d2ef291e11d20ead2c85bf730009a0dff7497d13bc3ef14883de3dcce6509",
-)];
+const MIGRATE_PUBLISHED: &[(&str, &str)] = &[
+    (
+        "0.2.0",
+        "7e2d2ef291e11d20ead2c85bf730009a0dff7497d13bc3ef14883de3dcce6509",
+    ),
+    (
+        "0.3.0",
+        "bdcd7efd1642e388f3caa8fae946829b9c9cf7f49df5526fc0b52fee629ccb40",
+    ),
+];
 
 /// Every skill Klav published as `name: klav-setup`, oldest first.
 const SETUP_PUBLISHED: &[(&str, &str)] = &[(

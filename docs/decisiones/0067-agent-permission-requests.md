@@ -2,6 +2,7 @@
 
 - Status: proposed (2026-12-30). Merging the pull request that adds it accepts it.
 - Date: 2026-12-30
+- Amended by [ADR 0068](0068-one-click-setup.md) §2: the permissions an agent's first connection starts from
 - Requested by Omar on 2026-12-30: an agent should be able to ask for any permission the app shows, as the other requests do, saying which agent asks, for what and why, so that deciding never needs a laptop.
 - Builds on: [ADR 0046](0046-agent-secret-requests.md) (sealed requests and signed decisions), [ADR 0033](0033-agentes-desde-la-app-de-mac.md) (changing a grant, and the sheet of differences) and [ADR 0006](0006-semantica-de-politicas.md) (what a policy means).
 

@@ -515,6 +515,9 @@ pub(crate) enum Prompt<'a> {
         /// the sandbox that asked, when the person also attaches the new
         /// profile to it (ADR 0053 §5, Q6 (a)).
         attach_to: Option<&'a str>,
+        /// The issuer whose future sandboxes may use the profile too (ADR
+        /// 0068 §4): its name, as the verified log and the server have it.
+        future_of: Option<&'a str>,
     },
     /// Fulfill an agent's secret request while linking the item into a
     /// protected environment (ADR 0054 §3, T314).
@@ -1214,16 +1217,23 @@ impl Prompt<'_> {
                     title,
                     host,
                     attach_to,
+                    future_of,
                 },
                 Lang::En,
             ) => format!(
-                "save {} and share it via your proxy with {}{} (asked by {})",
+                "save {} and share it via your proxy with {}{}{} (asked by {})",
                 title.map_or_else(|| "an item".to_owned(), name),
                 clean(host, MAX_NAME),
                 attach_to
                     .map(|label| format!(
                         ", also for sandbox {} until it ends",
                         name(label)
+                    ))
+                    .unwrap_or_default(),
+                future_of
+                    .map(|issuer| format!(
+                        ", and for every future sandbox of {}",
+                        name(issuer)
                     ))
                     .unwrap_or_default(),
                 name(agent)
@@ -1234,16 +1244,23 @@ impl Prompt<'_> {
                     title,
                     host,
                     attach_to,
+                    future_of,
                 },
                 Lang::Es,
             ) => format!(
-                "guardar {} y compartirlo mediante tu proxy con {}{} (pedido por {})",
+                "guardar {} y compartirlo mediante tu proxy con {}{}{} (pedido por {})",
                 title.map_or_else(|| "un elemento".to_owned(), name),
                 clean(host, MAX_NAME),
                 attach_to
                     .map(|label| format!(
                         ", también para el sandbox {} hasta que termine",
                         name(label)
+                    ))
+                    .unwrap_or_default(),
+                future_of
+                    .map(|issuer| format!(
+                        ", y para todos los sandboxes futuros de {}",
+                        name(issuer)
                     ))
                     .unwrap_or_default(),
                 name(agent)
@@ -4134,6 +4151,7 @@ mod tests {
             title: Some("Stripe"),
             host: "api.stripe.com",
             attach_to: None,
+            future_of: None,
         };
         assert_eq!(
             prompt.reason(Lang::En, Some(Source::Terminal)),
@@ -4150,6 +4168,7 @@ mod tests {
             title: Some("Maple"),
             host: "api.maple.dev",
             attach_to: Some("ci-runner\u{202E}"),
+            future_of: None,
         };
         assert_eq!(
             attach.reason(Lang::En, None),
@@ -4158,6 +4177,22 @@ mod tests {
         assert_eq!(
             attach.reason(Lang::Es, None),
             "guardar «Maple» y compartirlo mediante tu proxy con api.maple.dev, también para el sandbox «ci-runner» hasta que termine (pedido por «klav-proxy»)"
+        );
+        // ADR 0068 §4: reaching future sandboxes names their issuer.
+        let future = Prompt::SecretRequestProxy {
+            agent: "klav-proxy",
+            title: Some("Maple"),
+            host: "api.maple.dev",
+            attach_to: Some("ci-runner"),
+            future_of: Some("t3-code\u{202E}"),
+        };
+        assert_eq!(
+            future.reason(Lang::En, None),
+            "save “Maple” and share it via your proxy with api.maple.dev, also for sandbox “ci-runner” until it ends, and for every future sandbox of “t3-code” (asked by “klav-proxy”)"
+        );
+        assert_eq!(
+            future.reason(Lang::Es, None),
+            "guardar «Maple» y compartirlo mediante tu proxy con api.maple.dev, también para el sandbox «ci-runner» hasta que termine, y para todos los sandboxes futuros de «t3-code» (pedido por «klav-proxy»)"
         );
         assert_eq!(
             Prompt::SandboxSecretRequestsOn.reason(Lang::En, None),

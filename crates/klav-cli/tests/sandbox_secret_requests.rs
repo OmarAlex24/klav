@@ -14,6 +14,9 @@
 //! 4. `fulfill --grant-proxy --attach-sandbox` signs the attach, `klav log
 //!    verify` passes, and `klav proxy sandboxes` shows the profile "added by
 //!    you for this sandbox";
+//!    That approval reaches this sandbox only: the issuer gains nothing.
+//!    With `--future-sandboxes` (ADR 0068 §4) a second one also adds the
+//!    profile to the issuer, and its next sandbox starts with it;
 //! 5. the card's quick actions: the issuer's opt-in off, then the sandbox
 //!    stopped.
 
@@ -441,7 +444,92 @@ fn a_sandboxs_secret_request_from_the_persons_cli() {
         out.stdout
     );
 
-    // 5. The quick actions, from a second request of the same sandbox.
+    // The default reached this sandbox only: the issuer has what it had.
+    assert!(done.get("future_issuer").is_none(), "{done}");
+    assert_eq!(
+        grant["issuers"][0]["profiles"],
+        serde_json::json!(["railway"])
+    );
+    let before = grant["issuers"][0].clone();
+
+    // 4b. «Also for its future sandboxes» (ADR 0068 §4), on another request.
+    // Never without the attach.
+    let wider = raise_for_sandbox(&runtime, &proxy_home, sandbox).to_string();
+    let fulfill = |extra: &[&str]| {
+        let mut args = vec![
+            "secret-request",
+            "fulfill",
+            &wider,
+            "--title",
+            "Maple API 2",
+            "--grant-proxy",
+            "--secret-stdin",
+            "--yes",
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        let out = person.unlocked(&args, &format!("{MAPLE}\n"));
+        assert!(!out.stdout.contains(MAPLE) && !out.stderr.contains(MAPLE));
+        out
+    };
+    let out = fulfill(&["--future-sandboxes"]).err();
+    assert!(out.stderr.contains("--attach-sandbox"), "{}", out.stderr);
+    let out = person
+        .unlocked(&["secret-request", "show", &wider], "")
+        .ok();
+    assert!(
+        out.stdout.contains("--future-sandboxes") && out.stdout.contains("«t3-code»"),
+        "{}",
+        out.stdout
+    );
+    let wide = json(&fulfill(&["--attach-sandbox", "--future-sandboxes"]).ok());
+    assert_eq!(wide["proxy_profile"], "railway-3");
+    assert_eq!(wide["attached_sandbox"], sandbox.to_string());
+    let grant = proxy_grant(&person);
+    assert_eq!(
+        wide["future_issuer"], grant["issuers"][0]["agent_id"],
+        "{wide}"
+    );
+    // Only that profile was added: not the one approved for one sandbox,
+    // and no limit or opt-in of the issuer moved.
+    let mut expected = before;
+    expected["profiles"] = serde_json::json!(["railway", "railway-3"]);
+    assert_eq!(grant["issuers"][0], expected);
+    person.run(&["log", "verify"], "").ok();
+
+    // The issuer's next sandbox starts with it, once the proxy reads its
+    // new grant; the profile approved for one sandbox only is refused.
+    let start = |label: &str, profile: &str| {
+        let pkg = work.path().join(label);
+        issuer.run(
+            &[
+                "sandbox",
+                "start",
+                "--label",
+                label,
+                "--profile",
+                profile,
+                "--proxy-port",
+                &port,
+                "--package-file",
+                pkg.to_str().expect("path"),
+                "--json",
+            ],
+            "",
+        )
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    let next = loop {
+        let out = start("chat-2", "railway-3");
+        if out.code == 0 || std::time::Instant::now() > deadline {
+            break out.ok();
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    assert_eq!(json(&next)["profiles"], serde_json::json!(["railway-3"]));
+    start("chat-3", "railway-2").err();
+
+    // 5. The quick actions, from another request of the same sandbox.
     let second = raise_for_sandbox(&runtime, &proxy_home, sandbox).to_string();
     person
         .unlocked(&["secret-request", "stop-issuer", &second], "")

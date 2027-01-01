@@ -961,6 +961,7 @@ pub(crate) fn secret_request_item(card: SecretRequestCard) -> SecretRequestItem 
             .map(|n| klav_core::text::shown(n, MAX_AGENT_TEXT))
             .collect(),
         attach_available: card.attach_available,
+        future_available: card.future_available,
         permissions: card.permissions.map(permission_request_info),
     }
 }
@@ -991,6 +992,7 @@ pub(crate) fn fulfill_secret_request_input(
             }),
         proxy_profile: input.proxy_profile,
         attach_sandbox: input.attach_sandbox,
+        future_sandboxes: input.future_sandboxes,
     }
 }
 
@@ -1004,6 +1006,7 @@ pub(crate) fn fulfill_secret_request_output(
         proxy_profile: res.proxy_profile,
         proxy_warnings: res.proxy_warnings,
         attached_sandbox: res.attached_sandbox.map(|s| s.to_string()),
+        future_issuer: res.future_issuer.map(|i| i.to_string()),
     }
 }
 

@@ -237,17 +237,24 @@ If the person works in code, offer this for each repository. Klav's
    awk -F= '/^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/{gsub(/^[[:space:]]+/, "", $1); print $1}' .env
    ```
 
-2. **Put each secret in Klav.** Search first (`search_items`). For a secret
-   that isn't there, send `request_secret` (kind `api_key`, or `database`
-   for connection URLs): the person types the value on their own device.
-3. **Write `klav.toml`**, references only. It goes in the repository:
+2. **The person imports the file into an environment**, in their own
+   terminal. Klav reads it, shows the names without any value, asks before
+   saving and offers to delete the file (they say no until step 4 works):
+
+   ```sh
+   klav env import .env --env development --project "Work/acme-api"
+   ```
+
+   You can't run this one: Klav refuses it to an agent. To review the names
+   first, add `--dry-run`. Each `.env.<name>` file goes into its own
+   environment, and `production` asks the person on every use. For a secret
+   that is in no file, search first (`search_items`), then send
+   `request_secret` (kind `api_key`, or `database` for connection URLs).
+3. **Write `klav.toml`**, which holds no value. It goes in the repository:
 
    ```toml
-   project = "Work/acme-api"
-
-   [env]
-   STRIPE_KEY   = "Stripe/api_key"
-   DATABASE_URL = "Postgres/url"
+   project     = "Work/acme-api"
+   default_env = "development"
    ```
 
 4. **Check it works:** `klav run -- <the usual command>`. Only then, and

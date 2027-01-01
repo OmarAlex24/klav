@@ -635,6 +635,12 @@ klav env scan                                       # busca .env y dice qué hac
   referencia y ofrece reescribir el archivo con `default_env`. Con
   `--protected`, la importación protege además el entorno en el mismo
   cambio; ninguna importación quita la protección.
+
+  Solo la persona importa. Con `KLAV_AGENT` en el entorno, `import` sale con
+  `3` antes de abrir el archivo, en todas sus formas y también con `--yes`,
+  y el mensaje trae el comando exacto para la terminal de la persona. Un
+  agente sí puede usar `--dry-run`, que enseña nombres y nunca valores. Es la
+  misma regla que la de `klav import`.
 - **`import - --from infisical`** recibe por la entrada estándar el arreglo
   JSON de `infisical export --format json`. Elige el proyecto de origen,
   el entorno y una sola carpeta con `--path`. Usa `--include-imports=false`,
@@ -3048,9 +3054,15 @@ klav proxy local init --email CORREO [--server URL] [--json]
     privados para que los públicos se descarguen directamente. Ahorra
     tráfico de Klav Cloud con `git clone --single-branch` y trae solo la
     rama que vayas a usar, por ejemplo con `git fetch origin main`.
-  - `--preset railway` se rechaza sin conceder nada: necesita el modo (b),
-    que el proxy todavía no tiene. Un nombre desconocido se rechaza con la
-    lista de los que hay.
+  - `--preset railway` se rechaza sin conceder nada. La API de Railway es un
+    solo endpoint, `POST /graphql/v2`, y las reglas de un perfil ven el
+    método y la ruta, así que no distinguen una lectura de una llamada que
+    borra un servicio o que lee sus variables. El mensaje recomienda el MCP
+    remoto de Railway (`https://mcp.railway.com`), que tiene una herramienta
+    por acción y entra con OAuth, algo que la pasarela MCP de Klav aún no
+    puede guardar (ADR [0068](decisiones/0068-one-click-setup.md) §7), y
+    sellar en Railway las variables que importan. Un nombre desconocido se
+    rechaza con la lista de los que hay.
   - Sin `--field`, el valor es el secreto principal: la contraseña de un
     login o la clave de una API key. Cualquier otro tipo necesita
     `--field`, y se rechaza antes de Touch ID.
@@ -3193,7 +3205,7 @@ klav proxy local init --email CORREO [--server URL] [--json]
   - **`issuer add … --secret-requests`** deja que los sandboxes de ese emisor te pidan un secreto por el proxy (apagado por defecto; `--no-secret-requests` lo apaga, y sin ninguno de los dos se queda como estaba). La primera vez enciende el interruptor `sandbox_secret_requests` de la cuenta, que no se apaga, y firma el grant del proxy `v: 6`: pide `--every-device-is-updated` cuando puede haber un dispositivo o un `klav-proxy` anterior, que daría la bitácora por manipulada en cuanto un sandbox pida algo.
   - **`sandbox-secret-requests status`** dice si el interruptor está encendido; **`sandbox-secret-requests enable`** lo enciende (Touch ID, y `--every-device-is-updated` cuando puede haber algo anterior). Cada emisor sigue necesitando su `--secret-requests`.
   - **`klav secret-request show ID`** de un sandbox lleva la marca `[From a sandbox]`, la etiqueta del sandbox y su emisor sacados de la bitácora verificada («según el proxy»), nunca de la copia del servidor, y el proxy que pide en su nombre. Si la propuesta sellada nombra otro sandbox que la solicitud (cambiado o quitado), la tarjeta la rechaza por manipulada. Si propone un nombre de perfil que el proxy ya tiene, lo rechaza (T300), ofrece el primer `NOMBRE-2` libre y dice qué emisores usan el existente.
-  - **`klav secret-request fulfill ID --grant-proxy`** da el perfil con ese nombre libre (`--proxy-profile NOMBRE` elige otro libre; uno usado se rechaza antes de guardar nada). Solo da un perfil de URL base, y solo al proxy que pidió. **`--attach-sandbox`** (apagado por defecto, solo con `--grant-proxy`) deja además que el sandbox que pidió lo use ya, hasta que termine: va firmado en la decisión (`attach_sandbox`), Touch ID nombra el sandbox, y se rechaza si el sandbox terminó. Si termina entre la tarjeta y la decisión, el elemento queda guardado, el proxy tiene el perfil y la decisión sale sin añadirlo, con un aviso. `klav proxy sandboxes` muestra el perfil como «added by you for this sandbox».
+  - **`klav secret-request fulfill ID --grant-proxy`** da el perfil con ese nombre libre (`--proxy-profile NOMBRE` elige otro libre; uno usado se rechaza antes de guardar nada). Solo da un perfil de URL base, y solo al proxy que pidió. **`--attach-sandbox`** (apagado por defecto, solo con `--grant-proxy`) deja además que el sandbox que pidió lo use ya, hasta que termine: va firmado en la decisión (`attach_sandbox`), Touch ID nombra el sandbox, y se rechaza si el sandbox terminó. Si termina entre la tarjeta y la decisión, el elemento queda guardado, el proxy tiene el perfil y la decisión sale sin añadirlo, con un aviso. `klav proxy sandboxes` muestra el perfil como «added by you for this sandbox». **`--future-sandboxes`** (apagado por defecto, solo con `--attach-sandbox`; ADR [0068](decisiones/0068-one-click-setup.md) §4) añade además el perfil al emisor que inició ese sandbox, según la bitácora verificada, en el mismo grant del proxy: los sandboxes que inicie desde entonces pueden pedirlo. Touch ID nombra al emisor. Se rechaza antes de guardar nada si el emisor ya no está activo en el grant del proxy o ya tiene 6 perfiles.
   - **`klav secret-request stop-sandbox ID`** («Parar este sandbox») revoca el sandbox que pidió, sin Touch ID, como `klav proxy sandboxes revoke`. **`klav secret-request stop-issuer ID`** («No dejar que los sandboxes de este emisor vuelvan a pedir») vuelve a firmar el grant del proxy con el permiso de ese emisor apagado, con Touch ID.
   - **`klav proxy status`** muestra el perfil, su transporte, las bases y
     una línea por regla con sus clases de SQL.
@@ -3699,6 +3711,14 @@ klav sandbox stop ID | --all [--json]
       probablemente fallan a través del proxy (ADR
       [0036](decisiones/0036-sandboxes-de-agentes.md) §5, decisión del
       2026-11-16).
+    - Con un perfil de `api.github.com` (el *preset* `github`) no hace falta
+      ninguna línea: `klav-forward up` escribe un *shim* de `gh`, y la línea
+      `eval` lo pone primero en el `PATH`. `gh api`, `gh pr list`, `gh pr
+      create` y `gh issue list` funcionan sin `gh auth login` y sin token en
+      el sandbox (ADR [0068](decisiones/0068-one-click-setup.md) §5). Valen
+      las reglas del perfil: con el *preset*, `DELETE` pregunta y `PUT` se
+      rechaza. Si una regla `insteadOf` de Git reescribe el remoto del
+      repositorio, `gh` no lo reconoce: dile cuál es con `-R dueño/repo`.
     - Solo si el sandbox lleva el perfil `maple` (la puerta MCP, ADR 0036
       §7, nota del 2026-11-19, decisión 6), dos líneas que escriben la
       entrada MCP con la CLI de cada cliente, solo donde está instalado

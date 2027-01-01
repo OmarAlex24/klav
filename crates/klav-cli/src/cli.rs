@@ -748,6 +748,10 @@ pub(crate) struct SecretRequestFulfillArgs {
     /// a live sandbox and a base-URL profile.
     #[arg(long = "attach-sandbox", requires = "grant_proxy")]
     pub(crate) attach_sandbox: bool,
+    /// Also let the sandboxes that issuer starts from now on use the new
+    /// profile (ADR 0068 §4; off by default). Only with --attach-sandbox.
+    #[arg(long = "future-sandboxes", requires = "attach_sandbox")]
+    pub(crate) future_sandboxes: bool,
     /// Confirm every device runs a Klav with per-item grants (only for the
     /// account's first per-item grant).
     #[arg(long = "every-device-is-updated")]
@@ -1927,8 +1931,9 @@ pub(crate) struct ProxyGrantArgs {
     /// read-only one). For GitHub, use `github` for the API on api.github.com
     /// or `github-git` for Git over HTTPS on github.com (GET and POST for
     /// clone, fetch and push). Each flag you also give replaces that part of it.
-    /// `railway` needs a mode the proxy does not have yet. The MCP
-    /// gateway's presets (`github`, `cloudflare`, `linear`, `stripe`, and
+    /// `railway` has none: its API is one endpoint, which method and path
+    /// rules can't split (the refusal says what to use). The MCP gateway's
+    /// presets (`github`, `cloudflare`, `linear`, `stripe`, and
     /// `maple` with tool rules) are refused until each passes its hand
     /// test: use `--mcp-url` and `--tools-…` meanwhile. `postgres` (ADR
     /// 0052): a database through `--pg-direct` or `--pg-northflank-addon`,

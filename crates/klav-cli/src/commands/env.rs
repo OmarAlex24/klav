@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::cli::{EnvCommand, EnvImportFormat};
 use crate::context::Ctx;
 use crate::dotenv;
-use crate::error::{CliError, CliResult, usage};
+use crate::error::{CliError, CliResult, EXIT_SECURITY, usage};
 use crate::infisical;
 use crate::output;
 use crate::project;
@@ -448,6 +448,40 @@ struct ImportArgs {
     json: bool,
 }
 
+/// Importing a `.env` reads its values and writes the vault: a human-only
+/// action, like `klav import`. An agent may review the names with
+/// `--dry-run`, and hands the person the command to run.
+fn refuse_agent_import(args: &ImportArgs) -> CliError {
+    let quoted = crate::mcp::sh_quote;
+    let mut command = match args.from {
+        EnvImportFormat::Dotenv => format!("klav env import {}", quoted(&args.file)),
+        EnvImportFormat::Infisical => {
+            format!(
+                "{} | klav env import - --from infisical",
+                infisical::EXPORT_COMMAND
+            )
+        }
+    };
+    command.push_str(&format!(" --env {}", quoted(&args.env)));
+    if let Some(project) = &args.project {
+        command.push_str(&format!(" --project {}", quoted(project)));
+    }
+    if args.protected {
+        command.push_str(" --protected");
+    }
+    if args.overwrite {
+        command.push_str(" --overwrite");
+    }
+    CliError::Coded {
+        code: EXIT_SECURITY,
+        error: Some("klav_env_import_human_only".into()),
+        message: "importing a .env into the vault is a human-only action; an agent may only add `--dry-run` to review the variable names, without values".into(),
+        next: Some(format!(
+            "the person runs `{command}` in their own terminal, which reviews the names, asks before saving and offers to delete the file; never open, print or paste the file in chat"
+        )),
+    }
+}
+
 /// Whether text handed in as a `.env` is JSON: an Infisical export piped
 /// without `--from infisical`. A `.env` line never starts with `[` or `{`.
 fn looks_like_json(text: &str) -> bool {
@@ -477,6 +511,10 @@ fn read_secret_file(path: &Path) -> CliResult<Zeroizing<String>> {
 }
 
 async fn import(ctx: &mut Ctx, args: &ImportArgs) -> CliResult<()> {
+    // Before the file is opened.
+    if !args.dry_run && super::import::run_by_an_agent() {
+        return Err(refuse_agent_import(args));
+    }
     klav_core::model::environment::validate_environment_name(&args.env).map_err(|_| {
         usage(format!(
             "invalid environment name {:?}: use [a-z0-9][a-z0-9_-]{{0,63}}",

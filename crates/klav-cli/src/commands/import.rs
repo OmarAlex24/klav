@@ -227,6 +227,13 @@ fn dry_run_json(preview: &ImportPreview) -> serde_json::Value {
     })
 }
 
+/// Whether an agent's environment runs this command: `KLAV_AGENT` is set.
+/// A guard against mistakes, not a boundary (a process can unset it): the
+/// vault itself stays behind the person's session and presence.
+pub(super) fn run_by_an_agent() -> bool {
+    std::env::var_os("KLAV_AGENT").is_some()
+}
+
 /// Importing a plain-text export writes the vault and is a human-only
 /// action. Agents may preview counts with `--dry-run --json`, but must not
 /// read the export or apply it.
@@ -240,7 +247,7 @@ fn refuse_agent_import() -> CliError {
 }
 
 pub(crate) async fn import_cmd(ctx: &mut Ctx, args: ImportArgs) -> CliResult<()> {
-    if !args.dry_run && std::env::var_os("KLAV_AGENT").is_some() {
+    if !args.dry_run && run_by_an_agent() {
         return Err(refuse_agent_import());
     }
     let from = args

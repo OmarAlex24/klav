@@ -3,7 +3,8 @@ import XCTest
 
 /// A secret request from a sandbox on the Mac (ADR 0053 §3.3, layer 9):
 /// the badge and the verified label and issuer, the taken-name rule (Q7,
-/// T300), the attach toggle (Q6 (a)), the two quick actions (T297) and
+/// T300), the attach toggle (Q6 (a)) and the one for its issuer's future
+/// sandboxes (ADR 0068 §4), the two quick actions (T297) and
 /// "added by you for this sandbox" in Active Sandboxes (§5), in English and
 /// in Spanish. Over `SandboxRequestSamples` and the sample engine.
 @MainActor
@@ -37,6 +38,7 @@ final class SandboxSecretRequestTests: XCTestCase {
             c.sandboxIssuer = nil
             c.sandboxLive = false
             c.attachAvailable = false
+            c.futureAvailable = false
             c.agent = "claude-code"
             return c
         }
@@ -56,12 +58,12 @@ final class SandboxSecretRequestTests: XCTestCase {
         return model
     }
 
-    private func input(_ card: SecretRequestItem, grantProxy: Bool, attach: Bool = false,
+    private func input(_ card: SecretRequestItem, grantProxy: Bool, attach: Bool = false, future: Bool = false,
                        profile: String? = nil) -> SecretRequestFulfillInput {
         SecretRequestFulfillInput(digest: card.proposalDigest, secret: "sk-sample", vault: nil, project: nil,
                                   title: nil, field: card.field, urls: nil, notes: nil, allowDuplicate: false,
                                   grantProxy: grantProxy, proxyBaseVersion: nil, everyDeviceUpdated: false,
-                                  shownWords: nil, proxyProfile: profile, attachSandbox: attach)
+                                  shownWords: nil, proxyProfile: profile, attachSandbox: attach, futureSandboxes: future)
     }
 
     // MARK: The badge and the header
@@ -183,6 +185,47 @@ final class SandboxSecretRequestTests: XCTestCase {
         XCTAssertEqual(SandboxWords.attached(row), "openai · added by you for this sandbox")
     }
 
+    // MARK: Its issuer's future sandboxes (ADR 0068 §4)
+
+    /// Off by default, only once the attach is checked, and never sent from
+    /// a stale check.
+    func testTheFutureToggleShowsOnlyUnderACheckedAttach() throws {
+        let c = try live
+        XCTAssertFalse(SandboxRequestWords.showsFuture(c, grantProxy: true, attach: false))
+        XCTAssertFalse(SandboxRequestWords.showsFuture(c, grantProxy: false, attach: true))
+        XCTAssertTrue(SandboxRequestWords.showsFuture(c, grantProxy: true, attach: true))
+        XCTAssertFalse(SandboxRequestWords.future(c, grantProxy: true, attach: true, checked: false), "unchecked by default")
+        XCTAssertTrue(SandboxRequestWords.future(c, grantProxy: true, attach: true, checked: true))
+        XCTAssertFalse(SandboxRequestWords.future(c, grantProxy: true, attach: false, checked: true), "a stale check never leaks")
+        XCTAssertEqual(SandboxRequestWords.futureLabel(c), "Also let the sandboxes t3code starts from now on use it")
+        XCTAssertFalse(SandboxRequestWords.futureReason.contains("t3code"), "never a name the agent chose")
+
+        // klav-ffi says the issuer can't gain it (revoked, or no room).
+        var full = c
+        full.futureAvailable = false
+        XCTAssertFalse(SandboxRequestWords.showsFuture(full, grantProxy: true, attach: true))
+        XCTAssertTrue(SandboxRequestWords.showsAttach(full, grantProxy: true), "this sandbox still can")
+        let (gone, own) = (try ended, try plain)
+        XCTAssertFalse(SandboxRequestWords.showsFuture(gone, grantProxy: true, attach: true))
+        XCTAssertFalse(SandboxRequestWords.showsFuture(own, grantProxy: true, attach: true))
+    }
+
+    func testSavingForFutureSandboxesNamesTheIssuer() throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        engine.showSandboxRequests()
+        let c = try live
+        XCTAssertThrowsError(try engine.fulfillSecretRequest(id: c.id, input: input(c, grantProxy: true, future: true)),
+                             "never without the attach")
+        var output = try engine.fulfillSecretRequest(id: c.id, input: input(c, grantProxy: true, attach: true, future: true))
+        XCTAssertEqual(output.futureIssuer, c.sandboxIssuerId)
+        XCTAssertEqual(SandboxRequestWords.saved(c, output: output, attachAsked: true),
+                       "Saved to Klav. “chat-123” can use “openai” now, and so can the sandboxes t3code starts from now on.")
+        // The sandbox ended before the decision: the grant still holds.
+        output.attachedSandbox = nil
+        XCTAssertEqual(SandboxRequestWords.saved(c, output: output, attachAsked: true),
+                       "Saved to Klav and granted to the proxy. That sandbox ended meanwhile, but the ones t3code starts from now on can use it.")
+    }
+
     /// A taken name goes under its suggestion, and attach after the sandbox
     /// ended is refused before anything is saved.
     func testATakenNameGoesUnderItsSuggestionAndAnEndedSandboxCantAttach() throws {
@@ -288,13 +331,20 @@ final class SandboxSecretRequestTests: XCTestCase {
                        "Los sandboxes de boat-runner usan el «railway» que ya existe, y ese no cambia.")
         XCTAssertEqual(say(es, "Also let “%@” use it now, until that sandbox ends", "chat-123"),
                        "Dejar que «chat-123» lo use desde ya, hasta que ese sandbox termine")
+        XCTAssertEqual(say(es, "Also let the sandboxes %@ starts from now on use it", "t3code"),
+                       "Dejar que lo usen también los sandboxes que t3code inicie a partir de ahora")
+        XCTAssertEqual(say(es, "Saved to Klav. “%@” can use “%@” now, and so can the sandboxes %@ starts from now on.",
+                           "chat-123", "openai", "t3code"),
+                       "Guardado en Klav. «chat-123» ya puede usar «openai», igual que los sandboxes que t3code inicie a partir de ahora.")
         XCTAssertEqual(say(es, "Saved to Klav. “%@” can use “%@” now.", "chat-123", "openai"),
                        "Guardado en Klav. «chat-123» ya puede usar «openai».")
         XCTAssertEqual(say(es, "Don’t let %@’s sandboxes ask again", "t3code"), "Que los sandboxes de t3code ya no pidan nada")
         XCTAssertEqual(say(es, "%@’s sandboxes can no longer ask you for secrets.", "t3code"),
                        "Los sandboxes de t3code ya no pueden pedirte secretos.")
         XCTAssertEqual(say(es, "%@ · added by you for this sandbox", "openai"), "openai · añadido por ti para este sandbox")
-        for key in ["Stop this sandbox", "this sandbox", "this issuer", "Profile name", "Turn off",
+        for key in ["Save, grant to the proxy and allow future sandboxes",
+                    "Saved to Klav and granted to the proxy. That sandbox ended meanwhile, but the ones %@ starts from now on can use it.",
+                    "Stop this sandbox", "this sandbox", "this issuer", "Profile name", "Turn off",
                     "This sandbox has ended. You can still save the item; it can’t use it.",
                     "Your proxy already has a profile named “%@”. A sandbox can’t propose a name that’s taken, because the grant would re-point every sandbox that uses it.",
                     "Saved to Klav and granted to the proxy. The sandbox didn’t get it, because it ended meanwhile; a new sandbox can.",

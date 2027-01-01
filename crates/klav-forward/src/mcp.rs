@@ -724,6 +724,7 @@ fn shown(state_dir: &Path, port: u16, view: &View) -> Value {
         if !m.shims.is_empty() {
             mode["shims"] = json!(m.shims);
             mode["bin"] = state_dir.join(mode_b::BIN_DIR).display().to_string().into();
+            mode["shims_note"] = "Run these commands by name, with no login and no token: after `eval \"$(klav-forward env)\"`, `bin` is first in PATH and each goes through Klav's proxy.".into();
         }
         out["mode_b"] = mode;
     }

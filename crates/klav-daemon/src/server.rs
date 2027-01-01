@@ -5843,12 +5843,28 @@ async fn dispatch_agents(
                         )));
                     }
                 };
+                // ADR 0068 §4: and names the issuer whose future sandboxes
+                // gain the profile, as the verified log has it.
+                let issuer_id;
+                let future_of = match (input.future_sandboxes, card.sandbox.as_ref()) {
+                    (false, _) => None,
+                    (true, Some(sandbox)) if attach_to.is_some() && card.future_available => {
+                        issuer_id = sandbox.issuer_id.to_string();
+                        Some(sandbox.issuer.as_deref().unwrap_or(&issuer_id))
+                    }
+                    (true, _) => {
+                        return Err(e(ClientError::Invalid(
+                            "this sandbox's issuer can't get the profile for its future sandboxes: it is no longer an active issuer of your credential proxy, or it has no room for another profile".into(),
+                        )));
+                    }
+                };
                 confirm(
                     Prompt::SecretRequestProxy {
                         agent: &card.agent,
                         title,
                         host,
                         attach_to,
+                        future_of,
                     },
                     password.clone(),
                 )?;

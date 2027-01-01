@@ -1068,8 +1068,10 @@ extension SecretRequestItem {
 ///   label and issuer "according to the proxy" (risk 123); a taken profile
 ///   name refused and its `<name>-N` prefilled (Q7, T300); «Also let it use
 ///   it now» unchecked, only under the proxy toggle and only for a live
-///   sandbox (Q6); «Stop this sandbox» and «Don't let <issuer>'s sandboxes
-///   ask again» (T297). The words are `SandboxRequestWords`.
+///   sandbox (Q6); under it, «Also let the sandboxes <issuer> starts from
+///   now on use it», unchecked too (ADR 0068 §4); «Stop this sandbox» and
+///   «Don't let <issuer>'s sandboxes ask again» (T297). The words are
+///   `SandboxRequestWords`.
 struct SecretRequestCard<Model: RequestsModel>: View {
     @EnvironmentObject private var model: Model
     let card: SecretRequestItem
@@ -1083,6 +1085,7 @@ struct SecretRequestCard<Model: RequestsModel>: View {
     @State private var confirmedUrls: Set<String> = []
     @State private var grantProxy = false
     @State private var attachSandbox = false
+    @State private var futureSandboxes = false
     @State private var proxyName = ""
     @State private var confirmStop = false
     @State private var confirmIssuer = false
@@ -1302,9 +1305,19 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                         }
                         .padding(.leading, 12)
                     }
+                    // ADR 0068 §4: unchecked, only once the attach is on.
+                    if SandboxRequestWords.showsFuture(card, grantProxy: grantProxy, attach: attachSandbox) {
+                        Toggle(isOn: $futureSandboxes) {
+                            Text(verbatim: SandboxRequestWords.futureLabel(card))
+                                .font(.ui(13, .medium, relativeTo: .footnote))
+                                .foregroundStyle(Palette.tinta)
+                        }
+                        .padding(.leading, 24)
+                    }
                 }
                 .padding(.top, 2)
                 .onChange(of: grantProxy) { _, on in if !on { attachSandbox = false } }
+                .onChange(of: attachSandbox) { _, on in if !on { futureSandboxes = false } }
             }
 
             if let problem { Notice(text: problem).padding(.top, 4) }
@@ -1505,7 +1518,9 @@ struct SecretRequestCard<Model: RequestsModel>: View {
             shownWords: nil,
             envLink: envLink?.input,
             proxyProfile: grantProxy ? SandboxRequestWords.chosenProfile(card, typed: proxyName) : nil,
-            attachSandbox: SandboxRequestWords.attach(card, grantProxy: grantProxy, checked: attachSandbox)
+            attachSandbox: SandboxRequestWords.attach(card, grantProxy: grantProxy, checked: attachSandbox),
+            futureSandboxes: SandboxRequestWords.future(card, grantProxy: grantProxy, attach: attachSandbox,
+                                                        checked: futureSandboxes)
         )
         busy = true
         problem = nil

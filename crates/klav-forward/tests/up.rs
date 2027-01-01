@@ -51,6 +51,10 @@ enum Answer {
     Claim,
     /// A claim (and status) that names mode (b) hosts (ADR 0052 §1).
     ClaimWithHosts,
+    /// The claim of a sandbox with the `github` and `github-git` profiles:
+    /// mode (b) opens GitHub's API and `github.com`, and the stand-in
+    /// answers as GitHub behind the proxy.
+    ClaimGithub,
     Revoked,
 }
 
@@ -83,6 +87,8 @@ struct StandIn {
     release: Arc<AtomicU8>,
     /// How it answers a status: [`STATUS_LIVE`] and the others.
     status: Arc<AtomicU8>,
+    /// What [`as_github`] got, in order.
+    github: Arc<std::sync::Mutex<Vec<String>>>,
     accepting: tokio::task::AbortHandle,
 }
 
@@ -126,10 +132,13 @@ async fn stand_in_at(
         Arc::clone(&release),
         Arc::clone(&status),
     );
+    let github = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let github_log = Arc::clone(&github);
     let accepting = tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
-            let (acceptor, counted, claimed, released, how, says) = (
+            let (acceptor, github_calls, counted, claimed, released, how, says) = (
                 acceptor.clone(),
+                Arc::clone(&github_log),
                 Arc::clone(&counted),
                 Arc::clone(&claimed),
                 Arc::clone(&released),
@@ -153,6 +162,14 @@ async fn stand_in_at(
                 });
                 if answer == Answer::ClaimWithHosts {
                     bound["hosts"] = serde_json::json!(["api.northflank.com", "*.tunnel.test"]);
+                }
+                if answer == Answer::ClaimGithub {
+                    bound["profiles"] = serde_json::json!(["github", "github-git"]);
+                    bound["hosts"] = serde_json::json!(["api.github.com", "github.com"]);
+                }
+                if answer == Answer::ClaimGithub && line.starts_with("CONNECT ") {
+                    as_github(&mut tls, &line, &github_calls).await;
+                    return;
                 }
                 let revoked = serde_json::json!({
                     "error": "klav_sandbox_revoked",
@@ -273,7 +290,88 @@ async fn stand_in_at(
         releases,
         release,
         status,
+        github,
         accepting,
+    }
+}
+
+/// GitHub as the proxy would show it after a `CONNECT`: the tool's requests,
+/// in clear once the forwarder ended its TLS. Each is kept whole as
+/// `CONNECT line`, head and body, then answered with the little `gh` needs.
+async fn as_github<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    io: &mut S,
+    connect: &str,
+    calls: &std::sync::Mutex<Vec<String>>,
+) {
+    use tokio::io::AsyncReadExt;
+    if io.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.is_err() {
+        return;
+    }
+    while let Some(mut read) = klav_forward::http::read_head(io).await {
+        // What came with the head is the start of the body.
+        let end = read.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let mut body = read.split_off(end);
+        let head = String::from_utf8_lossy(&read).into_owned();
+        let len = head
+            .lines()
+            .find_map(|l| {
+                let (name, value) = l.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        let had = body.len().min(len);
+        body.resize(len, 0);
+        if io.read_exact(&mut body[had..]).await.is_err() {
+            return;
+        }
+        let body = String::from_utf8_lossy(&body).into_owned();
+        calls
+            .lock()
+            .unwrap()
+            .push(format!("{connect}\n{head}{body}"));
+        let page = r#""pageInfo":{"hasNextPage":false,"endCursor":""}"#;
+        let (status, answer) = if head.starts_with("GET /user ") {
+            ("200 OK", r#"{"login":"octo"}"#.to_owned())
+        } else if !head.starts_with("POST /graphql ") {
+            ("404 Not Found", "{}".to_owned())
+        } else if body.contains("mutation PullRequestCreate") {
+            (
+                "200 OK",
+                r#"{"data":{"createPullRequest":{"pullRequest":{"id":"PR_1","url":"https://github.com/acme/app/pull/8"}}}}"#.to_owned(),
+            )
+        } else if body.contains("PullRequestList") {
+            (
+                "200 OK",
+                format!(
+                    r#"{{"data":{{"repository":{{"pullRequests":{{"totalCount":1,"nodes":[{{"number":7,"title":"Fix the login"}}],{page}}}}}}}}}"#
+                ),
+            )
+        } else if body.contains("query IssueList") {
+            (
+                "200 OK",
+                format!(
+                    r#"{{"data":{{"repository":{{"hasIssuesEnabled":true,"issues":{{"totalCount":1,"nodes":[{{"number":3,"title":"It fails"}}],{page}}}}}}}}}"#
+                ),
+            )
+        } else {
+            (
+                "200 OK",
+                r#"{"data":{"viewer":{"login":"octo"},"repository":{"id":"R_1","name":"app","owner":{"login":"acme"},"hasIssuesEnabled":true,"viewerPermission":"WRITE","defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[]}}}}"#.to_owned(),
+            )
+        };
+        let sent = io
+            .write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .as_bytes(),
+            )
+            .await;
+        if sent.is_err() || io.flush().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -3354,6 +3452,161 @@ async fn mode_b_runs_when_the_proxy_names_hosts_and_leaves_with_down() {
         "{}",
         text(&run)
     );
+    drop(stop);
+}
+
+/// `gh` in a sandbox whose profiles open GitHub (ADR 0068 §5), with no login
+/// and no setting: its shim is first in `PATH`, sends it through mode (b) and
+/// gives it the placeholder, over any token the sandbox already had. The real
+/// `gh` then calls `api.github.com` over TLS it trusts, and the `git` it runs
+/// trusts the same CA. Skipped, with a line on stderr, where `gh` is not
+/// installed, unless `KLAV_CLIENT_MATRIX_REQUIRE` names it.
+#[allow(clippy::print_stderr)]
+#[tokio::test(flavor = "multi_thread")]
+async fn gh_works_through_its_shim_with_only_the_placeholder() {
+    const OWN: &str = "MARKER-a-token-the-sandbox-had";
+    let dir = Dir::new();
+    let sandbox = SandboxId::generate();
+    let proxy = stand_in(Answer::ClaimGithub, sandbox).await;
+    let package = package(&proxy, sandbox);
+    let mut stop = Kill(Vec::new());
+    let profile = dir.0.join("profile.sh");
+    let out = forward(
+        &dir.0,
+        Some(&package),
+        &[
+            "up",
+            "--daemon",
+            "--port",
+            "0",
+            "--mode-b-port",
+            "0",
+            "--no-skill",
+            "--profile-file",
+            profile.to_str().unwrap(),
+        ],
+    );
+    stop.after_up(&dir.0);
+    claimed_ok(&dir, &out);
+    let state = dir.0.join("state");
+    let bin = state.join("bin");
+    assert!(bin.join("gh").exists() && !bin.join("northflank").exists());
+
+    // As an agent's shell has it after the setup lines: `gh` by name.
+    let gh = |path: &str, args: &[&str]| -> Output {
+        let mut child = Command::new("sh")
+            .args(["-c", r#". "$0" && exec gh "$@""#, profile.to_str().unwrap()])
+            .args(args)
+            .current_dir(&dir.0)
+            .env_clear()
+            .env("HOME", &dir.0)
+            .env("PATH", path)
+            .env("GH_TOKEN", OWN)
+            .env("GITHUB_TOKEN", OWN)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let begun = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if begun.elapsed() > std::time::Duration::from_secs(30) {
+                let _ = child.kill();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.wait_with_output().unwrap()
+    };
+
+    // What the shim sets, seen by a stand-in `gh`.
+    let fake = dir.0.join("fakebin");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(
+        fake.join("gh"),
+        "#!/bin/sh\necho \"token: $GH_TOKEN\"\necho \"git: $GIT_SSL_CAINFO\"\necho \"proxy: $HTTPS_PROXY\"\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(fake.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = gh(&format!("{}:/usr/bin:/bin", fake.display()), &[]);
+    let said = text(&out);
+    assert!(said.contains("token: klav-placeholder\n"), "{said}");
+    assert!(
+        said.contains(&format!(
+            "git: {}\n",
+            state.join("mode-b/bundle.pem").display()
+        )),
+        "{said}"
+    );
+    assert!(said.contains("proxy: http://127.0.0.1:"), "{said}");
+
+    // The real one.
+    let path = std::env::var("PATH").unwrap_or_default();
+    let installed = Command::new("gh")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !installed {
+        let required = std::env::var("KLAV_CLIENT_MATRIX_REQUIRE").unwrap_or_default();
+        assert!(
+            !required.split(',').any(|c| c.trim() == "gh"),
+            "gh is required by KLAV_CLIENT_MATRIX_REQUIRE but is not installed"
+        );
+        eprintln!("gh through its shim: skipped, `gh` is not installed");
+        return;
+    }
+    let run = |args: &[&str]| -> String {
+        let out = gh(&path, args);
+        assert!(
+            out.status.success(),
+            "gh {args:?}: {}\n{:#?}",
+            text(&out),
+            proxy.github.lock().unwrap()
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert_eq!(run(&["api", "user", "--jq", ".login"]), "octo");
+    let repo = ["-R", "acme/app"];
+    let list = |kind: &str| run(&[&[kind, "list", "--json", "number,title"], &repo[..]].concat());
+    assert!(list("pr").contains("Fix the login"));
+    assert!(list("issue").contains("It fails"));
+    let created = run(&[
+        &[
+            "pr", "create", "--head", "fix", "--base", "main", "--title", "T", "--body", "B",
+        ],
+        &repo[..],
+    ]
+    .concat());
+    assert_eq!(created, "https://github.com/acme/app/pull/8");
+    // The stand-in has no repository to give: what counts is that `git`
+    // trusted the sandbox's CA and its request came through.
+    let _ = gh(&path, &["repo", "clone", "acme/app"]);
+
+    let calls = proxy.github.lock().unwrap().clone();
+    let api: Vec<&String> = calls
+        .iter()
+        .filter(|c| c.starts_with("CONNECT api.github.com:443 "))
+        .collect();
+    assert!(api.len() >= 4, "{calls:#?}");
+    for call in &api {
+        assert!(
+            call.to_ascii_lowercase()
+                .contains("\nauthorization: token klav-placeholder\r\n"),
+            "{call}"
+        );
+    }
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("CONNECT github.com:443 ")
+                && c.contains("GET /acme/app.git/info/refs?service=git-upload-pack ")),
+        "{calls:#?}"
+    );
+    assert!(calls.iter().all(|c| !c.contains(OWN)), "{calls:#?}");
     drop(stop);
 }
 
