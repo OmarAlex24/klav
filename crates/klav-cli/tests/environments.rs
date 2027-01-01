@@ -1303,3 +1303,91 @@ fn an_infisical_import_through_klavd_reviews_what_the_server_holds() {
     );
     no_plaintext_under(&device.home);
 }
+
+/// An agent may review a `.env` by name, but importing it is the person's:
+/// refused before the file is opened, with the command to hand over, and no
+/// value on any output. The same rule as `klav import`.
+#[test]
+fn agents_can_only_review_an_env_import() {
+    let server = ServerProcess::start(900);
+    let root = tempfile::tempdir().expect("tempdir");
+    let (device, repo) = setup(&server, root.path());
+    std::fs::write(repo.join(".env"), format!("API_TOKEN={TOKEN}\n")).expect(".env");
+    let as_agent = |args: &[&str], stdin: &str| {
+        let mut all = vec!["--password-stdin", "--no-daemon", "env", "import"];
+        all.extend_from_slice(args);
+        let run = device.run_in_with(Some(&repo), &all, &format!("{PASSWORD}\n{stdin}"), |cmd| {
+            cmd.env("KLAV_AGENT", "claude-code");
+        });
+        no_leak(&run);
+        run
+    };
+
+    // Refused with every way in, `--yes` included.
+    let export = format!(r#"[{{"key":"API_TOKEN","value":"{TOKEN}"}}]"#);
+    for (args, stdin, command) in [
+        (
+            &[".env", "--env", "development", "--yes"][..],
+            "",
+            "klav env import .env --env development --project Personal/acme-api",
+        ),
+        (
+            &["klav.toml", "--env", "development"],
+            "",
+            "klav env import klav.toml --env development",
+        ),
+        (
+            &[
+                "-",
+                "--from",
+                "infisical",
+                "--project",
+                "Personal/acme-api",
+                "--env",
+                "development",
+            ],
+            export.as_str(),
+            "klav env import - --from infisical --env development --project Personal/acme-api",
+        ),
+        // Never opened: a missing file gets the same answer.
+        (
+            &["no such file", "--env", "development"],
+            "",
+            "klav env import 'no such file' --env development",
+        ),
+    ] {
+        let refused = as_agent(args, stdin).err();
+        assert_eq!(refused.code, 3, "{args:?}: {}", refused.stderr);
+        for said in ["human-only", "--dry-run", "their own terminal", command] {
+            assert!(
+                refused.stderr.contains(said),
+                "{args:?}: {said}: {}",
+                refused.stderr
+            );
+        }
+    }
+    let list = device.unlocked_in(&repo, &["env", "ls", "--json"], "").ok();
+    assert_eq!(json(&list.stdout), serde_json::json!([]));
+
+    // The review by name stays open to the agent, and writes nothing.
+    let review = as_agent(&[".env", "--env", "development", "--dry-run"], "").ok();
+    assert!(
+        review.stderr.contains("new      API_TOKEN") && review.stderr.contains("Dry run"),
+        "{}",
+        review.stderr
+    );
+
+    // The person runs the command the refusal gave.
+    let imported = device
+        .unlocked_in(
+            &repo,
+            &["env", "import", ".env", "--env", "development", "--yes"],
+            "",
+        )
+        .ok();
+    no_leak(&imported);
+    assert_eq!(
+        names(&variables(&device, &repo, "development")),
+        ["API_TOKEN"]
+    );
+}

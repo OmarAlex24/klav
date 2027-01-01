@@ -635,6 +635,12 @@ klav env scan                                       # busca .env y dice qué hac
   referencia y ofrece reescribir el archivo con `default_env`. Con
   `--protected`, la importación protege además el entorno en el mismo
   cambio; ninguna importación quita la protección.
+
+  Solo la persona importa. Con `KLAV_AGENT` en el entorno, `import` sale con
+  `3` antes de abrir el archivo, en todas sus formas y también con `--yes`,
+  y el mensaje trae el comando exacto para la terminal de la persona. Un
+  agente sí puede usar `--dry-run`, que enseña nombres y nunca valores. Es la
+  misma regla que la de `klav import`.
 - **`import - --from infisical`** recibe por la entrada estándar el arreglo
   JSON de `infisical export --format json`. Elige el proyecto de origen,
   el entorno y una sola carpeta con `--path`. Usa `--include-imports=false`,
