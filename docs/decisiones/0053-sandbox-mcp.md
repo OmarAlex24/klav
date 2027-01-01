@@ -2,6 +2,7 @@
 
 - Status: accepted (2026-11-29). Omar answered (a), the recommended option, to every question Q1–Q12; his answers are under "Omar's answers" below. All 10 layers are done: layers 1 (docs), 2 (`klav-core` and `klav-proto`), 3 (`klav-server`), 4 (`klav-client`, `klavd`, `klav-ffi`, `klav-cli`), 5 (the proxy's view), 6 (`klav-forward mcp` with `sandbox_info`, the `klav-sandbox` setup lines and the skill), 7 (the proxy's secret request routes, attachments and the enclave's quotas), 8 (`request_secret`, `get_secret_request` and `klav-forward secret-request wait`), 9 (the card on the Mac, the iPhone and the extension), and 10 (the hand test from a Boat sandbox through Klav Cloud with the iPhone on 2026-11-30).
 - Date: 2026-11-29
+- Extended by [ADR 0068](0068-one-click-setup.md) §4: the same card may also give the profile to the issuer's future sandboxes (§5)
 - Read on: `main` at `17164dca` (2026-11-29). Line numbers below are from that commit.
 - Amends:
   - [ADR 0046](0046-agent-secret-requests.md) §1 ("`klav-proxy` itself may not create secret requests") and its Q2, narrowly: the credential proxy may create a secret request **only on behalf of one of its live sandboxes**, never for itself (§3).

@@ -2,6 +2,7 @@
 
 - Status: accepted (2026-12-03). Omar decided the model, the names and the Mac app's direction in this thread (recorded under "Omar's decisions" below). Amended on 2026-12-04 after Omar tested `v0.15.0` ("Amendment of 2026-12-04", at the end): Sentinel has five tabs, a credential is allowed from its item, and repositories link from every developer tab.
 - Date: 2026-12-03
+- Amended by [ADR 0068](0068-one-click-setup.md) §4: one card for a sandbox's credential, and up to 16 profiles per issuer in a later phase
 - Read on: `fix/mac-totp-activity-notifications` at `995c2ab3` (PR #118, 2026-12-03). Paths below are from that commit.
 - Amends:
   - [ADR 0033](0033-agentes-desde-la-app-de-mac.md) E1: the Mac sidebar's "Development" section becomes two groups that show when relevant (§3.1), and Clients becomes a tab of Agents (§3.2).

@@ -655,6 +655,19 @@ Columna **Fase**: número de fase del roadmap en que se implementa la mitigació
 | T386 | Un programa local o la extensión aprueba sin la persona | `klavd` pide Touch ID o la contraseña maestra en cada aprobación, con lo que el agente recibe armado por él; la extensión puede ver y denegar, nunca aprobar; el iPhone pide Face ID | construido (ADR 0067) |
 | T387 | Un dispositivo sin actualizar guarda como secreto lo que pide una solicitud de permisos, o la toma por manipulación | `mode: "permissions"` no existe en el formato de secretos: la propuesta no se lee, la tarjeta pide actualizar Klav y solo deja denegar. La bitácora no tiene acciones nuevas | construido (ADR 0067) |
 
+### 5.36 Configurar Klav con menos pasos (aceptado, ADR 0068)
+
+> **Aceptado el 2027-01-01 (ADR [0068](decisiones/0068-one-click-setup.md)).** La fase 1 está construida; T392 y T393 son de la fase 2. Ninguna fase mete en el contexto de un agente la contraseña maestra, la Secret Key, un valor ni un archivo exportado. Las IDs siguen a T387 y el riesgo al 169.
+
+| ID | Amenaza | Mitigación | Fase |
+|---|---|---|---|
+| T388 | La solicitud de un sandbox, escrita por un agente comprometido, acaba en un acceso duradero para todos los sandboxes que su emisor inicie después | Apagado por defecto y debajo de otra casilla también apagada; el emisor sale de la bitácora verificada, nunca de la solicitud; `klavd` lo nombra al pedir presencia; el perfil conserva sus hosts, métodos y ritmo, y se le puede quitar al emisor cuando sea | construido (ADR 0068) |
+| T389 | Un perfil editado mete a un emisor sin que el diálogo lo nombre | Un `grant_to_issuers` dentro de una solicitud cumplida se rechaza antes de guardar nada | construido (ADR 0068) |
+| T390 | Un agente importa un `.env` y lee de paso lo que trae | Con `KLAV_AGENT`, `klav env import` se rechaza antes de abrir el archivo; la revisión y los errores nombran variables, nunca valores. Es una guarda contra errores: un proceso que quite la variable sigue topando con la sesión y la presencia de la persona | construido (ADR 0068) |
+| T391 | El *shim* de `gh` manda al proxy un token que el sandbox ya tenía, o el token real llega al sandbox | `GH_TOKEN` es siempre el de relleno; el proxy quita lo que manda la herramienta y redacta lo que vuelve (ADR 0036) | construido (ADR 0068) |
+| T392 | El servidor dice que un dispositivo viejo está al día | Aceptado: ese dispositivo no puede leer algo hasta actualizarse. La versión no decide nada sobre quién lee o firma | fase 2 (ADR 0068) |
+| T393 | Otro programa de la Mac cuela su propio registro en la aprobación única | Solo cuentan el ID y la identidad pública que devolvieron los procesos que lanzó la app; si uno no coincide, no se aprueba ninguno | fase 2 (ADR 0068) |
+
 ## 6. Fuera de alcance (explícito)
 
 - **Malware con privilegios de root o administrador** en el dispositivo del usuario o en la máquina del agente mientras está desbloqueado: puede leer memoria, teclado y pantalla. Klav solo reduce la ventana (bloqueo rápido, `zeroize`, `mlock`).
@@ -917,3 +930,7 @@ Riesgos del ADR [0063](decisiones/0063-hosted-traffic-policy.md), propuesto el 2
 Riesgos del ADR [0067](decisiones/0067-agent-permission-requests.md), propuesto el 2026-12-30:
 
 169. **La persona puede dar de más desde el teléfono** (T381, **aceptado; construido**, ADR 0067 §3 y §4): una tarjeta bien escrita por un agente comprometido puede convencerla. Los frenos son las casillas sin marcar, el motivo a la vista, la presencia y que todo queda en la bitácora; quitar permisos sigue en la app de Mac y en la terminal, y pausar a los agentes funciona desde el iPhone.
+
+Riesgos del ADR [0068](decisiones/0068-one-click-setup.md), aceptado el 2027-01-01:
+
+170. **Un perfil puede llegar a sandboxes que aún no existen** (T388, **aceptado; construido**, ADR 0068 §4): quien activa «también para futuros sandboxes» lo da a trabajos que no ha visto. El límite son las reglas del propio perfil; `klav proxy status` y Sentinel muestran qué emisores lo tienen, y se les puede quitar.

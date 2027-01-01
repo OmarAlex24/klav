@@ -4,6 +4,7 @@
 - Date: 2026-11-05
 - Amendment: 2026-11-06 (see "Amendment of 2026-11-06"): the Mac app's "Development" section, the agent that connects on its own with the person's approval, and the thin skill inside the binary, which Omar chose
 - Amendment: 2026-11-10 (see "Amendment of 2026-11-10"): revoking an agent and changing its permissions from the app. Accepted: Omar answered P7–P12 on 2026-11-10 (F11)
+- Amended by [ADR 0068](0068-one-click-setup.md) §2: one approval for several clients the Mac app itself registers on that Mac, without comparing words, and the default permissions
 
 ## Context
 Klav is designed for agents first, but connecting them still requires the terminal:
