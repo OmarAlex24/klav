@@ -1,0 +1,79 @@
+name: macOS Swift tests
+
+# Builds klav-ffi (macOS arm64 slice), generates the Swift bindings, and runs
+# the KlavMac test suite on GitHub's free macOS Apple Silicon runner whenever
+# Apple app or FFI files change. Kept separate from ci.yml so it never spends
+# paid Boat runner minutes and never collides with ci.yml's task checks.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/ios/**"
+      - "crates/klav-ffi/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/ios/build-xcframework.sh"
+      - "scripts/macos/test.sh"
+      - "scripts/dev/local-config.sh"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths:
+      - "apps/ios/**"
+      - "crates/klav-ffi/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/ios/build-xcframework.sh"
+      - "scripts/macos/test.sh"
+      - "scripts/dev/local-config.sh"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos-tests:
+    name: macos-tests
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Verify toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          rustc --version
+          rustup target add aarch64-apple-darwin
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos-ffi
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Build Mac app helpers (klav, klavd, klav-native-host)
+        run: cargo build -p klav-cli -p klav-daemon --locked
+
+      - name: Build KlavFFI and run KlavMacTests
+        env:
+          KLAV_IOS_TARGETS: aarch64-apple-darwin
+          KLAV_MAC_DERIVED: ${{ runner.temp }}/klav-mac-derived
+          KLAV_SPM_CACHE: ${{ runner.temp }}/klav-spm-cache
+        run: ./scripts/macos/test.sh test
