@@ -179,11 +179,16 @@ const PRESETS: &[&Preset] = &[
     &GITHUB_GIT,
 ];
 
-/// Presets of ADR 0036 §7 whose mode the proxy does not have yet: no
-/// partial profile for them.
-const NOT_YET: &[(&str, &str)] = &[(
+/// Providers with no preset on purpose, and why: no partial profile for
+/// them.
+/// - Railway (ADR 0068 §7): its whole API is `POST /graphql/v2`, and a
+///   profile's rules see the method and the path, never the GraphQL query.
+///   Its remote MCP server signs in with OAuth only (checked 2027-01-01,
+///   docs.railway.com/ai/mcp-server), so it waits for ADR 0059's layers 5
+///   and 6.
+const NO_PRESET: &[(&str, &str)] = &[(
     "railway",
-    "mode (b), `HTTPS_PROXY` with a CA of the sandbox, which Klav's credential proxy does not have yet",
+    "Railway's API is a single endpoint, `POST /graphql/v2`, so a profile's method and path rules can't tell a call that reads from one that deletes a service or reads its variables. Use Railway's remote MCP server instead (https://mcp.railway.com), which has a separate tool for each action; it signs in with OAuth, which Klav's MCP gateway can't hold yet (ADR 0059), so for now your MCP client connects to it directly. And seal the variables that matter in Railway: a sealed value is never given back by its dashboard, API or CLI",
 )];
 
 impl Preset {
@@ -403,14 +408,14 @@ fn preset(name: &str) -> CliResult<&'static Preset> {
     if let Some(p) = PRESETS.iter().find(|p| p.name == wanted) {
         return Ok(p);
     }
-    if let Some((_, mode)) = NOT_YET.iter().find(|(n, _)| *n == wanted) {
+    if let Some((_, why)) = NO_PRESET.iter().find(|(n, _)| *n == wanted) {
         return Err(usage(format!(
-            "the {wanted} preset needs {mode}: nothing was granted. Mode (a), a base URL, and the MCP gate are the ones so far"
+            "there is no {wanted} preset, and nothing was granted. {why}"
         )));
     }
     let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
     Err(usage(format!(
-        "there is no preset {:?}: the presets are {}, and postgres (railway comes with the proxy's mode (b))",
+        "there is no preset {:?}: the presets are {}, and postgres (`--preset railway` says why Railway has none)",
         name,
         names.join(", ")
     )))
@@ -864,15 +869,21 @@ mod tests {
         );
     }
 
-    /// Railway needs a mode the proxy lacks; an unknown name lists the
-    /// presets. Neither makes a profile.
+    /// Railway has no preset, and says the real reason and what to use; an
+    /// unknown name lists the presets. Neither makes a profile.
     #[test]
-    fn presets_without_their_mode_and_unknown_ones_are_refused() {
+    fn railway_and_unknown_presets_are_refused() {
         let m = refused(&["--preset", "railway"]);
-        assert!(
-            m.contains("mode (b)") && m.contains("does not have yet"),
-            "{m}"
-        );
+        for said in [
+            "nothing was granted",
+            "/graphql/v2",
+            "https://mcp.railway.com",
+            "OAuth",
+            "seal the variables",
+        ] {
+            assert!(m.contains(said), "{said}: {m}");
+        }
+        assert!(!m.contains("mode (b)") && !m.contains("HTTPS_PROXY"), "{m}");
         assert!(!m.contains("maple"), "{m}");
         let m = refused(&["--preset", "heroku"]);
         assert!(m.contains(r#"no preset "heroku""#), "{m}");

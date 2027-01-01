@@ -609,10 +609,10 @@ fn the_northflank_preset_shows_and_grants_its_profile() {
         .unlocked(&["--no-daemon", "proxy", "use", "own", "klav-proxy"], "")
         .ok();
 
-    // Presets without their mode, and unknown ones, are usage errors
+    // Railway, which has no preset, and unknown names are usage errors
     // (exit code 2) that grant nothing.
     for (name, says) in [
-        ("railway", "mode (b)"),
+        ("railway", "/graphql/v2"),
         (
             "heroku",
             "the presets are northflank, maple, anthropic, openai, github, github-git",

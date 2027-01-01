@@ -1931,8 +1931,9 @@ pub(crate) struct ProxyGrantArgs {
     /// read-only one). For GitHub, use `github` for the API on api.github.com
     /// or `github-git` for Git over HTTPS on github.com (GET and POST for
     /// clone, fetch and push). Each flag you also give replaces that part of it.
-    /// `railway` needs a mode the proxy does not have yet. The MCP
-    /// gateway's presets (`github`, `cloudflare`, `linear`, `stripe`, and
+    /// `railway` has none: its API is one endpoint, which method and path
+    /// rules can't split (the refusal says what to use). The MCP gateway's
+    /// presets (`github`, `cloudflare`, `linear`, `stripe`, and
     /// `maple` with tool rules) are refused until each passes its hand
     /// test: use `--mcp-url` and `--tools-…` meanwhile. `postgres` (ADR
     /// 0052): a database through `--pg-direct` or `--pg-northflank-addon`,

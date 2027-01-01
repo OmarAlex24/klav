@@ -3054,9 +3054,15 @@ klav proxy local init --email CORREO [--server URL] [--json]
     privados para que los públicos se descarguen directamente. Ahorra
     tráfico de Klav Cloud con `git clone --single-branch` y trae solo la
     rama que vayas a usar, por ejemplo con `git fetch origin main`.
-  - `--preset railway` se rechaza sin conceder nada: necesita el modo (b),
-    que el proxy todavía no tiene. Un nombre desconocido se rechaza con la
-    lista de los que hay.
+  - `--preset railway` se rechaza sin conceder nada. La API de Railway es un
+    solo endpoint, `POST /graphql/v2`, y las reglas de un perfil ven el
+    método y la ruta, así que no distinguen una lectura de una llamada que
+    borra un servicio o que lee sus variables. El mensaje recomienda el MCP
+    remoto de Railway (`https://mcp.railway.com`), que tiene una herramienta
+    por acción y entra con OAuth, algo que la pasarela MCP de Klav aún no
+    puede guardar (ADR [0068](decisiones/0068-one-click-setup.md) §7), y
+    sellar en Railway las variables que importan. Un nombre desconocido se
+    rechaza con la lista de los que hay.
   - Sin `--field`, el valor es el secreto principal: la contraseña de un
     login o la clave de una API key. Cualquier otro tipo necesita
     `--field`, y se rechaza antes de Touch ID.
