@@ -592,7 +592,7 @@ enum TopologyBuilder {
                 let live = list.filter(SandboxBoard.isLive)
                 let thefts = list.count - live.count
                 let labels = list.prefix(3).map { AgentText.line($0.label, max: 20) }
-                let status = strongest(list.map { status($0, board: board) })
+                let status = strongest(list.map { Self.status($0, board: board) })
                 var node = TopologyNode(id: "sandboxes.\(proxyId)", column: 2, kind: .sandboxes,
                                         title: String(localized: "\(Int64(live.count)) live sandboxes"),
                                         detail: AgentText.line(labels.joined(separator: ", ") + (list.count > 3 ? "…" : ""), max: 48),
@@ -848,7 +848,7 @@ enum TopologyBuilder {
             var issuerOf: [String: String] = [:]
             for s in shown {
                 let proxyId = servingNode(s, p, input, column: 1, nodes: &nodes, edges: &edges)
-                let status = status(s, board: board)
+                let status = Self.status(s, board: board)
                 let issuerId = "issuer.\(proxyId).\(s.issuerId)"
                 issuerOf[s.sandboxId] = issuerId
                 if let index = nodes.firstIndex(where: { $0.id == issuerId }) {
@@ -871,7 +871,7 @@ enum TopologyBuilder {
             // One sandbox, one node, with a wire to each upstream it may use.
             func draw(_ s: SandboxInfo) {
                 let issuerId = issuerOf[s.sandboxId] ?? ""
-                let status = status(s, board: board)
+                let status = Self.status(s, board: board)
                 let node = TopologyNode(id: "sandbox.\(s.sandboxId)", column: 3, kind: .sandbox,
                                         title: AgentText.line(s.label, max: 32), detail: sandboxDetail(s, board: board),
                                         note: profiles(s), status: status, opens: .sandboxes,
