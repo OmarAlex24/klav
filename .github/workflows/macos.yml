@@ -68,6 +68,9 @@ jobs:
           fi
           xcodegen --version
 
+      - name: Build Mac app helpers (klav, klavd, klav-native-host)
+        run: cargo build -p klav-cli -p klav-daemon --locked
+
       - name: Build KlavFFI and run KlavMacTests
         env:
           KLAV_IOS_TARGETS: aarch64-apple-darwin
