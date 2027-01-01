@@ -88,6 +88,10 @@ pub(crate) const PUBLISHED: &[(&str, &str)] = &[
         "0.3.10",
         "7f22466587cfb40939bd637b306bae5273d62a3f99da2691ee6ec022c71b55b1",
     ),
+    (
+        "0.3.11",
+        "22805e67164e6e7c6cbdf6ed760936097c06e957f9ffb8e56fdad5641d61f81d",
+    ),
 ];
 
 /// The skill folders of the sandbox's user, relative to its home.
@@ -238,7 +242,12 @@ mod tests {
         assert!(SKILL.contains("`klav-sandbox`"));
         assert!(SKILL.contains("`klav-forward secret-request wait …`"));
         let tools = klav_forward::mcp::tools();
-        for name in ["sandbox_info", "request_secret", "get_secret_request"] {
+        for name in [
+            "sandbox_info",
+            "request_secret",
+            "request_proxy_access",
+            "get_secret_request",
+        ] {
             assert!(SKILL.contains(&format!("`{name}`")), "{name}");
             assert!(
                 tools

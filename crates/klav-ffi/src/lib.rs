@@ -66,9 +66,11 @@ mod pause;
 mod permission_requests;
 #[cfg(feature = "daemon")]
 mod presence;
+mod proxy_access;
 mod proxy_grant;
 mod proxy_issuer;
 mod sandboxes;
+mod sentinel;
 mod types;
 
 pub use activity::{
@@ -109,8 +111,9 @@ pub use presence::{
     PresenceValueInfo, PresenceValueKind, UnlockOutcome, UnlockQuestionInfo,
 };
 pub use proxy_grant::{
-    CredentialProxyInfo, CredentialProxyMode, ProxyCredentialRowInfo, ProxyGrantPreviewInfo,
-    ProxyGrantReportInfo, ProxyGrantSpecInput, ProxyPresetInfo, proxy_presets,
+    CredentialProxyInfo, CredentialProxyMode, McpHeaderInfo, McpSpecInput, ProxyCredentialRowInfo,
+    ProxyGrantPreviewInfo, ProxyGrantReportInfo, ProxyGrantSpecInput, ProxyPresetInfo,
+    proxy_presets,
 };
 pub use proxy_issuer::{
     ProxyIssuerPreviewInfo, ProxyIssuerReportInfo, ProxyIssuerRowInfo, ProxyIssuerSpecInput,
@@ -963,13 +966,29 @@ pub(crate) fn secret_request_item(card: SecretRequestCard) -> SecretRequestItem 
         attach_available: card.attach_available,
         future_available: card.future_available,
         permissions: card.permissions.map(permission_request_info),
+        proxy_base_version: card.proxy_base_version,
+        existing_profiles: card
+            .existing_profiles
+            .into_iter()
+            .map(proxy_access::profile_item)
+            .collect(),
+        existing_items: card
+            .existing_items
+            .into_iter()
+            .map(proxy_access::vault_item)
+            .collect(),
+        proxy_issuers: card
+            .proxy_issuers
+            .into_iter()
+            .map(proxy_access::issuer_item)
+            .collect(),
     }
 }
 
 pub(crate) fn fulfill_secret_request_input(
     input: SecretRequestFulfillInput,
-) -> FulfillSecretRequest {
-    FulfillSecretRequest {
+) -> KlavResult<FulfillSecretRequest> {
+    Ok(FulfillSecretRequest {
         digest: input.digest,
         secret: SecretText::new(input.secret),
         vault: input.vault,
@@ -993,7 +1012,15 @@ pub(crate) fn fulfill_secret_request_input(
         proxy_profile: input.proxy_profile,
         attach_sandbox: input.attach_sandbox,
         future_sandboxes: input.future_sandboxes,
-    }
+        existing_item: input.existing_item_id.as_deref().map(item_id).transpose()?,
+        existing_profile: input.existing_profile,
+        accept_other_site: input.accept_other_site,
+        grant_to_issuers: input
+            .grant_to_issuers
+            .iter()
+            .map(|id| pause::agent_id(id))
+            .collect::<KlavResult<_>>()?,
+    })
 }
 
 pub(crate) fn fulfill_secret_request_output(
@@ -1007,6 +1034,7 @@ pub(crate) fn fulfill_secret_request_output(
         proxy_warnings: res.proxy_warnings,
         attached_sandbox: res.attached_sandbox.map(|s| s.to_string()),
         future_issuer: res.future_issuer.map(|i| i.to_string()),
+        issuers: res.issuers.iter().map(ToString::to_string).collect(),
     }
 }
 
@@ -2003,7 +2031,10 @@ impl KlavCore {
     /// hidden input into the person's vault, optionally grants `klav-proxy`
     /// access if `input.grant_proxy` is true or links the environment
     /// variable of `input.env_link` (the app checks Face ID first), and
-    /// posts the account-signed decision.
+    /// posts the account-signed decision. With `input.existing_item_id` or
+    /// `input.existing_profile` nothing is saved: what the person has is
+    /// shared through the proxy as [`Self::proxy_access_preview`] showed (ADR
+    /// 0068 §8; Face ID first, always).
     pub fn fulfill_secret_request(
         &self,
         id: String,
@@ -2011,9 +2042,26 @@ impl KlavCore {
     ) -> KlavResult<SecretRequestFulfillOutput> {
         self.with(|u| {
             let id = secret_request_id(&id)?;
-            let req = fulfill_secret_request_input(input);
+            let req = fulfill_secret_request_input(input)?;
             let res = self.runtime.block_on(u.fulfill_secret_request(id, &req))?;
             Ok(fulfill_secret_request_output(res))
+        })
+    }
+
+    /// What answering request `id` with an item or a profile the person has
+    /// would sign (ADR 0068 §8): the vault's own title, where the value goes
+    /// and whether the item is for it, the profile's rules, and who gets it.
+    /// Signs nothing and asks for nothing.
+    pub fn proxy_access_preview(
+        &self,
+        id: String,
+        input: SecretRequestFulfillInput,
+    ) -> KlavResult<ProxyAccessPreview> {
+        let req = fulfill_secret_request_input(input)?;
+        self.with(|u| {
+            let id = secret_request_id(&id)?;
+            let prepared = self.runtime.block_on(u.prepare_proxy_access(id, &req))?;
+            Ok(proxy_access::preview(prepared.view()))
         })
     }
 

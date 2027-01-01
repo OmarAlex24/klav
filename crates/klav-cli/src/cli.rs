@@ -698,7 +698,9 @@ pub(crate) struct SecretRequestFulfillArgs {
     /// Item title override (create mode).
     #[arg(long)]
     pub(crate) title: Option<String>,
-    /// Secret field name override (defaults to the proposal's field).
+    /// Secret field name override (defaults to the proposal's field). With
+    /// --existing-item, the item's field that holds the value (default: its
+    /// main secret).
     #[arg(long)]
     pub(crate) field: Option<String>,
     /// Confirmed login URL to save (create mode; repeatable). Agent-suggested
@@ -749,9 +751,38 @@ pub(crate) struct SecretRequestFulfillArgs {
     #[arg(long = "attach-sandbox", requires = "grant_proxy")]
     pub(crate) attach_sandbox: bool,
     /// Also let the sandboxes that issuer starts from now on use the new
-    /// profile (ADR 0068 §4; off by default). Only with --attach-sandbox.
-    #[arg(long = "future-sandboxes", requires = "attach_sandbox")]
+    /// profile (ADR 0068 §4; off by default). Only with --attach-sandbox, or
+    /// with --existing-profile.
+    #[arg(long = "future-sandboxes", requires = "grant_proxy")]
     pub(crate) future_sandboxes: bool,
+    /// Answer with an item you already have instead of typing a value (ADR
+    /// 0068 §8): your credential proxy gets it under the proposed profile.
+    /// The item isn't copied or changed. Title, klav:// reference or ID.
+    #[arg(
+        long = "existing-item",
+        value_name = "ITEM",
+        requires = "grant_proxy",
+        conflicts_with_all = ["existing_profile", "secret_stdin", "vault", "project", "title", "urls", "confirm_suggested_urls", "notes", "allow_duplicate", "env_link", "env_environment", "env_variable"]
+    )]
+    pub(crate) existing_item: Option<String>,
+    /// Answer with a profile your credential proxy already has (ADR 0068
+    /// §8), which doesn't change. Say who gets it: --attach-sandbox,
+    /// --future-sandboxes or both, or --issuer on a local agent's request.
+    #[arg(
+        long = "existing-profile",
+        value_name = "NAME",
+        requires = "grant_proxy",
+        conflicts_with_all = ["proxy_profile", "field", "secret_stdin", "vault", "project", "title", "urls", "confirm_suggested_urls", "notes", "allow_duplicate", "env_link", "env_environment", "env_variable"]
+    )]
+    pub(crate) existing_profile: Option<String>,
+    /// The item, or the profile, is for another host than the one asked for,
+    /// and you want it anyway.
+    #[arg(long = "accept-other-site")]
+    pub(crate) accept_other_site: bool,
+    /// On a local agent's request: give the profile to this sandbox issuer
+    /// (name or ID; repeatable). Only with --grant-proxy.
+    #[arg(long = "issuer", value_name = "AGENT", requires = "grant_proxy")]
+    pub(crate) issuers: Vec<String>,
     /// Confirm every device runs a Klav with per-item grants (only for the
     /// account's first per-item grant).
     #[arg(long = "every-device-is-updated")]

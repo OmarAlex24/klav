@@ -10,14 +10,16 @@
 //!   asks the running forwarder, in plain HTTP on its loopback port, for
 //!   `GET /_klav/sandbox`, which the forwarder relays to the proxy over the
 //!   pinned channel like any call. It never opens a channel of its own.
-//! - **Three tools.** `sandbox_info`, read-only: the proxy's view of this
+//! - **Four tools.** `sandbox_info`, read-only: the proxy's view of this
 //!   sandbox's grant (ADR 0053 §2) with what only the forwarder knows: its
 //!   port, so each profile's local URL; the Postgres URLs; mode (b)'s
 //!   `HTTPS_PROXY`; and each remote MCP profile's client lines (Q8, Q9),
 //!   with the profiles the person attached and this sandbox's secret
 //!   requests. `request_secret` and `get_secret_request` (layer 8,
 //!   [`requests`]) ask the person for a missing secret through the proxy
-//!   and read the verified outcome; never a value.
+//!   and read the verified outcome; never a value. `request_proxy_access`
+//!   (ADR 0068 §8) asks for a service instead, which the person may answer
+//!   with a credential they have.
 //! - **State on every call.** Nothing is read at start: `initialize` and
 //!   `tools/list` answer with no forwarder running, and a forwarder started
 //!   later is found by the next call.
@@ -54,7 +56,7 @@ pub const MAX_LINE: usize = 4 << 20;
 pub const VIEW_ROUTE: &str = "/_klav/sandbox";
 /// The read-only tool.
 pub const SANDBOX_INFO: &str = "sandbox_info";
-pub use requests::{GET_SECRET_REQUEST, REQUEST_SECRET};
+pub use requests::{GET_SECRET_REQUEST, REQUEST_PROXY_ACCESS, REQUEST_SECRET};
 /// What the tool's description and answer say of the vault (ADR 0053 §2).
 pub const NOT_THE_VAULT: &str = "This sandbox can use only the profiles below. It cannot search, list or read the person's vault.";
 /// The longest wait for the forwarder's answer: it asks the proxy, which
@@ -226,6 +228,9 @@ impl Server {
                 let done = match name {
                     SANDBOX_INFO => sandbox_info(&self.state_dir).await,
                     REQUEST_SECRET => requests::request_secret(&self.state_dir, &args).await,
+                    REQUEST_PROXY_ACCESS => {
+                        requests::request_proxy_access(&self.state_dir, &args).await
+                    }
                     GET_SECRET_REQUEST => {
                         requests::get_secret_request(&self.state_dir, &args).await
                     }
@@ -247,17 +252,21 @@ impl Server {
 }
 
 /// What `initialize` tells the client about this server.
-const INSTRUCTIONS: &str = "Klav's tools for this sandbox. Call sandbox_info to see what this sandbox may use: each profile's local URL (Klav's proxy adds the credential to every call; send no token, or `klav-placeholder` where a tool insists on one), the Postgres URLs, and the client lines of each remote MCP server. It holds no key: it cannot search, list or read the person's vault. When a credential is missing or expired, call request_secret (type database for a database or cache connection URL, type api_key with a proxy_proposal for a new API key, or mode update and the profile's name): the person types the value on their own device, it never reaches this sandbox, and they may add the new profile to this sandbox at once. Use login only for website and application logins. While it answers status pending, follow its `next`: tell the person, run its wait_command in the background, and call get_secret_request when it exits 0. Never run `klav` in a sandbox and never ask the person to paste a key. On an error, tell the person its `message` as it is and follow its `next`; do not retry in a loop.";
+const INSTRUCTIONS: &str = "Klav's tools for this sandbox. Call sandbox_info to see what this sandbox may use: each profile's local URL (Klav's proxy adds the credential to every call; send no token, or `klav-placeholder` where a tool insists on one), the Postgres URLs, and the client lines of each remote MCP server. It holds no key: it cannot search, list or read the person's vault. When you need a service this sandbox can't reach (GitHub, Northflank, any HTTPS API), call request_proxy_access with its preset or upstream: the person may answer with one tap, with a credential they already have. You are never told what they have, so ask for the service and do not guess names. When a credential expired, or what is missing is a database URL, a login or a note, call request_secret (type database for a database or cache connection URL, or mode update and the profile's name for an expired one): the person types the value on their own device, it never reaches this sandbox, and they may add the new profile to this sandbox at once. Use login only for website and application logins. While it answers status pending, follow its `next`: tell the person, run its wait_command in the background, and call get_secret_request when it exits 0. Never run `klav` in a sandbox and never ask the person to paste a key. On an error, tell the person its `message` as it is and follow its `next`; do not retry in a loop.";
 
 /// The tools, as `tools/list` gives them.
 pub fn tools() -> Value {
+    let presets: Vec<&str> = klav_core::proxy_preset::PROXY_PRESETS
+        .iter()
+        .map(|p| p.name)
+        .collect();
     let strings = json!({ "type": "array", "items": { "type": "string" } });
     json!([
         {
             "name": SANDBOX_INFO,
             "title": "What this sandbox may use",
             "description": format!(
-                "{NOT_THE_VAULT} Lists this sandbox's profiles as Klav's credential proxy signed them: each one's kind (http, tunnel, mcp, pg), local URL, upstream host and rules (which methods, paths, MCP tools and SQL classes go through, ask the person first, or are refused), the Postgres URLs (no password), mode (b)'s HTTPS_PROXY when it serves, the `claude mcp add` and `codex mcp add` lines of each remote MCP server, the profiles the person added to this sandbox from a secret request (attached), and this sandbox's secret requests. A new MCP, Postgres or tunnel profile needs a new sandbox; a missing API key can be asked for with request_secret."
+                "{NOT_THE_VAULT} Lists this sandbox's profiles as Klav's credential proxy signed them: each one's kind (http, tunnel, mcp, pg), local URL, upstream host and rules (which methods, paths, MCP tools and SQL classes go through, ask the person first, or are refused), the Postgres URLs (no password), mode (b)'s HTTPS_PROXY when it serves, the `claude mcp add` and `codex mcp add` lines of each remote MCP server, the profiles the person added to this sandbox from a secret request (attached), and this sandbox's secret requests. A new MCP, Postgres or tunnel profile needs a new sandbox; access to another API can be asked for with request_proxy_access."
             ),
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "idempotentHint": true, "openWorldHint": false },
@@ -305,9 +314,34 @@ pub fn tools() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
         },
         {
+            "name": REQUEST_PROXY_ACCESS,
+            "title": "Ask the person for access to a service",
+            "description": "Ask the person to let this sandbox call an HTTPS API through Klav's proxy. Say which service (a preset, or its upstream) and why; they answer on their iPhone or Mac, often with one tap, by sharing a credential they already have, or by adding a new one. The credential never reaches this sandbox, and neither does any list of what the person has: the answer is only the name and local_url of the profile you may call. Ask for the least you need: fewer methods and narrower path_prefixes are easier to approve. Waits up to wait_seconds; while pending, follow `next`. If they decline, stop. Off unless the person let this sandbox's issuer ask.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": { "type": "string", "description": "what you will do with it (required, at most 500 characters; the person reads it and it is logged)" },
+                    "preset": { "type": "string", "enum": presets, "description": "a service Klav knows; use this or upstream, not both (github is the API, github-git is git over HTTPS)" },
+                    "upstream": { "type": "string", "description": "https:// base URL of any other API, such as https://api.example.com" },
+                    "profile": { "type": "string", "description": "the name for a new profile (lowercase letters, digits and hyphens; made from the host by default). The person may answer with a profile of another name: use the one in the answer" },
+                    "header": { "type": "string", "description": "header the credential goes in (default authorization)" },
+                    "prefix": { "type": "string", "description": "text before the credential (default \"Bearer \" in authorization, nothing in another header)" },
+                    "methods": { "type": "array", "items": { "type": "string" }, "description": "HTTP methods that go through (default GET, or the preset's)" },
+                    "ask_methods": { "type": "array", "items": { "type": "string" }, "description": "HTTP methods the person approves one call at a time" },
+                    "path_prefixes": { "type": "array", "items": { "type": "string" }, "description": "allowed path prefixes, each starting with / (default every path, or the preset's)" },
+                    "setup_url": { "type": "string", "description": "https:// page where the person would create the key if they have none (never opened for them)" },
+                    "future_sandboxes": { "type": "boolean", "description": "also ask for the sandboxes started after this one (default false; the person decides it apart)" },
+                    "wait_seconds": { "type": "integer", "description": "how long to wait for the person (default 60, max 600)" }
+                },
+                "required": ["reason"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+        },
+        {
             "name": GET_SECRET_REQUEST,
             "title": "The outcome of a secret request",
-            "description": "The verified outcome of one of this sandbox's secret requests (pending, fulfilled, denied or expired), optionally waiting up to wait_seconds while it is pending. When the person added the new profile to this sandbox (attached), it gives its local_url and env variable to call now. Never returns the secret value or any item, vault or project.",
+            "description": "The verified outcome of one of this sandbox's secret or access requests (pending, fulfilled, denied or expired), optionally waiting up to wait_seconds while it is pending. When the person added the new profile to this sandbox (attached), it gives its local_url and env variable to call now. Never returns the secret value or any item, vault or project.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

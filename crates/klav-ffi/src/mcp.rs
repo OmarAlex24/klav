@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 
-#[cfg(feature = "daemon")]
 use klav_client::proxy_admin::ProxyStatus;
 use klav_core::ids::{AgentId, ItemId};
 
@@ -18,7 +17,6 @@ use crate::activity::{ItemUseInfo, LogEntryInfo};
 /// `klav-proxy`'s port on the person's Mac unless it was started with
 /// another (`klav_proxy::app::DEFAULT_PORT`): what `klav client connect`
 /// writes by default.
-#[cfg(feature = "daemon")]
 pub(crate) const DEFAULT_PROXY_PORT: u16 = 8790;
 
 /// The MCP profiles of the account's proxy, by item, and which agent the
@@ -192,7 +190,6 @@ pub struct McpLocalClientInfo {
 }
 
 /// «Development › MCP servers» from `klav proxy status` and the switch.
-#[cfg(feature = "daemon")]
 pub(crate) fn mcp_servers_info(
     status: ProxyStatus,
     gateway_on: Option<bool>,

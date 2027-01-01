@@ -657,16 +657,23 @@ Columna **Fase**: número de fase del roadmap en que se implementa la mitigació
 
 ### 5.36 Configurar Klav con menos pasos (aceptado, ADR 0068)
 
-> **Aceptado el 2027-01-01 (ADR [0068](decisiones/0068-one-click-setup.md)).** La fase 1 está construida; T392 y T393 son de la fase 2. Ninguna fase mete en el contexto de un agente la contraseña maestra, la Secret Key, un valor ni un archivo exportado. Las IDs siguen a T387 y el riesgo al 169.
+> **Aceptado el 2027-01-01 (ADR [0068](decisiones/0068-one-click-setup.md)).** La fase 1 está construida; T392 y T393 son de la fase 2. Ninguna fase mete en el contexto de un agente la contraseña maestra, la Secret Key, un valor ni un archivo exportado. Las IDs siguen a T387 y el riesgo al 169. La enmienda del mismo día añade la fase 1b (T394–T400, riesgos 171 y 172): responder con algo que la persona ya tiene y manejar Sentinel desde el iPhone. El motor está construido; faltan las pantallas.
 
 | ID | Amenaza | Mitigación | Fase |
 |---|---|---|---|
 | T388 | La solicitud de un sandbox, escrita por un agente comprometido, acaba en un acceso duradero para todos los sandboxes que su emisor inicie después | Apagado por defecto y debajo de otra casilla también apagada; el emisor sale de la bitácora verificada, nunca de la solicitud; `klavd` lo nombra al pedir presencia; el perfil conserva sus hosts, métodos y ritmo, y se le puede quitar al emisor cuando sea | construido (ADR 0068) |
-| T389 | Un perfil editado mete a un emisor sin que el diálogo lo nombre | Un `grant_to_issuers` dentro de una solicitud cumplida se rechaza antes de guardar nada | construido (ADR 0068) |
+| T389 | Un perfil editado mete a un emisor sin que el diálogo lo nombre | Un `grant_to_issuers` dentro del perfil editado se rechaza antes de guardar nada. Los emisores que la persona elige en la solicitud de un agente local van aparte, y el diálogo nombra a cada uno | construido (ADR 0068) |
 | T390 | Un agente importa un `.env` y lee de paso lo que trae | Con `KLAV_AGENT`, `klav env import` se rechaza antes de abrir el archivo; la revisión y los errores nombran variables, nunca valores. Es una guarda contra errores: un proceso que quite la variable sigue topando con la sesión y la presencia de la persona | construido (ADR 0068) |
 | T391 | El *shim* de `gh` manda al proxy un token que el sandbox ya tenía, o el token real llega al sandbox | `GH_TOKEN` es siempre el de relleno; el proxy quita lo que manda la herramienta y redacta lo que vuelve (ADR 0036) | construido (ADR 0068) |
 | T392 | El servidor dice que un dispositivo viejo está al día | Aceptado: ese dispositivo no puede leer algo hasta actualizarse. La versión no decide nada sobre quién lee o firma | fase 2 (ADR 0068) |
 | T393 | Otro programa de la Mac cuela su propio registro en la aprobación única | Solo cuentan el ID y la identidad pública que devolvieron los procesos que lanzó la app; si uno no coincide, no se aprueba ninguno | fase 2 (ADR 0068) |
+| T394 | Un agente en un sandbox averigua qué hay en la bóveda o en el proxy pidiendo servicios y comparando las respuestas | Nombra un servicio y la respuesta es «pendiente» en los dos casos. Las coincidencias se calculan en el dispositivo de la persona y nunca se envían. Ninguna respuesta, ni el rechazo ni el vencimiento, dice si la había. Al aprobarse aprende el nombre de un perfil, nunca un elemento, una bóveda ni cómo se llama el campo en ella | construido (ADR 0068) |
+| T395 | Una solicitud usa un nombre de confianza (`github`) con otra dirección para que la tarjeta ofrezca la credencial real | Los perfiles coinciden por esquema, host y puerto exactos, y los elementos por los sitios que guardó la persona, nunca por un nombre o un título. Un sitio que añadió un agente no cuenta. `preset` y `upstream` no pueden ir juntos | construido (ADR 0068) |
+| T396 | El agente elige qué campo del elemento de la persona se manda | El campo de la solicitud nunca se usa para leer un elemento: es el secreto principal o el que nombre la persona. La semilla de un código de un solo uso se rechaza | construido (ADR 0068) |
+| T397 | Una casilla que quedó marcada de otra opción, o una tarjeta vieja, comparte más de lo que se ve | Una sola fuente por respuesta; lo que no tenga sentido para ella se rechaza; la versión del grant es obligatoria; la vista previa sale de lo que se va a firmar | construido (ADR 0068) |
+| T398 | La respuesta reapunta un perfil que usan otros sandboxes | Se rechaza un elemento que el proxy ya tiene y un nombre en uso. Un perfil existente solo se añade a la lista de un emisor | construido (ADR 0068) |
+| T399 | Un agente se hace pasar por un emisor de confianza copiando su nombre | Con un sandbox, el emisor es el de la bitácora verificada. Con un agente local, la persona lo elige por su ID en el grant firmado del proxy; las apps enseñan el principio del ID junto al nombre | construido; lo del ID, con las pantallas (ADR 0068) |
+| T400 | Un perfil existente deja pasar más de lo que se pidió | La tarjeta enseña las reglas del perfil, no las de la solicitud | construido el motor; falta la pantalla (ADR 0068) |
 
 ## 6. Fuera de alcance (explícito)
 
@@ -934,3 +941,5 @@ Riesgos del ADR [0067](decisiones/0067-agent-permission-requests.md), propuesto 
 Riesgos del ADR [0068](decisiones/0068-one-click-setup.md), aceptado el 2027-01-01:
 
 170. **Un perfil puede llegar a sandboxes que aún no existen** (T388, **aceptado; construido**, ADR 0068 §4): quien activa «también para futuros sandboxes» lo da a trabajos que no ha visto. El límite son las reglas del propio perfil; `klav proxy status` y Sentinel muestran qué emisores lo tienen, y se les puede quitar.
+171. **El nombre de un perfil nuevo puede delatar otro** (T394, **aceptado; construido**, ADR 0068 §8): si el nombre ya estaba en uso, el perfil nuevo se llama `<nombre>-2`, y el sandbox aprobado puede suponer que `<nombre>` existe. Lo aprende una vez por aprobación, nunca por preguntar, y lo normal será responder con el perfil que ya había.
+172. **Un elemento sin sitio guardado no se puede comprobar** (T395, **aceptado; construido**, ADR 0068 §8): casi ninguna llave de API tiene un sitio. Klav dice que no puede saber si es de esa dirección, la enseña entera y deja decidir a la persona.

@@ -62,6 +62,7 @@ pub mod pause;
 pub mod permission_requests;
 pub mod pg_approval;
 pub mod preferences;
+pub mod proxy_access;
 pub mod proxy_admin;
 mod push;
 pub mod revoke;

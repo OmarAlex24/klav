@@ -16,7 +16,9 @@
 //!    you for this sandbox";
 //!    That approval reaches this sandbox only: the issuer gains nothing.
 //!    With `--future-sandboxes` (ADR 0068 §4) a second one also adds the
-//!    profile to the issuer, and its next sandbox starts with it;
+//!    profile to the issuer, and its next sandbox starts with it. With
+//!    `--existing-item` and `--existing-profile` (§8) two more are answered
+//!    with nothing typed;
 //! 5. the card's quick actions: the issuer's opt-in off, then the sandbox
 //!    stopped.
 
@@ -528,6 +530,146 @@ fn a_sandboxs_secret_request_from_the_persons_cli() {
     };
     assert_eq!(json(&next)["profiles"], serde_json::json!(["railway-3"]));
     start("chat-3", "railway-2").err();
+
+    // 4c. Answering with what the person has (ADR 0068 §8), through `klavd`:
+    // nothing is typed. First an item the proxy didn't have.
+    let out = person
+        .run(
+            &[
+                "item",
+                "add",
+                "api-key",
+                "--title",
+                "Maple spare",
+                "--secret-stdin",
+                "api_key",
+            ],
+            &format!("{MAPLE}\n"),
+        )
+        .ok();
+    assert!(!out.stdout.contains(MAPLE));
+    let items = |label: &str| {
+        let out = person.run(&["item", "ls", "--json"], "").ok();
+        json(&out)
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}"))
+            .len()
+    };
+    let count = items("before");
+    let reuse = raise_for_sandbox(&runtime, &proxy_home, sandbox).to_string();
+    let answer = |id: &str, extra: &[&str]| {
+        let mut args = vec!["secret-request", "fulfill", id, "--yes", "--json"];
+        args.extend_from_slice(extra);
+        person.unlocked(&args, "")
+    };
+    let out = person
+        .unlocked(&["secret-request", "show", &reuse], "")
+        .ok();
+    assert!(
+        out.stdout.contains("you have: profile `railway-2`")
+            && !out.stdout.contains("you have: profile `railway` "),
+        "by host, not by name: {}",
+        out.stdout
+    );
+    for (extra, why) in [
+        (
+            &[
+                "--grant-proxy",
+                "--existing-item",
+                "Railway",
+                "--attach-sandbox",
+            ][..],
+            "answer with that profile",
+        ),
+        (
+            &["--existing-item", "Maple spare", "--attach-sandbox"],
+            "--grant-proxy",
+        ),
+        (
+            &["--grant-proxy", "--existing-profile", "railway-2"],
+            "choose who may use",
+        ),
+        (
+            &[
+                "--grant-proxy",
+                "--existing-profile",
+                "railway",
+                "--attach-sandbox",
+            ],
+            "--accept-other-site",
+        ),
+        (
+            &[
+                "--grant-proxy",
+                "--existing-item",
+                "Maple spare",
+                "--existing-profile",
+                "railway-2",
+            ],
+            "cannot be used with",
+        ),
+        (
+            &[
+                "--grant-proxy",
+                "--existing-item",
+                "Maple spare",
+                "--issuer",
+                "t3-code",
+            ],
+            "is not a sandbox issuer this request",
+        ),
+    ] {
+        let out = answer(&reuse, extra).err();
+        assert!(out.stderr.contains(why), "{extra:?}: {}", out.stderr);
+    }
+    let out = answer(
+        &reuse,
+        &[
+            "--grant-proxy",
+            "--existing-item",
+            "Maple spare",
+            "--attach-sandbox",
+        ],
+    )
+    .ok();
+    assert!(!out.stdout.contains(MAPLE) && !out.stderr.contains(MAPLE));
+    assert!(
+        out.stderr.contains("has no site saved"),
+        "says it can't tell: {}",
+        out.stderr
+    );
+    let done = json(&out);
+    assert_eq!(done["proxy_profile"], "railway-4");
+    assert_eq!(done["item"]["title"], "Maple spare");
+    assert_eq!(done["attached_sandbox"], sandbox.to_string());
+    assert!(done["card"]["decision"].get("item_id").is_none());
+    assert_eq!(items("after"), count, "nothing was created");
+
+    // Then a profile the proxy has, for this sandbox and its issuer's next
+    // ones. Only the issuer's list changes.
+    let was = proxy_grant(&person);
+    let again = raise_for_sandbox(&runtime, &proxy_home, sandbox).to_string();
+    let out = answer(
+        &again,
+        &[
+            "--grant-proxy",
+            "--existing-profile",
+            "railway-2",
+            "--attach-sandbox",
+            "--future-sandboxes",
+        ],
+    )
+    .ok();
+    let done = json(&out);
+    assert_eq!(done["proxy_profile"], "railway-2");
+    assert_eq!(done["future_issuer"], was["issuers"][0]["agent_id"]);
+    let now = proxy_grant(&person);
+    assert_eq!(now["profiles"], was["profiles"]);
+    assert_eq!(
+        now["issuers"][0]["profiles"],
+        serde_json::json!(["railway", "railway-3", "railway-2"])
+    );
+    person.run(&["log", "verify"], "").ok();
 
     // 5. The quick actions, from another request of the same sandbox.
     let second = raise_for_sandbox(&runtime, &proxy_home, sandbox).to_string();

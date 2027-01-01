@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use klav_core::ids::SecretRequestId;
+use klav_core::proxy_preset::{FUTURE_SANDBOXES_ASK, ProxyAccessAsk};
 use serde_json::{Map, Value, json};
 
 use super::{Asked, Failure, STATUS_REQUEST, answers_for, ask_within, ended_or_not_running};
@@ -42,6 +43,8 @@ use crate::{http, setup};
 pub const ROUTE: &str = "/_klav/secret-requests";
 /// The tools.
 pub const REQUEST_SECRET: &str = "request_secret";
+/// See [`REQUEST_SECRET`].
+pub const REQUEST_PROXY_ACCESS: &str = "request_proxy_access";
 /// See [`REQUEST_SECRET`].
 pub const GET_SECRET_REQUEST: &str = "get_secret_request";
 /// The longest wait of one read: the proxy's cap (ADR 0053 §4, Q10).
@@ -111,6 +114,22 @@ const PROXY_KEYS: &[&str] = &[
     "ask_methods",
     "path_prefixes",
     "rate_per_minute",
+];
+
+/// The arguments of `request_proxy_access` (ADR 0068 §8).
+const ACCESS_KEYS: &[&str] = &[
+    "reason",
+    "preset",
+    "upstream",
+    "profile",
+    "header",
+    "prefix",
+    "methods",
+    "ask_methods",
+    "path_prefixes",
+    "setup_url",
+    "future_sandboxes",
+    "wait_seconds",
 ];
 
 /// Why an argument names something a sandbox has no part in.
@@ -186,7 +205,12 @@ fn object_of(args: &Value) -> Result<&Map<String, Value>, Failure> {
 
 /// Every key of `args` is in `known`; a key that names a vault, an item,
 /// a sandbox or a value says why it has no place here.
-fn only_known(args: &Map<String, Value>, known: &[&str], within: &str) -> Result<(), Failure> {
+fn only_known(
+    args: &Map<String, Value>,
+    known: &[&str],
+    within: &str,
+    tool: &str,
+) -> Result<(), Failure> {
     for key in args.keys() {
         if known.contains(&key.as_str()) {
             continue;
@@ -201,9 +225,9 @@ fn only_known(args: &Map<String, Value>, known: &[&str], within: &str) -> Result
             };
         return Err(bad_argument(match forbidden(key) {
             Some(why) => format!("{shown} is refused: {why}."),
-            None => format!(
-                "{shown} is not an argument of request_secret (its arguments are in tools/list)."
-            ),
+            None => {
+                format!("{shown} is not an argument of {tool} (its arguments are in tools/list).")
+            }
         }));
     }
     Ok(())
@@ -225,7 +249,7 @@ pub fn request_body(args: &Value) -> Result<(Value, Duration), Failure> {
         "wait_seconds",
     ];
     known.extend_from_slice(PROPOSAL_KEYS);
-    only_known(args, &known, "")?;
+    only_known(args, &known, "", REQUEST_SECRET)?;
     let reason = string_of(args, "reason")?.unwrap_or_default();
     if reason.trim().is_empty() {
         return Err(bad_argument(
@@ -301,7 +325,7 @@ pub fn request_body(args: &Value) -> Result<(Value, Duration), Failure> {
     match args.get("proxy_proposal") {
         None | Some(Value::Null) => {}
         Some(Value::Object(p)) => {
-            only_known(p, PROXY_KEYS, "proxy_proposal.")?;
+            only_known(p, PROXY_KEYS, "proxy_proposal.", REQUEST_SECRET)?;
             proposal.insert("proxy_proposal".into(), Value::Object(p.clone()));
         }
         Some(_) => {
@@ -319,6 +343,71 @@ pub fn request_body(args: &Value) -> Result<(Value, Duration), Failure> {
         )));
     }
     Ok((body, wait))
+}
+
+/// `request_secret`'s arguments for `request_proxy_access`'s: an ordinary
+/// request for a new API key whose `proxy_proposal` says the service. Older
+/// proxies, servers and apps already know it, and a newer app also offers
+/// the person what they have for that host (ADR 0068 §8).
+///
+/// The sandbox says what it needs, never which credential: nothing here, and
+/// nothing in the answer, tells it whether the person or the proxy has one.
+pub fn access_args(args: &Value) -> Result<Value, Failure> {
+    let args = object_of(args)?;
+    only_known(args, ACCESS_KEYS, "", REQUEST_PROXY_ACCESS)?;
+    let list = |key: &str| -> Result<Option<Vec<String>>, Failure> {
+        Ok(strings_of(args, key)?.map(|l| {
+            l.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        }))
+    };
+    let ask = ProxyAccessAsk {
+        preset: string_of(args, "preset")?,
+        upstream: string_of(args, "upstream")?,
+        profile: string_of(args, "profile")?,
+        header: string_of(args, "header")?,
+        prefix: string_of(args, "prefix")?,
+        methods: list("methods")?,
+        ask_methods: list("ask_methods")?,
+        path_prefixes: list("path_prefixes")?,
+    };
+    // Its errors are fixed texts: they never repeat what was sent.
+    let proposal = ask
+        .proposal()
+        .map_err(|e| bad_argument(format!("This access can't be asked for: {e}.")))?;
+    let future = match args.get("future_sandboxes") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(bad_argument(
+                "`future_sandboxes` must be true or false.".into(),
+            ));
+        }
+    };
+    let mut reason = string_of(args, "reason")?.unwrap_or_default();
+    if future && !reason.trim().is_empty() {
+        reason = format!("{} {FUTURE_SANDBOXES_ASK}", reason.trim());
+    }
+    let host = proposal
+        .upstream
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .to_owned();
+    let mut out = json!({
+        "reason": reason,
+        "mode": "create",
+        "type": "api_key",
+        "title": host,
+        "proxy_proposal": proposal,
+    });
+    for key in ["setup_url", "wait_seconds"] {
+        if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+            out[key] = v.clone();
+        }
+    }
+    Ok(out)
 }
 
 /// `get_secret_request`'s request ID and wait.
@@ -487,6 +576,11 @@ pub async fn request_secret(state_dir: &Path, args: &Value) -> Result<Value, Fai
             Err(f)
         }
     }
+}
+
+/// `request_proxy_access`: [`request_secret`] for a service, not a value.
+pub async fn request_proxy_access(state_dir: &Path, args: &Value) -> Result<Value, Failure> {
+    request_secret(state_dir, &access_args(args)?).await
 }
 
 /// `get_secret_request`.
@@ -697,7 +791,7 @@ fn pending(fw: &Forwarder, id: SecretRequestId, expires_at: i64, already_open: b
         "attached": false,
         "wait_command": wait,
         "next": format!(
-            "The person must enter this secret on their Mac or iPhone; it never reaches this sandbox. 1) Tell them what you asked for and why (never ask them to paste it in chat). 2) Run wait_command now in the background so you are woken when they decide. 3) When it exits 0, call get_secret_request with request_id \"{id}\" (or read wait_command's JSON) and use the local_url it gives. Exit 5 means denied and 6 expired: tell the person and do not try another way. Exit 4 means nobody decided in time: ask whether to wait longer. Do not raise the same request again."
+            "The person must answer this on their Mac or iPhone; the credential never reaches this sandbox. 1) Tell them what you asked for and why (never ask them to paste it in chat). 2) Run wait_command now in the background so you are woken when they decide. 3) When it exits 0, call get_secret_request with request_id \"{id}\" (or read wait_command's JSON) and use the local_url it gives. Exit 5 means denied and 6 expired: tell the person and do not try another way. Exit 4 means nobody decided in time: ask whether to wait longer. Do not raise the same request again."
         ),
     });
     if already_open {

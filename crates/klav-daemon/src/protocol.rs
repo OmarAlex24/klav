@@ -494,8 +494,9 @@ pub enum Request {
     FulfillSecretRequest {
         /// Request ID or unique prefix.
         request: String,
-        /// Person's fulfillment inputs (secret, destination, optional proxy
-        /// toggle, and the card's `proposal_digest`).
+        /// Person's fulfillment inputs (a typed secret and its destination,
+        /// or an item or proxy profile they have; the optional proxy toggle,
+        /// and the card's `proposal_digest`).
         input: klav_client::secret_requests::FulfillSecretRequest,
         /// Master password for presence when `input.grant_proxy` is true or
         /// `input.env_link` is present and Touch ID is unavailable.

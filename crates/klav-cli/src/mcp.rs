@@ -557,7 +557,7 @@ impl Server {
                 } else if let Some(profile) = proxy_profile {
                     return Ok({
                         out["next"] = json!(format!(
-                            "The person saved the secret outside your local project grant and granted credential proxy profile `{profile}`. Use `--profile {profile}` in a sandbox (if your issuer already holds it), or ask the person to add `{profile}` to your issuer."
+                            "The person gave their credential proxy the profile `{profile}` for this; nothing was added to your local project grant. Use `--profile {profile}` in a sandbox (if your issuer already holds it), or ask the person to add `{profile}` to your issuer."
                         ));
                         out
                     });
@@ -664,6 +664,7 @@ impl Server {
                         | "end_task"
                         | "list_tasks"
                         | "request_secret"
+                        | "request_proxy_access"
                         | "get_secret_request"
                         | "request_permissions"
                         | "get_permission_request"
@@ -1243,6 +1244,55 @@ impl Server {
                 let outcome = session.request_secret(&spec, scope).await?;
                 self.secret_request_payload(&outcome)
             }
+            "request_proxy_access" => {
+                let list = |name: &str| -> Result<Option<Vec<String>>, ToolError> {
+                    match args.get(name) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => serde_json::from_value(v.clone())
+                            .map(Some)
+                            .map_err(|_| ToolError::Msg(format!("{name} is a list of texts"))),
+                    }
+                };
+                let text = |name: &str| arg(args, name).map(str::to_owned);
+                let proposal = klav_core::proxy_preset::ProxyAccessAsk {
+                    preset: text("preset"),
+                    upstream: text("upstream"),
+                    profile: text("profile"),
+                    header: text("header"),
+                    prefix: text("prefix"),
+                    methods: list("methods")?,
+                    ask_methods: list("ask_methods")?,
+                    path_prefixes: list("path_prefixes")?,
+                }
+                .proposal()
+                .map_err(|e| ToolError::Msg(format!("this access can't be asked for: {e}")))?;
+                let spec = klav_sdk::SecretRequestSpec {
+                    mode: klav_core::secret_request::SecretRequestMode::Create,
+                    kind: Some(klav_core::model::item::ItemKind::ApiKey),
+                    title: Some(
+                        proposal
+                            .upstream
+                            .trim_start_matches("https://")
+                            .trim_end_matches('/')
+                            .to_owned(),
+                    ),
+                    reference: None,
+                    project: None,
+                    field: "api_key".into(),
+                    reason,
+                    placeholder: None,
+                    setup_url: text("setup_url"),
+                    base_url: None,
+                    urls: Vec::new(),
+                    notes: None,
+                    proxy_proposal: Some(proposal),
+                    env_link: None,
+                    wait,
+                };
+                let session = self.session().await?;
+                let outcome = session.request_secret(&spec, scope).await?;
+                self.secret_request_payload(&outcome)
+            }
             "get_secret_request" => {
                 let raw_id = required(args, "request_id")?;
                 let id: klav_core::ids::SecretRequestId = raw_id.trim().parse().map_err(|_| {
@@ -1426,6 +1476,31 @@ pub(crate) fn tools() -> Value {
             "required": ["reason"]
         }
     });
+    let presets: Vec<&str> = klav_core::proxy_preset::PROXY_PRESETS
+        .iter()
+        .map(|p| p.name)
+        .collect();
+    let request_proxy_access_tool = json!({
+        "name": "request_proxy_access",
+        "description": "Ask the person to let cloud sandboxes call an HTTPS API through their credential proxy (Klav Sentinel): say which service (a preset, or its upstream) and why, and say in the reason which sandboxes need it. They choose on their iPhone or Mac which sandbox issuer gets it, and answer with a credential they already have or a new one. You get only the profile's name, never the credential or a list of what the proxy holds. This is for sandboxes: to use a credential on this machine, use run_with_secrets, or request_access and request_permissions. Ask for the least you need. Waits up to wait_seconds; while pending, follow `next`.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "reason": { "type": "string", "description": "what it is for and which sandboxes need it (mandatory, max 500 chars; the person sees it and it is logged)" },
+                "preset": { "type": "string", "enum": presets, "description": "a service Klav knows; use this or upstream, not both" },
+                "upstream": { "type": "string", "description": "https:// base URL of any other API" },
+                "profile": { "type": "string", "description": "the name for a new profile (made from the host by default); the person may answer with another" },
+                "header": { "type": "string", "description": "header the credential goes in (default authorization)" },
+                "prefix": { "type": "string", "description": "text before the credential (default \"Bearer \" in authorization)" },
+                "methods": { "type": "array", "items": { "type": "string" }, "description": "HTTP methods that go through (default GET, or the preset's)" },
+                "ask_methods": { "type": "array", "items": { "type": "string" }, "description": "HTTP methods the person approves one call at a time" },
+                "path_prefixes": { "type": "array", "items": { "type": "string" }, "description": "allowed path prefixes (default every path, or the preset's)" },
+                "setup_url": { "type": "string", "description": "https:// page where the person would create the key if they have none" },
+                "wait_seconds": { "type": "integer", "description": "how long to wait for the person (default 60, max 600)" }
+            },
+            "required": ["reason"]
+        }
+    });
     let get_secret_request_tool = json!({
         "name": "get_secret_request",
         "description": "Check the verified status and result of one of your secret requests (optional long-poll with wait_seconds). Never returns the secret value.",
@@ -1499,6 +1574,7 @@ pub(crate) fn tools() -> Value {
     ]);
     if let Some(arr) = list.as_array_mut() {
         arr.push(request_secret_tool);
+        arr.push(request_proxy_access_tool);
         arr.push(get_secret_request_tool);
         arr.push(json!({
             "name": "request_permissions",
@@ -1558,7 +1634,7 @@ impl Server {
                         "protocolVersion": version,
                         "capabilities": { "tools": { "listChanged": false } },
                         "serverInfo": { "name": "klav", "version": env!("CARGO_PKG_VERSION") },
-                        "instructions": "Klav keeps the person's secrets. Search first (search_items), prefer fill_login, run_with_secrets and inject_file over reveal, always give a real reason, and ask instead of working around a denial: request_access for one item, request_permissions for a project or permission your grant doesn't give you (the person approves it on their phone). Use item type database for database or cache connection URLs and credentials (Postgres, MySQL, Redis, MongoDB, etc.), api_key for API tokens, and login only for website or application logins. When an existing secret is missing (or needs updating), call request_secret (with proxy_proposal when a sandbox needs it) instead of asking the person to paste it in chat. When asking for a database or API credential for a project environment, propose env_link such as { environment: \"development\", variable: \"DATABASE_URL\" } so the person's device can wire it after saving; never use env_link from a sandbox. When a tool answers status \"pending\", follow its `next`: tell the person, run its wait_command in the background, and continue when it exits 0. Before a job that touches several items or sites, ask for one task with request_task, and call end_task when done. To change a password, work inside a task with rotate (list_tasks shows the ones the person offered you): change_password_url, open the page, rotate_password with target \"extension\", submit the form, then rotate_confirm or rotate_cancel; never try to see, copy or type the password yourself. For a new account, create_item with generate: true.",
+                        "instructions": "Klav keeps the person's secrets. Search first (search_items), prefer fill_login, run_with_secrets and inject_file over reveal, always give a real reason, and ask instead of working around a denial: request_access for one item, request_permissions for a project or permission your grant doesn't give you (the person approves it on their phone). Use item type database for database or cache connection URLs and credentials (Postgres, MySQL, Redis, MongoDB, etc.), api_key for API tokens, and login only for website or application logins. When an existing secret is missing (or needs updating), call request_secret instead of asking the person to paste it in chat; when cloud sandboxes need an API, call request_proxy_access. When asking for a database or API credential for a project environment, propose env_link such as { environment: \"development\", variable: \"DATABASE_URL\" } so the person's device can wire it after saving; never use env_link from a sandbox. When a tool answers status \"pending\", follow its `next`: tell the person, run its wait_command in the background, and continue when it exits 0. Before a job that touches several items or sites, ask for one task with request_task, and call end_task when done. To change a password, work inside a task with rotate (list_tasks shows the ones the person offered you): change_password_url, open the page, rotate_password with target \"extension\", submit the form, then rotate_confirm or rotate_cancel; never try to see, copy or type the password yourself. For a new account, create_item with generate: true.",
                     }),
                 )
             }

@@ -515,9 +515,13 @@ pub(crate) enum Prompt<'a> {
         /// the sandbox that asked, when the person also attaches the new
         /// profile to it (ADR 0053 §5, Q6 (a)).
         attach_to: Option<&'a str>,
-        /// The issuer whose future sandboxes may use the profile too (ADR
-        /// 0068 §4): its name, as the verified log and the server have it.
-        future_of: Option<&'a str>,
+        /// The issuers whose future sandboxes may use the profile too, by
+        /// name: the one of the verified log for a sandbox's request (ADR
+        /// 0068 §4), those the person picked for a local agent's (§8).
+        future_of: &'a [&'a str],
+        /// What the credential is: a value typed now, or something the
+        /// person had (ADR 0068 §8).
+        from: RequestSource<'a>,
     },
     /// Fulfill an agent's secret request while linking the item into a
     /// protected environment (ADR 0054 §3, T314).
@@ -525,6 +529,67 @@ pub(crate) enum Prompt<'a> {
         environment: &'a str,
         variable: &'a str,
     },
+}
+
+/// Where the credential that answers a secret request comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestSource<'a> {
+    /// Typed now, and saved as a new item or a new value.
+    Typed,
+    /// An item of the vault, as it is.
+    Item,
+    /// A profile the proxy has already, by name; it doesn't change.
+    Profile(&'a str),
+}
+
+/// The issuers' names, every one.
+fn issuer_names(issuers: &[&str], lang: Lang) -> String {
+    let quoted: Vec<String> = issuers.iter().map(|n| name(n, lang)).collect();
+    every(&quoted, lang)
+}
+
+/// Who gets a new profile besides the proxy, after the credential and its
+/// host: the sandbox that asked and the issuers' future ones.
+fn also_for(attach_to: Option<&str>, future_of: &[&str], lang: Lang) -> String {
+    let mut text = String::new();
+    if let Some(label) = attach_to {
+        let label = name(label, lang);
+        text.push_str(&match lang {
+            Lang::En => format!(", also for sandbox {label} until it ends"),
+            Lang::Es => format!(", también para el sandbox {label} hasta que termine"),
+        });
+    }
+    if !future_of.is_empty() {
+        let issuers = issuer_names(future_of, lang);
+        text.push_str(&match lang {
+            Lang::En => format!(", and for every future sandbox of {issuers}"),
+            Lang::Es => format!(", y para todos los sandboxes futuros de {issuers}"),
+        });
+    }
+    text
+}
+
+/// Who a profile the proxy has is given to, as the subject of «use».
+fn who_may_use(attach_to: Option<&str>, future_of: &[&str], lang: Lang) -> String {
+    let mut who = Vec::new();
+    if let Some(label) = attach_to {
+        let label = name(label, lang);
+        who.push(match lang {
+            Lang::En => format!("sandbox {label} (until it ends)"),
+            Lang::Es => format!("el sandbox {label} (hasta que termine)"),
+        });
+    }
+    if !future_of.is_empty() {
+        let issuers = issuer_names(future_of, lang);
+        who.push(match lang {
+            Lang::En => format!("every future sandbox of {issuers}"),
+            Lang::Es => format!("todos los sandboxes futuros de {issuers}"),
+        });
+    }
+    who.join(match lang {
+        Lang::En => " and ",
+        Lang::Es => " y ",
+    })
 }
 
 /// One thing a grant change lets the agent do that it could not before,
@@ -1218,53 +1283,47 @@ impl Prompt<'_> {
                     host,
                     attach_to,
                     future_of,
+                    from,
                 },
-                Lang::En,
-            ) => format!(
-                "save {} and share it via your proxy with {}{}{} (asked by {})",
-                title.map_or_else(|| "an item".to_owned(), name),
-                clean(host, MAX_NAME),
-                attach_to
-                    .map(|label| format!(
-                        ", also for sandbox {} until it ends",
-                        name(label)
-                    ))
-                    .unwrap_or_default(),
-                future_of
-                    .map(|issuer| format!(
-                        ", and for every future sandbox of {}",
-                        name(issuer)
-                    ))
-                    .unwrap_or_default(),
-                name(agent)
-            ),
-            (
-                Prompt::SecretRequestProxy {
-                    agent,
-                    title,
-                    host,
-                    attach_to,
-                    future_of,
-                },
-                Lang::Es,
-            ) => format!(
-                "guardar {} y compartirlo mediante tu proxy con {}{}{} (pedido por {})",
-                title.map_or_else(|| "un elemento".to_owned(), name),
-                clean(host, MAX_NAME),
-                attach_to
-                    .map(|label| format!(
-                        ", también para el sandbox {} hasta que termine",
-                        name(label)
-                    ))
-                    .unwrap_or_default(),
-                future_of
-                    .map(|issuer| format!(
-                        ", y para todos los sandboxes futuros de {}",
-                        name(issuer)
-                    ))
-                    .unwrap_or_default(),
-                name(agent)
-            ),
+                lang,
+            ) => {
+                // The end of a host is what says whose it is.
+                let host = tail(host, MAX_NAME);
+                let title = title.map(name);
+                let asked_by = name(agent);
+                let reach = also_for(attach_to, future_of, lang);
+                match (from, lang) {
+                    (RequestSource::Typed, Lang::En) => format!(
+                        "save {} and share it via your proxy with {host}{reach} (asked by {asked_by})",
+                        title.unwrap_or_else(|| "an item".to_owned())
+                    ),
+                    (RequestSource::Typed, Lang::Es) => format!(
+                        "guardar {} y compartirlo mediante tu proxy con {host}{reach} (pedido por {asked_by})",
+                        title.unwrap_or_else(|| "un elemento".to_owned())
+                    ),
+                    (RequestSource::Item, Lang::En) => format!(
+                        "share your {} via your proxy with {host}{reach} (asked by {asked_by})",
+                        title.unwrap_or_else(|| "item".to_owned())
+                    ),
+                    (RequestSource::Item, Lang::Es) => format!(
+                        "compartir {} de tu bóveda mediante tu proxy con {host}{reach} (pedido por {asked_by})",
+                        title.unwrap_or_else(|| "un elemento".to_owned())
+                    ),
+                    (RequestSource::Profile(profile), Lang::En) => format!(
+                        "let {} use your proxy’s profile {} ({}, {host}) (asked by {asked_by})",
+                        who_may_use(attach_to, future_of, lang),
+                        name(profile),
+                        title.unwrap_or_else(|| "an item".to_owned())
+                    ),
+                    (RequestSource::Profile(profile), Lang::Es) => format!(
+                        "dejar que {} {} el perfil {} de tu proxy ({}, {host}) (pedido por {asked_by})",
+                        who_may_use(attach_to, future_of, lang),
+                        if future_of.is_empty() { "use" } else { "usen" },
+                        name(profile),
+                        title.unwrap_or_else(|| "un elemento".to_owned())
+                    ),
+                }
+            }
             (
                 Prompt::SecretRequestEnvLink {
                     environment,
@@ -4151,7 +4210,8 @@ mod tests {
             title: Some("Stripe"),
             host: "api.stripe.com",
             attach_to: None,
-            future_of: None,
+            future_of: &[],
+            from: RequestSource::Typed,
         };
         assert_eq!(
             prompt.reason(Lang::En, Some(Source::Terminal)),
@@ -4168,7 +4228,8 @@ mod tests {
             title: Some("Maple"),
             host: "api.maple.dev",
             attach_to: Some("ci-runner\u{202E}"),
-            future_of: None,
+            future_of: &[],
+            from: RequestSource::Typed,
         };
         assert_eq!(
             attach.reason(Lang::En, None),
@@ -4184,7 +4245,8 @@ mod tests {
             title: Some("Maple"),
             host: "api.maple.dev",
             attach_to: Some("ci-runner"),
-            future_of: Some("t3-code\u{202E}"),
+            future_of: &["t3-code\u{202E}"],
+            from: RequestSource::Typed,
         };
         assert_eq!(
             future.reason(Lang::En, None),
@@ -4194,6 +4256,57 @@ mod tests {
             future.reason(Lang::Es, None),
             "guardar «Maple» y compartirlo mediante tu proxy con api.maple.dev, también para el sandbox «ci-runner» hasta que termine, y para todos los sandboxes futuros de «t3-code» (pedido por «klav-proxy»)"
         );
+        // ADR 0068 §8: something the person had says so, by the vault's own
+        // title, and a profile by its name.
+        let existing = |from, attach_to, future_of| Prompt::SecretRequestProxy {
+            agent: "klav-proxy",
+            title: Some("GitHub token"),
+            host: "https://api.github.com",
+            attach_to,
+            future_of,
+            from,
+        };
+        let item = existing(RequestSource::Item, Some("ci-runner"), &[]);
+        assert_eq!(
+            item.reason(Lang::En, None),
+            "share your “GitHub token” via your proxy with https://api.github.com, also for sandbox “ci-runner” until it ends (asked by “klav-proxy”)"
+        );
+        assert_eq!(
+            item.reason(Lang::Es, None),
+            "compartir «GitHub token» de tu bóveda mediante tu proxy con https://api.github.com, también para el sandbox «ci-runner» hasta que termine (pedido por «klav-proxy»)"
+        );
+        let now = existing(RequestSource::Profile("github"), Some("ci-runner"), &[]);
+        assert_eq!(
+            now.reason(Lang::En, None),
+            "let sandbox “ci-runner” (until it ends) use your proxy’s profile “github” (“GitHub token”, https://api.github.com) (asked by “klav-proxy”)"
+        );
+        assert_eq!(
+            now.reason(Lang::Es, None),
+            "dejar que el sandbox «ci-runner» (hasta que termine) use el perfil «github» de tu proxy («GitHub token», https://api.github.com) (pedido por «klav-proxy»)"
+        );
+        let both = existing(
+            RequestSource::Profile("github"),
+            Some("ci-runner"),
+            &["t3-code", "boat"],
+        );
+        assert_eq!(
+            both.reason(Lang::En, None),
+            "let sandbox “ci-runner” (until it ends) and every future sandbox of “t3-code” and “boat” use your proxy’s profile “github” (“GitHub token”, https://api.github.com) (asked by “klav-proxy”)"
+        );
+        assert_eq!(
+            both.reason(Lang::Es, None),
+            "dejar que el sandbox «ci-runner» (hasta que termine) y todos los sandboxes futuros de «t3-code» y «boat» usen el perfil «github» de tu proxy («GitHub token», https://api.github.com) (pedido por «klav-proxy»)"
+        );
+        // A long host is cut at the start: its end says whose it is.
+        let long = Prompt::SecretRequestProxy {
+            agent: "klav-proxy",
+            title: Some("GitHub token"),
+            host: "https://api.github.com.login.session.accounts.evil.example",
+            attach_to: None,
+            future_of: &[],
+            from: RequestSource::Item,
+        };
+        assert!(long.reason(Lang::En, None).contains("evil.example"));
         assert_eq!(
             Prompt::SandboxSecretRequestsOn.reason(Lang::En, None),
             "turn on secret requests from sandboxes for your account (older Klav apps can’t read them)"

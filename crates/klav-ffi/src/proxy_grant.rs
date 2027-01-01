@@ -14,9 +14,6 @@
 //! a secret: names, hosts, methods, paths, tool patterns and the proxy's
 //! six words.
 
-// Without `daemon` (the iOS slices), only the tests call the helpers.
-#![cfg_attr(not(feature = "daemon"), allow(dead_code))]
-
 use klav_client::item_grants::ItemGrantReport;
 use klav_client::proxy_admin::{
     McpSpec, PROXY_PRESETS, ProxyChangeView, ProxyCredentialSpec, ProxyPreset, ProxyStatus,
@@ -174,7 +171,7 @@ pub fn proxy_presets() -> Vec<ProxyPresetInfo> {
 fn preset_info(p: &ProxyPreset) -> ProxyPresetInfo {
     ProxyPresetInfo {
         name: p.name.to_owned(),
-        spec: spec_input(&p.spec()),
+        spec: spec_input(&ProxyCredentialSpec::from_preset(p)),
     }
 }
 
@@ -755,14 +752,14 @@ mod tests {
             let back = credential_spec(&shown.spec).unwrap();
             assert_eq!(
                 serde_json::to_value(&back).unwrap(),
-                serde_json::to_value(shared.spec()).unwrap()
+                serde_json::to_value(ProxyCredentialSpec::from_preset(&shared)).unwrap()
             );
         }
     }
 
     #[test]
     fn an_empty_field_is_the_main_secret() {
-        let mut input = spec_input(&PROXY_PRESETS[0].spec());
+        let mut input = spec_input(&ProxyCredentialSpec::from_preset(&PROXY_PRESETS[0]));
         input.field = Some("  ".into());
         input.methods.push(" ".into());
         let spec = credential_spec(&input).unwrap();
@@ -897,7 +894,7 @@ mod tests {
     #[test]
     fn the_sheets_issuers_reach_the_spec_and_the_preview_names_them() {
         let t3 = AgentId::generate();
-        let mut input = spec_input(&PROXY_PRESETS[0].spec());
+        let mut input = spec_input(&ProxyCredentialSpec::from_preset(&PROXY_PRESETS[0]));
         assert!(input.grant_to_issuers.is_empty());
         assert!(
             serde_json::to_value(credential_spec(&input).unwrap())
@@ -980,7 +977,7 @@ mod tests {
     /// methods, with wildcards marked (T287).
     #[test]
     fn the_preview_says_tunnels_apart() {
-        let mut input = spec_input(&PROXY_PRESETS[0].spec());
+        let mut input = spec_input(&ProxyCredentialSpec::from_preset(&PROXY_PRESETS[0]));
         assert!(credential_spec(&input).unwrap().tunnel.is_none());
         input.tunnel_hosts = vec![
             " t1.example.net ".into(),

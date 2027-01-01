@@ -771,10 +771,14 @@ Las seis preguntas del ADR quedaron decididas el 2027-01-01. Ninguna fase mete e
 - [x] Fase 1, `gh` funciona en un sandbox con un perfil de `api.github.com`, sin iniciar sesión: un *shim* del modo (b), probado con el `gh` real
 - [x] Fase 1, `--preset railway` dice la razón de verdad y qué usar
 - [ ] Compilar y revisar en un Mac la tarjeta con la tercera casilla (iPhone y Mac, claro y oscuro)
+- [x] Fase 1b, el iPhone primero (enmienda del 2027-01-01, antes de la fase 2), el motor: responder a una solicitud con un elemento de la bóveda o con un perfil que el proxy ya tiene, sin escribir nada y sin cambiar el servidor ni el enclave (`klav-client`, `klavd`, `klav-ffi` y `klav secret-request fulfill --existing-item|--existing-profile`); `request_proxy_access` en `klav-forward mcp` y en `klav mcp`; y las operaciones de Sentinel en `KlavCore` (credenciales, emisores y sus perfiles, permiso para pedir y servidores MCP)
+- [ ] Fase 1b, la tarjeta en el iPhone y en la Mac: «usar lo que ya tienes» con un toque y Face ID o Touch ID
+- [ ] Fase 1b, Sentinel en el iPhone: credenciales, emisores y sus perfiles, sandboxes activos y servidores MCP
 - [ ] Fase 2: un solo Touch ID para conectar varios agentes cuando la app de Mac inició el registro en esa Mac (todo lo demás conserva las 6 palabras), con buscar permitido, usar preguntando y `reveal` denegado, solo en los proyectos elegidos
 - [ ] Fase 2: soltar un `.env` en la app de Mac, con la misma revisión sin valores
 - [ ] Fase 2: `--every-device-is-updated` solo cuando hay un dispositivo viejo o desconocido, según la versión que informa el servidor
-- [ ] Fase 3: una sola tarjeta para la primera credencial de un sandbox, y de 6 a 16 perfiles por emisor
+- [ ] Fase 3: una sola tarjeta para la primera credencial de un sandbox
+- [ ] Fase 3, en su propio PR: de 6 a 16 perfiles por emisor. Primero el límite y su aviso, después el manifest 17 del enclave y el servidor, y solo entonces las apps que firman más de 6 (ADR 0068 §10)
 - [ ] Fase 4: Railway por su MCP remoto detrás de la pasarela (leer permitido, desplegar y cambiar preguntando, `list-variables` y `railway-agent` denegados), cuando terminen las capas 5 y 6 del ADR 0059
 
 ### Agentes personales en la nube (idea de Omar, sin ADR)
