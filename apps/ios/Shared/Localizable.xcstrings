@@ -12652,6 +12652,17 @@
         }
       }
     },
+    "Klav is checking your account’s activity log before it shows your sandboxes. The first time on this iPhone can take a couple of minutes: keep Klav open.": {
+      "comment": "iPhone, Sentinel › Sandboxes: under the spinner when the first list takes more than 2 s",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klav está revisando el registro de actividad de tu cuenta antes de mostrar tus sandboxes. La primera vez en este iPhone puede tardar un par de minutos: deja Klav abierto."
+          }
+        }
+      }
+    },
     "Klav is locked": {
       "localizations": {
         "es": {
