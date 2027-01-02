@@ -1719,28 +1719,57 @@ final class MacModel: ObservableObject, RequestsModel {
         taskEdits[card.id] = edits
     }
 
+    /// What an answer with something the person has would sign (ADR 0068
+    /// §8), signing nothing. `klavd` checks the whole answer when it signs
+    /// it; until then a profile's rules are the card's, and an item's are
+    /// what `klavd` previews for any share.
+    func previewAccess(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> ProxyAccessPreview {
+        if let name = input.existingProfile {
+            guard let profile = ProxyAccess.profiles(card).first(where: { $0.name == name }) else {
+                throw KlavError.NotFound(message: name)
+            }
+            return ProxyAccess.review(card, profile: profile, input: input)
+        }
+        guard let id = input.existingItemId, let spec = ProxyAccess.spec(card, input) else {
+            throw KlavError.Invalid(message: "this answer names no existing item or profile")
+        }
+        // `klav-client` suggests only items the person saved for that host.
+        let suggested = card.existingItems.contains { $0.itemId == id }
+        let (grant, item) = try await run { engine in
+            (try engine.proxyGrantPreview(itemId: id, spec: spec), try engine.item(id: id).info)
+        }
+        guard !grant.replaces else { throw KlavError.Invalid(message: ProxyAccess.alreadyHeld) }
+        let site = suggested ? .matches : ProxyAccess.site(of: item, upstream: spec.upstream)
+        return ProxyAccess.review(card, grant: grant, site: site, input: input)
+    }
+
+    func accessItems() async throws -> [ItemInfo] {
+        try await run { try $0.items(query: ItemQuery()) }
+    }
+
     /// Fulfills a pending secret request (ADR 0046). Granting `klav-proxy`
-    /// access asks for Touch ID (or master password) through `klavd` (T239).
+    /// access asks for Touch ID (or master password) through `klavd` (T239),
+    /// and so does answering with an item or a profile the person has (ADR
+    /// 0068 §8). The master password's window says it in fixed words (T140);
+    /// closing it throws `CancellationError`.
     func fulfillSecretRequest(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> SecretRequestFulfillOutput {
         let id = card.id
-        let saved = Box<SecretRequestFulfillOutput?>(nil)
+        let existing = input.existingItemId != nil || input.existingProfile != nil
         // klavd asks for Touch ID for a proxy grant or an environment link
         // (ADR 0054 §3): with the master password when there is none.
         if input.grantProxy || input.envLink != nil {
-            var reason = String(localized: "Save and grant credential proxy for \(card.agent)")
+            var reason = existing ? ProxyAccess.presenceReason(input) : SandboxRequestWords.grantReason(input)
             if !input.grantProxy, let link = input.envLink {
                 reason = DatabaseRequestWords.presenceReason(card, link: link)
             }
-            try await withPresence(reason) { engine, password in
-                saved.value = try engine.fulfillSecretRequestWithPassword(id: id, input: input, password: password)
-            } done: { [weak self] in
-                // The proxy holds one more credential: Sentinel reads it again.
-                if input.grantProxy { self?.invalidate(PaneRead.proxyStatus) }
-                self?.secretRequests.removeAll { $0.id == id }
-                let text = saved.value.map { SandboxRequestWords.saved(card, output: $0, attachAsked: input.attachSandbox) }
-                self?.show(Toast(text: text ?? String(localized: "Saved to Klav.")))
+            let output = try await presenceResult(reason) { engine, password in
+                try engine.fulfillSecretRequestWithPassword(id: id, input: input, password: password)
             }
-            guard let output = saved.value else { throw RequestError.notConfirmed }
+            // What the proxy holds or its issuers changed: Sentinel reads it again.
+            if input.grantProxy { invalidate(PaneRead.proxyStatus) }
+            secretRequests.removeAll { $0.id == id }
+            show(Toast(text: existing ? ProxyAccess.done(card, output: output, attachAsked: input.attachSandbox)
+                                      : SandboxRequestWords.saved(card, output: output, attachAsked: input.attachSandbox)))
             return output
         }
         let output = try await run { try $0.fulfillSecretRequest(id: id, input: input) }

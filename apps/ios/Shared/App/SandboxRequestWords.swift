@@ -134,9 +134,16 @@ enum SandboxRequestWords {
         String(localized: "Also let the sandboxes \(issuerOrThis(card)) starts from now on use it")
     }
 
-    /// The iPhone's presence reason when the approval outlives the sandbox:
-    /// fixed words, never a name the agent chose (T140).
+    /// The presence reason when the approval outlives the sandbox: fixed
+    /// words, never a name the agent chose (T140).
     static var futureReason: String { String(localized: "Save, grant to the proxy and allow future sandboxes") }
+
+    /// The presence reason of a typed secret that goes to the proxy, fixed
+    /// too (T140).
+    static func grantReason(_ input: SecretRequestFulfillInput) -> String {
+        input.futureSandboxes || !input.grantToIssuers.isEmpty
+            ? futureReason : String(localized: "Save and grant to the credential proxy")
+    }
 
     /// After saving: what the signed decision and grant did.
     static func saved(_ card: SecretRequestItem, output: SecretRequestFulfillOutput, attachAsked: Bool) -> String {
@@ -150,6 +157,11 @@ enum SandboxRequestWords {
         if output.attachedSandbox != nil, let profile = output.proxyProfile {
             let label = card.sandboxLabel.map { AgentText.line($0, max: 64) } ?? String(localized: "this sandbox")
             return String(localized: "Saved to Klav. “\(label)” can use “\(AgentText.line(profile, max: 64))” now.")
+        }
+        // A local agent's request: the issuers the person checked.
+        let names = card.proxyIssuers.filter { output.issuers.contains($0.agentId) }.map(\.name)
+        if !card.fromSandbox, !names.isEmpty, let profile = output.proxyProfile {
+            return String(localized: "Saved to Klav. The sandboxes of \(SandboxIssuerWords.list(names)) can use “\(AgentText.line(profile, max: 64))” from now on.")
         }
         if attachAsked {
             return String(localized: "Saved to Klav and granted to the proxy. The sandbox didn’t get it, because it ended meanwhile; a new sandbox can.")

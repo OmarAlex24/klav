@@ -205,6 +205,26 @@
         }
       }
     },
+    "%@ can no longer start sandboxes.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ya no puede iniciar sandboxes."
+          }
+        }
+      }
+    },
+    "%@ can start sandboxes now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ya puede iniciar sandboxes."
+          }
+        }
+      }
+    },
     "%@ can use Klav now.": {
       "localizations": {
         "es": {
@@ -762,6 +782,16 @@
         }
       }
     },
+    "%@, ID %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, ID %@"
+          }
+        }
+      }
+    },
     "%@, QR code %lld": {
       "localizations": {
         "es": {
@@ -896,6 +926,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@: las skills están instaladas"
+          }
+        }
+      }
+    },
+    "%@’s sandboxes can ask you for secrets now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes de %@ ya pueden pedirte secretos."
           }
         }
       }
@@ -1164,6 +1204,35 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld sí · %lld preguntan · %lld no"
+          }
+        }
+      }
+    },
+    "%lld allowed": {
+      "comment": "Credentials Sentinel may use",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld allowed"
+          }
+        },
+        "es": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld permitida"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld permitidas"
+                }
+              }
+            }
           }
         }
       }
@@ -3036,6 +3105,16 @@
         }
       }
     },
+    "A new secret you type": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un secreto nuevo que escribas"
+          }
+        }
+      }
+    },
     "A newer klav is at %@. Your terminal may run it instead of this app’s.": {
       "localizations": {
         "es": {
@@ -3478,6 +3557,27 @@
           "stringUnit": {
             "state": "translated",
             "value": "Añadir un servidor MCP"
+          }
+        }
+      }
+    },
+    "Add an MCP server to Sentinel": {
+      "comment": "Face ID reason",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir un servidor MCP a Sentinel"
+          }
+        }
+      }
+    },
+    "Add an issuer": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir un emisor"
           }
         }
       }
@@ -4135,6 +4235,16 @@
         }
       }
     },
+    "All six words match": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las seis palabras coinciden"
+          }
+        }
+      }
+    },
     "All sources": {
       "localizations": {
         "es": {
@@ -4176,6 +4286,26 @@
         }
       }
     },
+    "Allow a credential": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir una credencial"
+          }
+        }
+      }
+    },
+    "Allow a credential first: an issuer needs at least one profile.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Primero permite una credencial: un emisor necesita al menos un perfil."
+          }
+        }
+      }
+    },
     "Allow a credential in %@": {
       "comment": "Sentinel › Map: «+» on the account's proxy",
       "localizations": {
@@ -4203,6 +4333,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Permitir una credencial…"
+          }
+        }
+      }
+    },
+    "Allow access": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir el acceso"
+          }
+        }
+      }
+    },
+    "Allow access through your proxy": {
+      "comment": "Face ID or Touch ID reason",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir el acceso a través de tu proxy"
+          }
+        }
+      }
+    },
+    "Allow access through your proxy, for future sandboxes too": {
+      "comment": "Face ID or Touch ID reason",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir el acceso a través de tu proxy, también a los próximos sandboxes"
           }
         }
       }
@@ -4424,6 +4586,16 @@
         }
       }
     },
+    "Already on your proxy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya está en tu proxy"
+          }
+        }
+      }
+    },
     "Also change its projects’ keys": {
       "localizations": {
         "es": {
@@ -4565,6 +4737,16 @@
         }
       }
     },
+    "An agent in them asks, and you answer here. It never sees the value.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un agente que corre en ellos lo pide y tú respondes aquí. Nunca ve el valor."
+          }
+        }
+      }
+    },
     "An hour without a connection": {
       "localizations": {
         "es": {
@@ -4585,12 +4767,32 @@
         }
       }
     },
+    "An issuer is the agent that starts your sandboxes, on a machine of yours. You choose which of Sentinel’s profiles its sandboxes may use.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un emisor es el agente que inicia tus sandboxes desde una máquina tuya. Tú eliges qué perfiles de Sentinel pueden usar."
+          }
+        }
+      }
+    },
     "An item this Mac no longer sees": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Un elemento que esta Mac ya no ve"
+          }
+        }
+      }
+    },
+    "An item this iPhone no longer sees": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un elemento que este iPhone ya no ve"
           }
         }
       }
@@ -4685,6 +4887,16 @@
         }
       }
     },
+    "Another item from your vault…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otro elemento de tu bóveda…"
+          }
+        }
+      }
+    },
     "Another klav is at %@ and doesn’t say its build. Your terminal may run it instead of this app’s.": {
       "localizations": {
         "es": {
@@ -4743,6 +4955,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Otro proxy"
+          }
+        }
+      }
+    },
+    "Answer with": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Responder con"
           }
         }
       }
@@ -5845,12 +6067,33 @@
         }
       }
     },
+    "Change what an issuer’s sandboxes can use": {
+      "comment": "Face ID reason",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiar lo que pueden usar los sandboxes de un emisor"
+          }
+        }
+      }
+    },
     "Changed %lld · pending %lld · failed %lld": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Cambiadas: %1$lld · pendientes: %2$lld · fallidas: %3$lld"
+          }
+        }
+      }
+    },
+    "Changed. New sandboxes get these profiles.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiado. Los sandboxes nuevos reciben estos perfiles."
           }
         }
       }
@@ -6230,6 +6473,16 @@
         }
       }
     },
+    "Checking what this would sign…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobando qué se firmaría…"
+          }
+        }
+      }
+    },
     "Checking your MCP servers…": {
       "comment": "Mac, Get started (the guide to passwords, MCP servers and sandboxes)",
       "localizations": {
@@ -6393,12 +6646,32 @@
         }
       }
     },
+    "Choose at least one issuer. Its sandboxes are the ones that will use it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige al menos un emisor. Sus sandboxes son los que lo van a usar."
+          }
+        }
+      }
+    },
     "Choose at least one profile.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Elige al menos un perfil."
+          }
+        }
+      }
+    },
+    "Choose at least one profile. To take them all away, remove it as an issuer.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige al menos un perfil. Para quitárselos todos, quítalo como emisor."
           }
         }
       }
@@ -6495,6 +6768,16 @@
         }
       }
     },
+    "Choose the agent that starts your sandboxes. Names are the agents’ own: compare the ID with the one on its machine.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige el agente que inicia tus sandboxes. Cada agente escoge su nombre, así que compara el ID con el que aparece en su máquina."
+          }
+        }
+      }
+    },
     "Choose the code": {
       "extractionState": "manual",
       "localizations": {
@@ -6546,6 +6829,26 @@
         }
       }
     },
+    "Choose the item whose value Sentinel will use. Sandboxes never see it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige el elemento cuyo valor usará Sentinel. Los sandboxes nunca lo ven."
+          }
+        }
+      }
+    },
+    "Choose the item with its key": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige el elemento que tiene su clave"
+          }
+        }
+      }
+    },
     "Choose the login this code is for. Klav saves it only after you confirm.": {
       "localizations": {
         "es": {
@@ -6592,6 +6895,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Elige qué navegadores pueden hablar con klavd. Escribe un archivo pequeño en la carpeta de cada navegador elegido. Firefox ya se puede conectar; los navegadores Chromium se conectan al encender «Extensión de desarrollo» abajo, hasta que Klav esté en Chrome Web Store."
+          }
+        }
+      }
+    },
+    "Choose your proxy again in the terminal of your computer:": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vuelve a elegir tu proxy en la terminal de tu computadora:"
           }
         }
       }
@@ -8317,6 +8630,16 @@
         }
       }
     },
+    "Devices and klav-proxy with a Klav older than these requests stop loading requests once this is on, and it can’t be turned off for your account. Devices don’t report their version, so Klav can’t check them for you.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al activarlo, los dispositivos y el klav-proxy con un Klav anterior a estas solicitudes dejan de cargar las solicitudes, y en tu cuenta ya no se puede desactivar. Los dispositivos no informan su versión, así que Klav no puede comprobarlo por ti."
+          }
+        }
+      }
+    },
     "Devices and klav-proxy with a Klav older than tunnels then fail to load approvals and to check the log, and a klav-proxy that old stops serving until it’s updated. Devices don’t report their version, so Klav can’t check them for you.": {
       "localizations": {
         "es": {
@@ -8500,6 +8823,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cifrado de extremo a extremo · conocimiento cero"
+          }
+        }
+      }
+    },
+    "Each issuer you check can give this profile to the sandboxes it starts.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cada emisor que marques podrá dar este perfil a los sandboxes que inicie."
           }
         }
       }
@@ -8931,6 +9264,16 @@
         }
       }
     },
+    "Every issuer already has it or has no room for another profile.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todos los emisores ya lo tienen o no les cabe otro perfil."
+          }
+        }
+      }
+    },
     "Every other tool is denied and hidden from the list.": {
       "localizations": {
         "es": {
@@ -8947,6 +9290,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cada contraseña que Klav generó, durante un año"
+          }
+        }
+      }
+    },
+    "Every path": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todas las rutas"
+          }
+        }
+      }
+    },
+    "Every sandbox of your proxy issued so far gets no access from its next call: the conversations working in them stop. Nothing asks for %@, and there is no undo.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todos los sandboxes de tu proxy creados hasta ahora se quedan sin acceso en su próxima llamada, y las conversaciones que trabajan en ellos se detienen. No se pide %@ y no se puede deshacer."
           }
         }
       }
@@ -9405,6 +9768,16 @@
         }
       }
     },
+    "Finish adding it before changing its profiles: add it again with the same agent.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termina de añadirlo antes de cambiar sus perfiles: vuelve a añadirlo con el mismo agente."
+          }
+        }
+      }
+    },
     "Finish its setup from the agent’s page first.": {
       "comment": "Allow for sandbox issuers: an issuer that is pending or no longer listed, which the share can't give the profile to",
       "localizations": {
@@ -9676,6 +10049,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Según la bitácora verificada, hasta el evento n.º %lld."
+          }
+        }
+      }
+    },
+    "From your vault, %@": {
+      "comment": "Secret request card: an item and where it lives, Vault / Project",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De tu bóveda, %@"
           }
         }
       }
@@ -10258,6 +10642,16 @@
         }
       }
     },
+    "If your account has Klav Cloud Sentinel, turn it on in Settings › Credential proxy. To run your own, use klav-proxy init and klav proxy use own in the terminal.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si tu cuenta tiene Klav Cloud Sentinel, actívalo en Ajustes › Proxy de credenciales. Para usar uno propio, corre klav-proxy init y klav proxy use own en la terminal."
+          }
+        }
+      }
+    },
     "Import": {
       "localizations": {
         "es": {
@@ -10436,6 +10830,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "En Sentinel · %@"
+          }
+        }
+      }
+    },
+    "In all": {
+      "comment": "Every profile an issuer has after the change",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En total"
           }
         }
       }
@@ -10855,6 +11260,16 @@
         }
       }
     },
+    "It counts for the sandboxes it starts from now on. Those already running keep what they have.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuenta para los sandboxes que inicie a partir de ahora. Los que ya corren conservan lo que tienen."
+          }
+        }
+      }
+    },
     "It cuts off its sandboxes and services at their next call.": {
       "localizations": {
         "es": {
@@ -11260,6 +11675,36 @@
         }
       }
     },
+    "Its sandboxes gain": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sus sandboxes ganan"
+          }
+        }
+      }
+    },
+    "Its sandboxes lose": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sus sandboxes pierden"
+          }
+        }
+      }
+    },
+    "Its sandboxes may ask you for secrets": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sus sandboxes pueden pedirte secretos"
+          }
+        }
+      }
+    },
     "Its secrets can’t be read or used anymore, and Klav deletes it for good soon. Until then, you can extend it or make it permanent.": {
       "comment": "An expired temporary credential, before its purge (ADR 0056)",
       "localizations": {
@@ -11277,6 +11722,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se puede leer su archivo de configuración"
+          }
+        }
+      }
+    },
+    "Its value goes to %@ through your proxy. The agent never sees it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Su valor va a %@ a través de tu proxy. El agente nunca lo ve."
           }
         }
       }
@@ -11307,6 +11762,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Está guardado para %1$@. Klav lo rellenó en %2$@; con este sitio añadido, se ofrecerá ahí primero."
+          }
+        }
+      }
+    },
+    "It’s the one asking": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es quien lo pide"
+          }
+        }
+      }
+    },
+    "It’s waiting to join: this approves it, with none of your projects. Compare the six words with the ones on its machine. If they differ, someone else registered it: cancel.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Está esperando para unirse: esto lo aprueba sin darle ninguno de tus proyectos. Compara las seis palabras con las de su máquina. Si no son las mismas, lo registró otra persona: cancela."
           }
         }
       }
@@ -12930,6 +13405,17 @@
         }
       }
     },
+    "Let an agent start sandboxes": {
+      "comment": "Face ID reason",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que un agente inicie sandboxes"
+          }
+        }
+      }
+    },
     "Let at least one method go through.": {
       "localizations": {
         "es": {
@@ -12946,6 +13432,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Avisarle"
+          }
+        }
+      }
+    },
+    "Let it start sandboxes": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que inicie sandboxes"
           }
         }
       }
@@ -12998,6 +13494,27 @@
           "stringUnit": {
             "state": "translated",
             "value": "Permite que los sandboxes clonen desde github.com sin tener tu token de GitHub."
+          }
+        }
+      }
+    },
+    "Let the sandboxes of these issuers use it": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que lo usen los sandboxes de estos emisores"
+          }
+        }
+      }
+    },
+    "Let these sandboxes ask you for secrets": {
+      "comment": "Face ID reason",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar que estos sandboxes te pidan secretos"
           }
         }
       }
@@ -13593,6 +14110,16 @@
         }
       }
     },
+    "Make it ask first": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Que pregunte antes"
+          }
+        }
+      }
+    },
     "Make permanent": {
       "localizations": {
         "es": {
@@ -13703,6 +14230,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Repite la contraseña maestra"
+          }
+        }
+      }
+    },
+    "May ask you for secrets": {
+      "comment": "An issuer's sandboxes",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pueden pedirte secretos"
           }
         }
       }
@@ -14284,6 +14822,16 @@
         }
       }
     },
+    "No API key or login left to choose.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No queda ninguna clave de API ni inicio de sesión que elegir."
+          }
+        }
+      }
+    },
     "No Git profile for github.com yet.": {
       "comment": "Mac, GitHub in sandboxes (Get started and Sentinel › Sandboxes): which sandbox issuers Sentinel's grant lets use a profile on github.com",
       "localizations": {
@@ -14434,6 +14982,16 @@
         }
       }
     },
+    "No available agent": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún agente disponible"
+          }
+        }
+      }
+    },
     "No available agent. Register the service that starts your sandboxes, or check paused agents in Agents.": {
       "localizations": {
         "es": {
@@ -14528,6 +15086,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aún no hay latidos."
+          }
+        }
+      }
+    },
+    "No issuer yet. Register the service that starts your sandboxes as an agent, then add it here.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía no hay emisores. Registra como agente el servicio que inicia tus sandboxes y luego añádelo aquí."
           }
         }
       }
@@ -14942,6 +15510,28 @@
         }
       }
     },
+    "None allowed yet": {
+      "comment": "Credentials of Sentinel (feminine)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninguna todavía"
+          }
+        }
+      }
+    },
+    "None right now": {
+      "comment": "Live sandboxes (masculine)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninguno por ahora"
+          }
+        }
+      }
+    },
     "None seen in known breaches.": {
       "localizations": {
         "es": {
@@ -14958,6 +15548,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ninguna sin cambiar en más de un año."
+          }
+        }
+      }
+    },
+    "None yet": {
+      "comment": "Sandbox issuers (masculine)",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninguno todavía"
           }
         }
       }
@@ -15024,12 +15625,32 @@
         }
       }
     },
+    "Not applied: the server already has a later revocation of all of them, signed ahead of this iPhone’s clock. The sandboxes it covers say “Revoking…”; those issued after it aren’t covered.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se aplicó: el servidor ya tiene una revocación posterior de todos, firmada con una hora adelantada respecto al reloj de este iPhone. Los sandboxes que abarca dicen «Revocando…»; los creados después no quedan incluidos."
+          }
+        }
+      }
+    },
     "Not applied: the server already has a later revocation of this sandbox, signed ahead of this Mac’s clock. If it covers it, the row says “Revoking…”.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "No se aplicó: el servidor ya tiene una revocación posterior de este sandbox, firmada por delante del reloj de este Mac. Si lo abarca, la fila dice «Revocando…»."
+          }
+        }
+      }
+    },
+    "Not applied: the server already has a later revocation of this sandbox, signed ahead of this iPhone’s clock. If it covers it, the row says “Revoking…”.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se aplicó: el servidor ya tiene una revocación posterior de este sandbox, firmada con una hora adelantada respecto al reloj de este iPhone. Si lo abarca, la fila dice «Revocando…»."
           }
         }
       }
@@ -15155,6 +15776,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se volvieron a firmar todas las concesiones, así que algunos sandboxes de %@ aún podrían pedir. Inténtalo otra vez."
+          }
+        }
+      }
+    },
+    "Not finished": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin terminar"
           }
         }
       }
@@ -18139,6 +18770,16 @@
         }
       }
     },
+    "Register the service that starts your sandboxes: klav agent register --name <name> on its machine. Paused agents aren’t listed.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Registra el servicio que inicia tus sandboxes: klav agent register --name <nombre> en su máquina. Los agentes en pausa no aparecen."
+          }
+        }
+      }
+    },
     "Registers the agent “%@”. It gets nothing until you approve it in Requests, where you compare its words by eye: this copy of Klav isn’t signed by Klav’s team, so it doesn’t compare them for you.": {
       "localizations": {
         "es": {
@@ -18155,6 +18796,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Registra el agente «%@». No recibe nada hasta que lo apruebes en Solicitudes: este Mac compara las palabras por ti."
+          }
+        }
+      }
+    },
+    "Remote MCP servers your agents and sandboxes reach through Sentinel, which adds the key and applies your tool rules.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servidores MCP remotos a los que tus agentes y sandboxes llegan a través de Sentinel, que pone la clave y aplica tus reglas de herramientas."
           }
         }
       }
@@ -18176,6 +18827,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Quitar %@"
+          }
+        }
+      }
+    },
+    "Remove an MCP server from Sentinel": {
+      "comment": "Face ID reason",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar un servidor MCP de Sentinel"
           }
         }
       }
@@ -18276,6 +18938,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Quita la skill de Klav"
+          }
+        }
+      }
+    },
+    "Remove…": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quitar…"
           }
         }
       }
@@ -18789,6 +19461,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "¿Revocar 1 sandbox?"
+          }
+        }
+      }
+    },
+    "Revoke a credential from Sentinel": {
+      "comment": "Face ID reason",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revocar una credencial de Sentinel"
           }
         }
       }
@@ -19612,6 +20295,16 @@
         }
       }
     },
+    "Sandbox issuers": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emisores de sandboxes"
+          }
+        }
+      }
+    },
     "Sandbox issuers always run on your own infrastructure — for example, an always-on mini PC on your home network (like an orchestrator) or a CI runner. They start sandboxes and connect them to Sentinel.": {
       "comment": "Mac, Sentinel › Setup (ADR 0055 §3.2): step 2, what a sandbox issuer is",
       "localizations": {
@@ -19727,6 +20420,16 @@
         }
       }
     },
+    "Sandboxes of %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sandboxes de %@"
+          }
+        }
+      }
+    },
     "Sandboxes of %@ use the existing “%@”; it doesn’t change.": {
       "localizations": {
         "es": {
@@ -19827,20 +20530,13 @@
         }
       }
     },
-    "Save and grant credential proxy for %@": {
-      "comment": "Presence prompt for secret request proxy grant (ADR 0046, T239)",
-      "extractionState": "manual",
+    "Save and grant to the credential proxy": {
+      "comment": "Face ID or Touch ID reason",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save and grant credential proxy for %@"
-          }
-        },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Guardar y conceder al proxy de credenciales para %@"
+            "value": "Guardar y conceder al proxy de credenciales"
           }
         }
       }
@@ -20072,6 +20768,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Guardado en Klav."
+          }
+        }
+      }
+    },
+    "Saved to Klav. The sandboxes of %@ can use “%@” from now on.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado en Klav. Los sandboxes de %@ pueden usar «%@» a partir de ahora."
           }
         }
       }
@@ -20384,6 +21090,16 @@
         }
       }
     },
+    "Secret requests": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solicitudes de secretos"
+          }
+        }
+      }
+    },
     "Secure note": {
       "comment": "Kind of item",
       "localizations": {
@@ -20442,6 +21158,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aviso de seguridad: el servidor mandó un latido del proxy más viejo que uno que este Mac ya aceptó, así que puede estar reteniendo el último. La lista sale de la bitácora verificada y es correcta; el estado del proxy no se conoce."
+          }
+        }
+      }
+    },
+    "Security warning: the server sent an older heartbeat of the proxy than this iPhone already accepted, so it may be holding the latest one back. The list comes from the verified log and is right; the proxy’s state isn’t known.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aviso de seguridad: el servidor mandó una señal de vida del proxy más vieja que la que este iPhone ya aceptó, así que puede estar reteniendo la última. La lista viene del registro verificado y es correcta; el estado del proxy no se conoce."
           }
         }
       }
@@ -20578,6 +21304,16 @@
         }
       }
     },
+    "Send it to %@ anyway": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enviarlo a %@ de todos modos"
+          }
+        }
+      }
+    },
     "Sentinel": {
       "comment": "Mac sidebar and its panes (ADR 0055 §3): the layer outside your devices that uses shared credentials. A name, not translated",
       "localizations": {
@@ -20694,6 +21430,16 @@
         }
       }
     },
+    "Sentinel isn’t set up yet": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel aún no está configurado"
+          }
+        }
+      }
+    },
     "Sentinel isn’t set up yet. Set it up first, then allow the credentials your sandboxes and MCP servers need.": {
       "comment": "Mac, Sentinel (ADR 0055 §3.2)",
       "localizations": {
@@ -20726,6 +21472,16 @@
         }
       }
     },
+    "Sentinel only sees the credentials you allow here. It adds each one to the calls it lets through, and never hands it over.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel solo ve las credenciales que permites aquí. Añade cada una a las llamadas que deja pasar y nunca la entrega."
+          }
+        }
+      }
+    },
     "Sentinel receives only this credential (encrypted to its attested enclave) and injects it for the host and rules below. Sandboxes never see the value.": {
       "localizations": {
         "es": {
@@ -20742,6 +21498,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sentinel recibe solo esta credencial (cifrada para la llave de tu klav-proxy) y la inyecta para el host y las reglas de abajo. Los sandboxes nunca ven el valor."
+          }
+        }
+      }
+    },
+    "Sentinel uses the credentials you allow in it, so your sandboxes and remote MCP servers never hold them.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentinel usa las credenciales que le permites, así que tus sandboxes y servidores MCP remotos nunca las tienen."
           }
         }
       }
@@ -21021,6 +21787,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Compartir %@"
+          }
+        }
+      }
+    },
+    "Share it without tunnels": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartirlo sin túneles"
           }
         }
       }
@@ -21724,6 +22500,16 @@
         }
       }
     },
+    "Something in your sandboxes needs you. Open them to see it.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Algo en tus sandboxes necesita tu atención. Ábrelos para verlo."
+          }
+        }
+      }
+    },
     "Something went wrong: %@": {
       "localizations": {
         "es": {
@@ -21884,6 +22670,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Detener"
+          }
+        }
+      }
+    },
+    "Stop an agent from starting sandboxes": {
+      "comment": "Face ID reason",
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impedir que un agente inicie sandboxes"
           }
         }
       }
@@ -22394,12 +23191,12 @@
         }
       }
     },
-    "The address must read tls://host:port, such as tls://100.104.57.126:9443.": {
+    "The address must read tls://host:port, such as tls://sentinel.example.com:9443.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "La dirección tiene que ser tls://host:puerto, por ejemplo tls://100.104.57.126:9443."
+            "value": "La dirección tiene que ser tls://host:puerto, por ejemplo tls://sentinel.example.com:9443."
           }
         }
       }
@@ -23088,6 +23885,16 @@
         }
       }
     },
+    "The profile goes to %@, which isn’t the address that was asked for.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El perfil va a %@, que no es la dirección que se pidió."
+          }
+        }
+      }
+    },
     "The proxy already holds this item. This replaces how it’s used.": {
       "localizations": {
         "es": {
@@ -23154,6 +23961,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "La lista de sandboxes no pasó sus comprobaciones de seguridad"
+          }
+        }
+      }
+    },
+    "The sandbox that asked can’t get it. Check the box to give it to the next ones.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El sandbox que lo pidió no puede recibirlo. Marca la casilla para dárselo a los próximos."
+          }
+        }
+      }
+    },
+    "The sandboxes %@ starts can already use “%@”. This one can’t get it now: start a new one.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes que inicia %@ ya pueden usar «%@». Este no puede recibirlo ahora: inicia uno nuevo."
+          }
+        }
+      }
+    },
+    "The sandboxes %@ starts from now on can use “%@”.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes que %@ inicie a partir de ahora pueden usar «%@»."
+          }
+        }
+      }
+    },
+    "The sandboxes of %@ can use “%@” from now on.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los sandboxes de %@ pueden usar «%@» a partir de ahora."
           }
         }
       }
@@ -23245,6 +24092,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "El servidor envió datos más viejos de los que este Mac ya vio. No se sincronizó nada: puede ser un ataque o una copia de seguridad antigua."
+          }
+        }
+      }
+    },
+    "The server sent older data than this iPhone has already seen, so Klav doesn’t show the sandbox list: it may be an attack or an old backup.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor mandó datos más viejos que los que este iPhone ya vio, así que Klav no muestra la lista de sandboxes: puede ser un ataque o una copia de seguridad antigua."
           }
         }
       }
@@ -23462,6 +24319,16 @@
         }
       }
     },
+    "Their issuers can start others. To stop that, pause agents, or remove the issuer:": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sus emisores pueden iniciar otros. Para impedirlo, pausa a los agentes o quita al emisor:"
+          }
+        }
+      }
+    },
     "There’s a new Klav skill; yours in %@ has changes.": {
       "localizations": {
         "es": {
@@ -23609,6 +24476,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esta llave de API todavía no tiene un valor que copiar."
+          }
+        }
+      }
+    },
+    "This Klav server is older than secret requests from sandboxes. Update the server to use them.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este servidor de Klav es anterior a las solicitudes de secretos desde sandboxes. Actualízalo para usarlas."
           }
         }
       }
@@ -23920,12 +24797,32 @@
         }
       }
     },
+    "This agent is no longer an issuer.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente ya no es emisor."
+          }
+        }
+      }
+    },
     "This agent isn’t in your account any more.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Este agente ya no está en tu cuenta."
+          }
+        }
+      }
+    },
+    "This agent may already inject credentials into commands without asking you.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este agente ya puede inyectar credenciales en comandos sin preguntarte."
           }
         }
       }
@@ -24185,6 +25082,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Este iPhone no puede leer su grant, así que no sabe de qué proyectos tenía las llaves. Puede que tuviera alguna."
+          }
+        }
+      }
+    },
+    "This iPhone can’t read its methods and paths, so choose them again.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este iPhone no puede leer sus métodos ni sus rutas, así que elígelos de nuevo."
           }
         }
       }
@@ -24908,6 +25815,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ruta del túnel"
+          }
+        }
+      }
+    },
+    "Tunnel to %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Túnel a %@"
           }
         }
       }
@@ -26168,6 +27085,16 @@
         }
       }
     },
+    "Wants access to %@ through your proxy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quiere acceso a %@ a través de tu proxy"
+          }
+        }
+      }
+    },
     "Wants more access": {
       "comment": "A permission request (ADR 0067): the line above the agent's name, and the notification",
       "localizations": {
@@ -26460,6 +27387,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lo que mueves a la papelera espera aquí hasta que lo recuperes o lo borres para siempre."
+          }
+        }
+      }
+    },
+    "What your sandboxes and MCP servers may use": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo que pueden usar tus sandboxes y servidores MCP"
           }
         }
       }
@@ -27276,6 +28213,16 @@
         }
       }
     },
+    "You revoked it on the machine that runs the proxy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo revocaste en la máquina donde corre el proxy"
+          }
+        }
+      }
+    },
     "You revoked it on this Mac": {
       "localizations": {
         "es": {
@@ -27662,12 +28609,52 @@
         }
       }
     },
+    "Your proxy already has a profile with the proposed name. This one needs its own.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu proxy ya tiene un perfil con el nombre propuesto. Este necesita uno propio."
+          }
+        }
+      }
+    },
     "Your proxy already uses the profile %@ for another item. Choose another name.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Tu proxy ya usa el perfil %@ para otro elemento. Elige otro nombre."
+          }
+        }
+      }
+    },
+    "Your proxy already uses this item with another profile. Sharing it again would change it for every sandbox that uses it, so choose another one.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu proxy ya usa este elemento con otro perfil. Compartirlo de nuevo lo cambiaría para todos los sandboxes que lo usan, así que elige otro."
+          }
+        }
+      }
+    },
+    "Your proxy has “%@” for this address, but neither this sandbox nor its issuer can get it now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu proxy tiene «%@» para esta dirección, pero ni este sandbox ni su emisor pueden recibirlo ahora."
+          }
+        }
+      }
+    },
+    "Your proxy has “%@” for this address, but no sandbox issuer to give it to.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu proxy tiene «%@» para esta dirección, pero ningún emisor de sandboxes a quien dárselo."
           }
         }
       }
@@ -27699,6 +28686,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tu bóveda"
+          }
+        }
+      }
+    },
+    "Your vault has no item to allow yet. Save an API key first.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu bóveda todavía no tiene un elemento que permitir. Guarda primero una clave de API."
           }
         }
       }
@@ -29140,6 +30137,16 @@
         }
       }
     },
+    "its heartbeat is signed more than 5 minutes ahead of this iPhone’s clock.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "su señal de vida está firmada con más de 5 minutos de adelanto respecto al reloj de este iPhone."
+          }
+        }
+      }
+    },
     "its passkey is for another site: not imported": {
       "localizations": {
         "es": {
@@ -30514,12 +31521,52 @@
         }
       }
     },
+    "“%@” can use it now, until that sandbox ends.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» podrá usarlo desde ya, hasta que ese sandbox termine."
+          }
+        }
+      }
+    },
+    "“%@” can use “%@” now, and so can the sandboxes %@ starts from now on.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» ya puede usar «%@», igual que los sandboxes que %@ inicie a partir de ahora."
+          }
+        }
+      }
+    },
+    "“%@” can use “%@” now.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» ya puede usar «%@»."
+          }
+        }
+      }
+    },
     "“%@” can’t use Klav any more. Its next request is refused.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "«%@» ya no puede usar Klav. Su siguiente petición se rechaza."
+          }
+        }
+      }
+    },
+    "“%@” didn’t get “%@”, because it ended meanwhile; a new sandbox can.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» no recibió «%@» porque terminó mientras tanto; uno nuevo sí podrá usarlo."
           }
         }
       }
@@ -30535,6 +31582,16 @@
         }
       }
     },
+    "“%@” has no site saved, so Klav can’t tell whether it’s for %@. Check the address.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» no tiene ningún sitio guardado, así que Klav no puede saber si es para %@. Revisa la dirección."
+          }
+        }
+      }
+    },
     "“%@” is already in %@ / %@. Choose another project.": {
       "comment": "«Move…» sheet: the chosen project is the item's own",
       "localizations": {
@@ -30542,6 +31599,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "«%@» ya está en %@ / %@. Elige otro proyecto."
+          }
+        }
+      }
+    },
+    "“%@” is on your proxy. No sandbox issuer can use it yet.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» ya está en tu proxy. Ningún emisor de sandboxes puede usarlo todavía."
+          }
+        }
+      }
+    },
+    "“%@” is saved for another site, not for %@. An address that only looks like the real one would get its value, so check every letter.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» está guardado para otro sitio, no para %@. Una dirección que solo se parezca a la verdadera recibiría su valor, así que revisa cada letra."
           }
         }
       }
@@ -30573,6 +31650,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "«%@», según el agente"
+          }
+        }
+      }
+    },
+    "“%@”, already on your proxy": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@», ya está en tu proxy"
           }
         }
       }

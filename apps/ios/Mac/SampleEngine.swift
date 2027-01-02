@@ -32,9 +32,13 @@ import Foundation
 /// a namesake (another ID) none, and a paused `ci-runner` none, so no
 /// issuer has a Git profile. `api`: only `github` on api.github.com, which
 /// t3code has (no Git over HTTPS).
-/// `-KlavSampleSandboxRequest YES` adds three secret requests from
-/// sandboxes (ADR 0053 §3.3): one that may attach, one whose profile name
-/// is taken, and one whose sandbox ended (`SandboxRequestSamples`).
+/// `-KlavSampleSandboxRequest YES` adds the secret requests of
+/// `SandboxRequestSamples`: from sandboxes (ADR 0053 §3.3), one that may
+/// attach, one whose profile name is taken and one whose sandbox ended; and
+/// those answered with something the person has (ADR 0068 §8), a proxy
+/// profile, an item of the vault, and a local agent's, for issuers. `<id>`
+/// instead of YES shows only that one: `sr-access-profile`,
+/// `sr-access-item` or `sr-access-local`.
 /// `-KlavSampleDatabaseRequest YES` adds two database requests that
 /// propose an environment link (ADR 0054 §3): `development`, unprotected,
 /// and `production`, protected (`DatabaseRequestSamples`).
@@ -64,14 +68,17 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
     private var secretRequestList: [SecretRequestItem] =
         (UserDefaults.standard.bool(forKey: "KlavSampleDatabaseRequest")
             ? DatabaseRequestSamples.cards(now: SampleEngine.now) : [])
-        + (UserDefaults.standard.bool(forKey: "KlavSampleSandboxRequest")
-            ? SandboxRequestSamples.cards(now: SampleEngine.now) : [])
+        + SandboxRequestSamples.cards(UserDefaults.standard.string(forKey: "KlavSampleSandboxRequest"),
+                                      now: SampleEngine.now)
         + PermissionRequestSamples.cards(UserDefaults.standard.string(forKey: "KlavSamplePermissionRequest"),
                                          now: SampleEngine.now)
     /// Tests: every approval of a permission request, as the card sent it.
     private(set) var permissionApprovals: [PermissionApprovalInput] = []
     /// Tests: every environment link a fulfilled request asked for.
     private(set) var envLinkCalls: [SecretRequestEnvLinkInput] = []
+    /// Tests: every answer with an item or a profile the person has, as the
+    /// card sent it and after `klavd`'s checks (ADR 0068 §8).
+    private(set) var accessAnswers: [SecretRequestFulfillInput] = []
     /// The issuers whose opt-in a card turned off (ADR 0053 T297).
     private(set) var issuerSecretRequestsOff: [String] = []
     /// The account's MCP gateway switch (ADR 0049 §9).
@@ -1612,6 +1619,12 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
 
     func fulfillSecretRequestWithPassword(id: String, input: SecretRequestFulfillInput,
                                           password: String?) throws -> SecretRequestFulfillOutput {
+        if input.existingItemId != nil || input.existingProfile != nil {
+            return try answerWithExisting(id: id, input: input, password: password)
+        }
+        guard !input.acceptOtherSite else {
+            throw KlavError.Invalid(message: "`accept_other_site` only goes with an existing item or profile; nothing was shared")
+        }
         // klavd asks for presence for a proxy grant or an environment link.
         try presence(input.grantProxy || input.envLink != nil, password)
         return try locked {
@@ -1696,8 +1709,112 @@ final class SampleEngine: MacEngine, @unchecked Sendable {
                 proxyProfile: profile,
                 proxyWarnings: [],
                 attachedSandbox: attached,
-                futureIssuer: input.futureSandboxes ? card.sandboxIssuerId : nil
+                futureIssuer: input.futureSandboxes ? card.sandboxIssuerId : nil,
+                issuers: input.grantToIssuers
             )
+        }
+    }
+
+    /// An answer with an item or a profile the person has (ADR 0068 §8):
+    /// what `klav-client` refuses, before presence, then the decision.
+    private func answerWithExisting(id: String, input: SecretRequestFulfillInput,
+                                    password: String?) throws -> SecretRequestFulfillOutput {
+        try locked { try checkExisting(id: id, input: input) }
+        try presence(true, password)
+        return try locked {
+            guard let index = secretRequestList.firstIndex(where: { $0.id == id }) else {
+                throw KlavError.NotFound(message: id)
+            }
+            var card = secretRequestList.remove(at: index)
+            card.status = "fulfilled"
+            card.decidedAt = Self.now
+            accessAnswers.append(input)
+            let existing = card.existingProfiles.first { $0.name == input.existingProfile }
+            // The sample's vault doesn't have every item its proxy holds.
+            let item = try existing.map { held in
+                (try? sample(held.itemId).info) ?? ItemInfo(
+                    id: held.itemId, reference: "klav://Trabajo/Backend/\(held.title)", vaultId: "v2", vault: "Trabajo",
+                    projectId: "p2", project: "Backend", kind: .apiKey, title: held.title, username: nil, urls: [],
+                    tags: [], version: 1, updatedAt: Self.now, trashed: false, confirmedUrls: [])
+            } ?? sample(input.existingItemId ?? "").info
+            let profile = existing?.name ?? input.proxyProfile ?? SandboxRequestWords.profileToGrant(card) ?? ""
+            if existing == nil {
+                let row = ProxyCredentialRowInfo(itemId: item.id, title: item.title, profile: profile,
+                                                 upstream: card.proxyProposal?.upstream)
+                if cloudProxyInfo.state == .notUsed {
+                    sampleProxy.own.append(row)
+                    sampleProxy.ownVersion += 1
+                } else {
+                    sampleProxy.cloud.append(row)
+                    sampleProxy.cloudVersion += 1
+                }
+            }
+            let gaining = input.futureSandboxes ? [card.sandboxIssuerId].compactMap { $0 } : input.grantToIssuers
+            for i in sampleIssuers.indices where gaining.contains(sampleIssuers[i].agentId)
+                && !sampleIssuers[i].profiles.contains(profile) {
+                sampleIssuers[i].profiles.append(profile)
+            }
+            let attached = input.attachSandbox ? card.sandboxId : nil
+            if let attached {
+                var list = currentSandboxes()
+                for i in list.sandboxes.indices where list.sandboxes[i].sandboxId == attached {
+                    list.sandboxes[i].attachedProfiles.append(profile)
+                }
+                sandboxState = list
+            }
+            return SecretRequestFulfillOutput(
+                card: card, item: item, inGrant: false, proxyProfile: profile, proxyWarnings: [],
+                attachedSandbox: attached, futureIssuer: input.futureSandboxes ? card.sandboxIssuerId : nil,
+                issuers: input.grantToIssuers)
+        }
+    }
+
+    /// Called with the lock held.
+    private func checkExisting(id: String, input: SecretRequestFulfillInput) throws {
+        func refuse(_ what: String) -> KlavError { .Invalid(message: "\(what); nothing was shared") }
+        guard let card = secretRequestList.first(where: { $0.id == id }) else { throw KlavError.NotFound(message: id) }
+        guard input.existingItemId == nil || input.existingProfile == nil else {
+            throw refuse("answer with an existing item or an existing profile, not both")
+        }
+        guard input.secret.isEmpty else { throw refuse("answer with a typed value or with something you have, not both") }
+        guard input.grantProxy else { throw refuse("an existing item or profile only answers a request through the credential proxy") }
+        guard input.vault == nil, input.project == nil, input.title == nil, input.urls == nil, input.notes == nil,
+              !input.allowDuplicate, input.envLink == nil else {
+            throw refuse("an existing item stays as it is: no title, place, sites, notes, environment or edited profile goes with it")
+        }
+        guard let version = input.proxyBaseVersion else { throw refuse("it needs the version of the proxy's grant the card showed") }
+        let proxy = proxyNow()
+        let current = proxy.mode == .own ? sampleProxy.ownVersion : sampleProxy.cloudVersion
+        guard version == current else {
+            throw KlavError.Invalid(message: "the grant of the proxy \"\(proxy.agentName ?? "")\" changed since it was shown (version \(current)); run it again")
+        }
+        if input.attachSandbox && !card.sandboxLive { throw refuse("the sandbox has ended") }
+        if let name = input.existingProfile {
+            guard let profile = card.existingProfiles.first(where: { $0.name == name }) else { throw KlavError.NotFound(message: name) }
+            guard input.proxyProfile == nil, input.field == nil else { throw refuse("an existing profile keeps its name and its field") }
+            if card.fromSandbox {
+                guard input.grantToIssuers.isEmpty else { throw refuse("only the issuer that started the sandbox that asked can get the profile here") }
+                guard input.attachSandbox || input.futureSandboxes else { throw refuse("choose who may use \"\(name)\"") }
+                if input.attachSandbox && !profile.attachable { throw refuse("only a new sandbox can use \"\(name)\"") }
+            } else if input.grantToIssuers.isEmpty {
+                throw refuse("choose at least one sandbox issuer to give \"\(name)\" to")
+            }
+            return
+        }
+        let item = try sample(input.existingItemId ?? "").info
+        if let held = proxy.credentials.first(where: { $0.itemId == item.id }) {
+            throw KlavError.Invalid(message: "your credential proxy already has \"\(item.title)\" as the profile \"\(held.profile ?? "")\": answer with that profile")
+        }
+        let profile = input.proxyProfile ?? SandboxRequestWords.profileToGrant(card) ?? ""
+        guard !proxy.credentials.contains(where: { $0.profile == profile }) else {
+            throw KlavError.Invalid(message: "your credential proxy already has a profile named \"\(profile)\": answer with that profile, or give this one another name")
+        }
+        if input.futureSandboxes && !(input.attachSandbox && card.futureAvailable) {
+            throw refuse("allowing future sandboxes goes with attaching the profile to the sandbox that asked")
+        }
+        let upstream = card.proxyProposal?.upstream ?? ""
+        if ProxyAccess.site(of: item, upstream: upstream) == .other, !input.acceptOtherSite {
+            throw KlavError.Invalid(message: "\"\(item.title)\" is saved for another site than \(upstream); nothing was shared. Confirm that its value may go there to share it anyway (`--accept-other-site`)")
         }
     }
 
@@ -2588,11 +2705,11 @@ enum SandboxSamples {
         return check
     }
 
-    static let proxy = "7c1e2f90-4b3d-4a8e-9f21-3d5e6a7b8c9d"
+    static let proxy = SandboxRequestSamples.proxy
     static let oldProxy = "2d9b6c14-0e5f-4c7a-8b31-6f4e2a1d9c07"
-    static let t3code = "a41c9e07-58b2-4d36-9e1f-0c7b3a5d2e84"
-    static let runner = "5be2d1f4-9a07-4c8e-b3d6-1e2f4a6c8b90"
-    static let writer = "e0f3a2b1-7c64-4d59-a8e2-9b1c3d5f7a06"
+    static let t3code = SandboxRequestSamples.t3code
+    static let runner = SandboxRequestSamples.runner
+    static let writer = SandboxRequestSamples.writer
 
     static func row(_ id: String, _ label: String, proxy: String = proxy, issuer: String = t3code,
                     issuerName: String? = "t3code", profiles: [String] = ["northflank"],
@@ -2641,7 +2758,7 @@ enum SandboxSamples {
             row("8b9c0d1e-2f3a-4b4c-5d6e-7f8a9b0c1d2e", "fix-flaky-tests", issuer: runner.issuer,
                 issuerName: runner.name, profiles: ["railway"], issued: now - 2 * h, expires: now + 4 * h,
                 claimed: now - 2 * h + m, status: .active, connected: false, seen: now - 20 * m,
-                attached: UserDefaults.standard.bool(forKey: "KlavSampleSandboxRequest") ? ["sentry"] : []),
+                attached: UserDefaults.standard.string(forKey: "KlavSampleSandboxRequest") == nil ? [] : ["sentry"]),
             row("9c0d1e2f-3a4b-4c5d-6e7f-8a9b0c1d2e3f", "chat-117", profiles: ["maple"], issued: now - 90 * m,
                 expires: now + 4 * h, claimed: now - 89 * m, status: .revoking, revoked: now - 4 * m),
             row("ad1e2f3a-4b5c-4d6e-7f8a-9b0c1d2e3f4a", "chat-123", profiles: ["northflank", "maple"],
@@ -4002,57 +4119,6 @@ enum SampleCloud {
                         entitled: true, replacesOwn: false, reason: reason, message: "m", agentId: "6f1c",
                         version: nil, commit: nil, arch: nil, imageStatus: nil, pcr0: nil, pcr1: nil, pcr2: nil,
                         manifestSeq: 7, channel: nil, checkedAtMs: 0, credentials: 1, traffic: nil)
-    }
-}
-#endif
-
-#if DEBUG
-/// Secret requests a credential proxy raised for its sandboxes (ADR 0053
-/// §3.3), as `klav-ffi` hands them to the card: from the sample's own
-/// sandboxes (`SandboxSamples`), so «Stop this sandbox» finds them.
-enum SandboxRequestSamples {
-    static let live = "ad1e2f3a-4b5c-4d6e-7f8a-9b0c1d2e3f4a"      // chat-123, t3code
-    static let runnerSandbox = "8b9c0d1e-2f3a-4b4c-5d6e-7f8a9b0c1d2e"  // fix-flaky-tests, boat-runner
-    static let ended = "5e6f7a8b-9c0d-4e1f-2a3b-4c5d6e7f8a9b"     // chat-109, stopped by the person
-
-    static func proposal(_ profile: String, upstream: String) -> SecretRequestProxyProposalItem {
-        SecretRequestProxyProposalItem(preset: nil, profile: profile, upstream: upstream, header: "Authorization",
-                                       prefix: "Bearer ", methods: ["GET", "POST"], askMethods: ["DELETE"],
-                                       pathPrefixes: ["/v1/"], ratePerMinute: 60)
-    }
-
-    static func card(_ id: String, sandbox: String, label: String, issuer: String, issuerName: String,
-                     live: Bool, title: String, reason: String, proxy: SecretRequestProxyProposalItem,
-                     taken: Bool = false, suggested: String? = nil, keeping: [String] = [],
-                     attach: Bool, now: Int64) -> SecretRequestItem {
-        SecretRequestItem(
-            id: id, status: "pending", agentId: SandboxSamples.proxy, agent: "proxy-fly", mode: "create",
-            targetItemId: nil, targetReference: nil, targetTitle: nil, targetKind: nil, reason: reason,
-            createdAt: now - 2 * 60_000, expiresAt: now + 13 * 60_000, decidedAt: nil,
-            proposalDigest: "d-\(id)", proposalError: nil, kind: "api_key", title: title, vaultId: nil, projectId: nil,
-            field: "api_key", placeholder: "sk-…", setupUrl: nil, baseUrl: nil, urls: [], notes: nil,
-            proxyProposal: proxy, envLink: nil, agentProjects: [], fromSandbox: true, sandboxId: sandbox, sandboxLabel: label,
-            sandboxIssuerId: issuer, sandboxIssuer: issuerName, sandboxLive: live,
-            sandboxExpiresAt: now + 5 * 3_600_000, proxyProfileTaken: taken, proxyProfileSuggested: suggested,
-            proxyIssuersKeeping: keeping, attachAvailable: attach, futureAvailable: attach)
-    }
-
-    static func cards(now: Int64) -> [SecretRequestItem] {
-        [
-            card("sr-sandbox-openai", sandbox: live, label: "chat-123", issuer: SandboxSamples.t3code,
-                 issuerName: "t3code", live: true, title: "OpenAI",
-                 reason: "The eval script needs an OpenAI key and this sandbox has none.",
-                 proxy: proposal("openai", upstream: "api.openai.com"), attach: true, now: now),
-            card("sr-sandbox-railway", sandbox: runnerSandbox, label: "fix-flaky-tests", issuer: SandboxSamples.runner,
-                 issuerName: "boat-runner", live: true, title: "Railway (staging)",
-                 reason: "Deploying the fix to staging needs a Railway token.",
-                 proxy: proposal("railway", upstream: "backboard.railway.com"), taken: true,
-                 suggested: "railway-2", keeping: ["boat-runner"], attach: true, now: now),
-            card("sr-sandbox-ended", sandbox: ended, label: "chat-109", issuer: SandboxSamples.t3code,
-                 issuerName: "t3code", live: false, title: "Northflank",
-                 reason: "The deploy step needs a Northflank token.",
-                 proxy: proposal("northflank-ci", upstream: "api.northflank.com"), attach: false, now: now),
-        ]
     }
 }
 #endif

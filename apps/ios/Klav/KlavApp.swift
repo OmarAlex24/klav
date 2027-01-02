@@ -9,18 +9,26 @@ struct KlavApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environmentObject(model)
-                .environmentObject(model.preferences)
-                .onAppear {
-                    model.start()
-                    delegate.model = model
-                }
-                .onChange(of: scenePhase) { _, phase in model.scene(phase) }
-                // `otpauth://` from «Set Up Codes In», the camera or Safari,
-                // and Google Authenticator's exports (ADR 0035).
-                .onOpenURL { model.openLink($0) }
+            #if DEBUG
+            if let sample = SampleScreen.asked { SampleScreenView(screen: sample) } else { root }
+            #else
+            root
+            #endif
         }
+    }
+
+    private var root: some View {
+        RootView()
+            .environmentObject(model)
+            .environmentObject(model.preferences)
+            .onAppear {
+                model.start()
+                delegate.model = model
+            }
+            .onChange(of: scenePhase) { _, phase in model.scene(phase) }
+            // `otpauth://` from «Set Up Codes In», the camera or Safari,
+            // and Google Authenticator's exports (ADR 0035).
+            .onOpenURL { model.openLink($0) }
     }
 }
 
