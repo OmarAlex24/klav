@@ -67,8 +67,16 @@ args=
 for t in $targets; do
 	case "$t" in
 	*-apple-darwin)
+		# The Mac app has a size budget (docs/macos.md §7): in release, this
+		# slice is optimized for size like the helpers of
+		# scripts/macos/build-app.sh, with Argon2id and BLAKE2 at 3. It only
+		# pays off there because that script removes every symbol.
 		MACOSX_DEPLOYMENT_TARGET=$min_macos cargo build -p klav-ffi --lib --locked \
-			--features daemon --target "$t" $cargo_profile
+			--features daemon --target "$t" $cargo_profile \
+			--config 'profile.release.opt-level="s"' \
+			--config 'profile.release.package.argon2.opt-level=3' \
+			--config 'profile.release.package.blake2.opt-level=3' \
+			--config 'profile.release.codegen-units=1'
 		args="$args -library target/$t/$profile/libklav_ffi.a -headers $mac_out/headers"
 		;;
 	*)

@@ -158,9 +158,11 @@ KLAV_HELPERS_SOURCE="$helpers_src" KLAV_SKIP_HELPER_SIGNING=1 xcodebuild \
 app="$dist/Klav.app"
 rm -rf "$app"
 ditto "$derived/Build/Products/Release/Klav.app" "$app"
-# The app's binary without its symbol table, like the helpers (its dSYM stays
-# in DerivedData): about 8 MB of the budget.
-strip -x "$app/Contents/MacOS/Klav"
+# The app's binary without its symbols, like the helpers and the iPhone
+# archive (its dSYM stays in DerivedData). Without `-x`, which would keep the
+# 38,000 global names of its Rust library and their export table: about 6 MB
+# of the budget that nothing reads.
+strip "$app/Contents/MacOS/Klav"
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
 sparkle_key="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist" 2>/dev/null || true)"
 if [[ -z "$sparkle_key" ]]; then
