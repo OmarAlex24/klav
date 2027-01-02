@@ -1139,7 +1139,7 @@ the person has open, without seeing the values:
 6. The field names and the origins (scheme and
    host, without path or query) go back to the agent; with `submit`, whether another page loaded and its
    origin. It only submits if it wrote a password and if the form's action
-   is of the same origin as the page.
+   is of the same origin as the page or is a script of the page (`javascript:`).
 
 `ask` approvals show at the top of the *popup* ("*agent* is waiting for your
 permission", with a blue dither band) and are approved with Touch ID or with the master password, the same as

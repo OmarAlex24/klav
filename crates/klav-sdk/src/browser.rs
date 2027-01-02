@@ -77,9 +77,10 @@ pub struct FillOptions<'a> {
     /// CSS selectors for fields (default: the usual login and card inputs).
     pub selectors: &'a [FieldSelector],
     /// Submit the form after filling: the form of the last field typed
-    /// (`requestSubmit()`), only if it sends to the page's own origin, or
-    /// else a submit button outside any form. Off by default: the caller
-    /// usually checks the page first.
+    /// (`requestSubmit()`), only if it sends to the page's own origin or its
+    /// action is a script of the page (`javascript:`), or else a submit button
+    /// outside any form. Off by default: the caller usually checks the page
+    /// first.
     pub submit: bool,
     /// Type the current one-time code of a TOTP field: uses the `totp`
     /// permission instead of `fill`, and the field must be a one-time
@@ -410,6 +411,9 @@ const MARKED: &str = "window.__klavBeforeSubmit === true";
 /// own origin (or else a submit button outside any form) and waits up to
 /// [`SUBMIT_WAIT`] for a new page. Returns whether one loaded and the
 /// address then. Nothing typed is read back.
+///
+/// A `javascript:` action sends nowhere: the page's own script handles it, as
+/// one listening for `submit` would.
 async fn submit(
     cdp: &mut Cdp,
     page: &str,
@@ -426,8 +430,8 @@ async fn submit(
         &format!(
             "(() => {{ const el = document.querySelector({selector}); const form = el && el.form; \
              if (form) {{ \
-               let to; try {{ to = new URL(form.action, location.href).origin; }} catch (e) {{ return 'elsewhere'; }} \
-               if (to !== location.origin) {{ return 'elsewhere'; }} \
+               let to; try {{ to = new URL(form.action, location.href); }} catch (e) {{ return 'elsewhere'; }} \
+               if (to.protocol !== 'javascript:' && to.origin !== location.origin) {{ return 'elsewhere'; }} \
                if (form.requestSubmit) {{ form.requestSubmit(); }} else {{ form.submit(); }} return 'form'; }} \
              const button = Array.from(document.querySelectorAll(\"button[type=submit], input[type=submit]\")) \
                .find((b) => !b.form && !b.hasAttribute('formaction')); \

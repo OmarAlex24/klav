@@ -124,10 +124,14 @@ export function agentFill(
   return { filled, scope, passwordFilled };
 }
 
-/** Whether `form` sends to the page's own origin. */
+/**
+ * Whether `form` sends to the page's own origin. A `javascript:` action
+ * sends nowhere: the page's own script handles it.
+ */
 function sameOrigin(form: HTMLFormElement): boolean {
   try {
-    return new URL(form.action, location.href).origin === location.origin;
+    const to = new URL(form.action, location.href);
+    return to.protocol === "javascript:" || to.origin === location.origin;
   } catch {
     return false;
   }

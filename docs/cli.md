@@ -1573,7 +1573,8 @@ Todas aceptan `--wait`, `--approval` y `--agent`, usan `klav.toml` como
   - imprime los nombres de los campos rellenados, nunca los valores;
   - **`--submit`** además envía el formulario: el del último campo escrito
     (`form.requestSubmit()`), solo si su acción es del mismo origen que la
-    página, o, si no hay formulario, el botón de envío de la página.
+    página o un script de la propia página (`javascript:`), o, si no hay
+    formulario, el botón de envío de la página.
     Antes vuelve a comprobar el host de la pestaña. Espera hasta 10 s a que
     cargue una página nueva y dice si cargó y en qué dirección quedó. Por
     defecto no envía nada. Si no encuentra qué enviar, falla diciendo que
