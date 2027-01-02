@@ -26,6 +26,7 @@ pub mod nitro;
 pub mod passkey;
 pub mod permission_request;
 pub mod policy;
+pub mod proxy_preset;
 pub mod secret_request;
 pub mod site;
 pub mod task;

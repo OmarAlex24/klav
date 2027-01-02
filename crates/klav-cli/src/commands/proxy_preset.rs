@@ -651,7 +651,7 @@ mod tests {
         );
         for shared in klav_client::proxy_admin::PROXY_PRESETS {
             assert_eq!(
-                signed(&shared.spec(), item),
+                signed(&ProxyCredentialSpec::from_preset(&shared), item),
                 signed(&spec(&["--preset", shared.name]), item),
                 "{}",
                 shared.name

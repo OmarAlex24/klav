@@ -302,147 +302,29 @@ pub struct McpSpec {
     pub tools_deny: Vec<String>,
 }
 
-/// A provider's profile as a starting point (ADR 0036 §7): what `klav
-/// proxy grant --preset NAME` fills in before any flag, and what the apps'
-/// «Share a credential…» offers. It only fills a [`ProxyCredentialSpec`]:
-/// the grant signs the spec, so a profile made from a preset is the one
-/// the same explicit fields make.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProxyPreset {
-    /// Its name (`northflank`).
-    pub name: &'static str,
-    /// The profile it makes.
-    pub profile: &'static str,
-    /// Where calls go.
-    pub upstream: &'static str,
-    /// The header the value goes in.
-    pub header: &'static str,
-    /// Text before the value.
-    pub prefix: &'static str,
-    /// Methods that go through.
-    pub methods: &'static [&'static str],
-    /// Methods each call of which asks the person first.
-    pub ask_methods: &'static [&'static str],
-    /// Path prefixes (`/`: every path).
-    pub path_prefixes: &'static [&'static str],
-}
+/// The providers' presets, in the order the apps offer them.
+pub use klav_core::proxy_preset::{
+    ANTHROPIC_PRESET, GITHUB_GIT_PRESET, GITHUB_PRESET, MAPLE_PRESET, NORTHFLANK_PRESET,
+    OPENAI_PRESET, PROXY_PRESETS, ProxyPreset,
+};
 
-impl ProxyPreset {
-    /// The spec it makes on its own: the item's main secret, no rate.
+impl ProxyCredentialSpec {
+    /// The spec `preset` makes on its own: the item's main secret, no rate.
     #[must_use]
-    pub fn spec(&self) -> ProxyCredentialSpec {
+    pub fn from_preset(preset: &ProxyPreset) -> Self {
         let list = |l: &[&str]| l.iter().map(|m| (*m).to_owned()).collect();
-        ProxyCredentialSpec {
-            profile: self.profile.to_owned(),
-            upstream: self.upstream.to_owned(),
-            header: self.header.to_owned(),
-            prefix: self.prefix.to_owned(),
-            field: None,
-            methods: list(self.methods),
-            path_prefixes: list(self.path_prefixes),
-            ask: false,
-            ask_methods: list(self.ask_methods),
-            rate_per_minute: None,
-            mcp: None,
-            tunnel: None,
-            pg: None,
-            grant_to_issuers: Vec::new(),
-            bridge: None,
-            request_timeout_secs: None,
+        Self {
+            profile: preset.profile.to_owned(),
+            upstream: preset.upstream.to_owned(),
+            header: preset.header.to_owned(),
+            prefix: preset.prefix.to_owned(),
+            methods: list(preset.methods),
+            path_prefixes: list(preset.path_prefixes),
+            ask_methods: list(preset.ask_methods),
+            ..Self::default()
         }
     }
 }
-
-/// Northflank (ADR 0036 §7, Omar's decision of 2026-11-16): the API token
-/// in `Authorization: Bearer` to every path of `api.northflank.com`; `GET`,
-/// `POST` and `PATCH` go through and `DELETE` asks.
-pub const NORTHFLANK_PRESET: ProxyPreset = ProxyPreset {
-    name: "northflank",
-    profile: "northflank",
-    upstream: "https://api.northflank.com",
-    header: "authorization",
-    prefix: "Bearer ",
-    methods: &["GET", "POST", "PATCH"],
-    ask_methods: &["DELETE"],
-    path_prefixes: &["/"],
-};
-
-/// Maple's MCP server (ADR 0036 §7, Omar's decisions of 2026-11-19): the
-/// API key in `Authorization: Bearer` to the paths under `/mcp` of
-/// `api.maple.dev`; `POST`, `GET` and `DELETE` go through, none asks.
-pub const MAPLE_PRESET: ProxyPreset = ProxyPreset {
-    name: "maple",
-    profile: "maple",
-    upstream: "https://api.maple.dev",
-    header: "authorization",
-    prefix: "Bearer ",
-    methods: &["POST", "GET", "DELETE"],
-    ask_methods: &[],
-    path_prefixes: &["/mcp"],
-};
-
-/// Anthropic's API: the API key in `x-api-key` to the paths under `/v1`
-/// of `api.anthropic.com`; `POST` goes through and none asks.
-pub const ANTHROPIC_PRESET: ProxyPreset = ProxyPreset {
-    name: "anthropic",
-    profile: "anthropic",
-    upstream: "https://api.anthropic.com",
-    header: "x-api-key",
-    prefix: "",
-    methods: &["POST"],
-    ask_methods: &[],
-    path_prefixes: &["/v1"],
-};
-
-/// OpenAI's API: the API key in `Authorization: Bearer` to the paths under
-/// `/v1` of `api.openai.com`; `POST` and `GET` go through, none asks.
-pub const OPENAI_PRESET: ProxyPreset = ProxyPreset {
-    name: "openai",
-    profile: "openai",
-    upstream: "https://api.openai.com",
-    header: "authorization",
-    prefix: "Bearer ",
-    methods: &["POST", "GET"],
-    ask_methods: &[],
-    path_prefixes: &["/v1"],
-};
-
-/// GitHub's API: the token in `Authorization: Bearer` to every path of
-/// `api.github.com`; `GET`, `POST` and `PATCH` go through and `DELETE`
-/// asks, the four methods one credential may carry.
-pub const GITHUB_PRESET: ProxyPreset = ProxyPreset {
-    name: "github",
-    profile: "github",
-    upstream: "https://api.github.com",
-    header: "authorization",
-    prefix: "Bearer ",
-    methods: &["GET", "POST", "PATCH"],
-    ask_methods: &["DELETE"],
-    path_prefixes: &["/"],
-};
-
-/// Git over HTTPS on GitHub. Both fetch and push use `POST`, so the
-/// token's permissions determine which repositories a sandbox can write to.
-pub const GITHUB_GIT_PRESET: ProxyPreset = ProxyPreset {
-    name: "github-git",
-    profile: "github-git",
-    upstream: "https://github.com",
-    header: "authorization",
-    prefix: "Bearer ",
-    methods: &["GET", "POST"],
-    ask_methods: &[],
-    path_prefixes: &["/"],
-};
-
-/// The presets, in the order the apps offer them.
-pub const PROXY_PRESETS: [ProxyPreset; 6] = [
-    NORTHFLANK_PRESET,
-    MAPLE_PRESET,
-    ANTHROPIC_PRESET,
-    OPENAI_PRESET,
-    GITHUB_PRESET,
-    GITHUB_GIT_PRESET,
-];
 
 /// What a device or a proxy older than the MCP gateway does once the
 /// account turns it on or the proxy holds its first MCP profile (ADR 0049
@@ -625,6 +507,10 @@ pub struct ProxyIssuerView {
     /// field. The proxy's grant does not carry it; the issuer's does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Its sandboxes may ask the person for credentials (ADR 0053 Q3).
+    /// Absent from an older `klavd`: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret_requests: bool,
 }
 
 /// What `klav proxy grant` or `revoke` will sign, shown before presence.
@@ -788,6 +674,41 @@ impl PreparedProxyChange {
         })
     }
 
+    /// Refuses a grant that is no longer the one the person was shown,
+    /// before presence: the proxy's grant changed (`base_version`), the item
+    /// was found again and is another one (`item`, its title can change), a
+    /// pending proxy's key is not the one whose words they read (`words`:
+    /// Touch ID shows them again, the master password does not), or older
+    /// devices would break and nobody said they are updated.
+    pub fn check_shown(
+        &self,
+        base_version: u64,
+        item: Option<ItemId>,
+        words: Option<&str>,
+        every_device_updated: bool,
+    ) -> ClientResult<()> {
+        let view = &self.view;
+        if view.base_version != base_version {
+            return Err(ClientError::Invalid(format!(
+                "the grant of the proxy {:?} changed since it was shown (version {}); run it again",
+                view.agent, view.base_version
+            )));
+        }
+        if item.is_some_and(|shown| shown != view.item_id) {
+            return Err(ClientError::Invalid(format!(
+                "it now names another item than the one shown ({:?}); nothing granted. Run it again",
+                view.title
+            )));
+        }
+        if view.first && words != Some(view.pairing_code.as_str()) {
+            return Err(ClientError::Security(format!(
+                "the key of the proxy {:?} is not the one whose words were shown; nothing granted. Run it again and compare the words",
+                view.agent
+            )));
+        }
+        self.require_updated_devices(every_device_updated)
+    }
+
     /// Refuses the account's first per-item grant unless the person said
     /// every device runs a Klav that knows them.
     pub fn require_updated_devices(&self, every_device_updated: bool) -> ClientResult<()> {
@@ -819,6 +740,20 @@ impl PreparedProxyChange {
         }
         Ok(())
     }
+}
+
+/// A profile the proxy already has, given to more of its issuers
+/// ([`Unlocked::prepare_profile_issuers`]), ready to sign.
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedProfileIssuers {
+    proxy: AgentId,
+    public: klav_core::crypto::identity::PublicIdentity,
+    /// The proxy's grant to sign; none when they all had it.
+    next: Option<GrantPayload>,
+    /// The issuers asked for, by name.
+    pub(crate) names: Vec<String>,
+    /// What the person should know first (a paused or unaddressed issuer).
+    pub(crate) warnings: Vec<String>,
 }
 
 /// `klav proxy use`, checked: the setting to write and the proxy's name.
@@ -1707,7 +1642,7 @@ impl Unlocked {
             .filter(|id| self.cache.revocations.contains_key(id))
             .collect();
         let adding = add_profile_to_issuers(
-            &mut request,
+            &mut request.issuers,
             &IssuersAsked {
                 wanted: &spec.grant_to_issuers,
                 proxy: grant.id,
@@ -2101,6 +2036,75 @@ impl Unlocked {
             Some(view.base_version),
         )
         .await
+    }
+
+    /// Checks giving `profile`, which the proxy `grant` already has, to more
+    /// of its issuers (ADR 0068 §8): their lists of profiles are the only
+    /// thing that changes. The profile, its item, its rules and every limit
+    /// stay as signed, so this can't re-point anything (T300).
+    pub(crate) async fn prepare_profile_issuers(
+        &mut self,
+        grant: &ProxyGrant,
+        profile: &str,
+        wanted: &[AgentId],
+    ) -> ClientResult<PreparedProfileIssuers> {
+        let Some(payload) = grant.payload.clone() else {
+            return Err(ClientError::Invalid(format!(
+                "the proxy {:?} holds no credentials yet",
+                grant.name
+            )));
+        };
+        if !payload.profiles.iter().any(|p| p.name == profile) {
+            return Err(ClientError::NotFound(format!(
+                "profile {profile:?} on the proxy {:?}",
+                grant.name
+            )));
+        }
+        let agents = self.agents().await?;
+        let revoked: Vec<AgentId> = wanted
+            .iter()
+            .copied()
+            .filter(|id| self.cache.revocations.contains_key(id))
+            .collect();
+        let before = payload.issuers.clone();
+        let mut next = payload;
+        let mut warnings = Vec::new();
+        let adding = add_profile_to_issuers(
+            &mut next.issuers,
+            &IssuersAsked {
+                wanted,
+                proxy: grant.id,
+                before: &before,
+                agents: &agents,
+                revoked: &revoked,
+            },
+            profile,
+            &mut [],
+            &mut warnings,
+        )?;
+        Ok(PreparedProfileIssuers {
+            proxy: grant.id,
+            public: grant.public.clone(),
+            next: (!adding.is_empty()).then_some(next),
+            names: agent_names(wanted, &agents),
+            warnings,
+        })
+    }
+
+    /// Signs a change checked by [`Self::prepare_profile_issuers`]; nothing
+    /// when every issuer had the profile already.
+    pub(crate) async fn commit_profile_issuers(
+        &mut self,
+        prepared: PreparedProfileIssuers,
+    ) -> ClientResult<()> {
+        let Some(next) = prepared.next else {
+            return Ok(());
+        };
+        let recipient = self
+            .agent_recipient(prepared.proxy, &prepared.public)
+            .await?;
+        self.reissue_grant(prepared.proxy, &recipient, next).await?;
+        Ok(())
     }
 
     /// The title, `Vault/Project` and site of `item`, empty if this device
@@ -3368,8 +3372,9 @@ struct IssuersAsked<'a> {
     revoked: &'a [AgentId],
 }
 
-/// Gives `profile` to the issuers `asked` wants, in the request a grant
-/// signs (ADR 0036 §4): `klav proxy grant` with `grant_to_issuers`. At
+/// Gives `profile` to the issuers `asked` wants, among the `issuers` a
+/// grant signs (ADR 0036 §4): `klav proxy grant` with `grant_to_issuers`,
+/// and a request answered with a profile the proxy has (ADR 0068 §8). At
 /// most [`MAX_GRANT_TO_ISSUERS`], so `klavd`'s confirmation names each.
 /// Each must be an issuer of the proxy's signed grant that the server
 /// lists as active and this device never revoked; nothing here makes an
@@ -3382,7 +3387,7 @@ struct IssuersAsked<'a> {
 /// with this one, and no longer stops being an issuer. Returns the issuers
 /// that gain it, in the order asked.
 fn add_profile_to_issuers(
-    request: &mut ItemGrantRequest,
+    issuers: &mut Vec<klav_proto::agent::SandboxIssuer>,
     asked: &IssuersAsked<'_>,
     profile: &str,
     losses: &mut [IssuerLoss],
@@ -3432,7 +3437,7 @@ fn add_profile_to_issuers(
                 )));
             }
         };
-        match request.issuers.iter_mut().find(|i| i.agent_id == id) {
+        match issuers.iter_mut().find(|i| i.agent_id == id) {
             Some(held) if held.profiles.iter().any(|p| p == profile) => continue,
             Some(held) => {
                 if held.profiles.len() >= MAX_ISSUER_PROFILES {
@@ -3445,7 +3450,7 @@ fn add_profile_to_issuers(
             None => {
                 let mut back = signed.clone();
                 back.profiles = vec![profile.to_owned()];
-                request.issuers.push(back);
+                issuers.push(back);
                 for loss in losses.iter_mut().filter(|l| l.0 == id) {
                     loss.2 = false;
                 }
@@ -3464,7 +3469,7 @@ fn add_profile_to_issuers(
         }
     }
     // In the signed grant's order: one that came back takes its place.
-    request.issuers.sort_by_key(|i| {
+    issuers.sort_by_key(|i| {
         asked
             .before
             .iter()
@@ -3549,6 +3554,7 @@ fn issuer_views(
                 max_ttl_secs: i.max_ttl_secs,
                 max_live: i.max_live,
                 url: listed.and_then(|a| issuer_url(a, proxy_id)),
+                secret_requests: i.secret_requests,
             }
         })
         .collect()
@@ -3567,7 +3573,7 @@ fn issuer_url(issuer: &crate::agents::AgentView, proxy_id: AgentId) -> Option<St
         .map(|p| p.url.clone())
 }
 
-fn credential_view(
+pub(crate) fn credential_view(
     item: ItemId,
     title: String,
     profiles: &[ProxyProfile],
@@ -3754,7 +3760,13 @@ mod tests {
             agents,
             revoked,
         };
-        let adding = add_profile_to_issuers(request, &asked, "zenith", losses, &mut warnings);
+        let adding = add_profile_to_issuers(
+            &mut request.issuers,
+            &asked,
+            "zenith",
+            losses,
+            &mut warnings,
+        );
         (adding, warnings)
     }
 
@@ -4118,7 +4130,7 @@ mod tests {
         );
         for preset in PROXY_PRESETS {
             let item = ItemId::generate();
-            let spec = preset.spec();
+            let spec = ProxyCredentialSpec::from_preset(&preset);
             let (profile, rules) = credential_profile(item, &spec)
                 .unwrap_or_else(|err| panic!("{}: {err}", preset.name));
             assert_eq!(profile.name, preset.profile);
@@ -4127,12 +4139,12 @@ mod tests {
             assert_eq!(profile.prefix, preset.prefix);
             assert!(!rules.is_empty(), "{}", preset.name);
         }
-        let github = GITHUB_PRESET.spec();
+        let github = ProxyCredentialSpec::from_preset(&GITHUB_PRESET);
         assert_eq!(
             github.methods.len() + github.ask_methods.len(),
             MAX_GRANT_METHODS
         );
-        let git = GITHUB_GIT_PRESET.spec();
+        let git = ProxyCredentialSpec::from_preset(&GITHUB_GIT_PRESET);
         assert_eq!(git.upstream, "https://github.com");
         assert_eq!(git.methods, ["GET", "POST"]);
         assert!(!git.ask && git.ask_methods.is_empty());

@@ -1629,7 +1629,7 @@ impl DaemonEngine {
     ) -> KlavResult<SecretRequestFulfillOutput> {
         let res: FulfillSecretResult = self.call(Request::FulfillSecretRequest {
             request: id,
-            input: fulfill_secret_request_input(input),
+            input: fulfill_secret_request_input(input)?,
             password: password.map(SecretText::new),
         })?;
         Ok(fulfill_secret_request_output(res))

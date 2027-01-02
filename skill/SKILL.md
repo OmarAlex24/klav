@@ -2,7 +2,7 @@
 name: klav
 description: Use the person's Klav vault to log in to sites, run commands with API keys and write config files without ever seeing the secrets. Use whenever a task needs a password, API key, token, TOTP code, card or a `.env`/key file, needs credentials in a sandbox, VM, container or CI runner, or mentions Klav, `klav://` references, `klav.toml`, `klav sandbox` or `klav-forward`.
 metadata:
-  klav-skill-version: "0.3.10"
+  klav-skill-version: "0.3.11"
 ---
 
 # Klav: secrets you use without seeing
@@ -114,13 +114,11 @@ paste one. Klav's credential proxy adds the token to each call instead.
   machine that is not the person's, start a sandbox with Klav.
 - **Same vault item, granted to the proxy.** Sandbox credentials are
   regular items in the person's vault, not a separate store. If a sandbox
-  needs a missing credential and you run outside it, call `request_secret`
-  with a `proxy_proposal` so the person can save the item and optionally
-  grant it to `klav-proxy` on one card (and remind them of `klav proxy
-  issuer add …` if your issuer does not hold that profile yet). An agent
-  inside the sandbox asks itself, with the `klav-sandbox` tools below. If the item already exists without a
-  proxy profile, tell the person to run `klav proxy grant …` and
-  `klav proxy issuer add …`. Write tools meant for a sandbox so their API
+  needs a service and you run outside it, call `request_proxy_access` with
+  its preset or base URL and say which sandboxes need it: on one card the
+  person picks who gets it and answers with a credential they already have
+  or a new one. An agent inside the sandbox asks itself, with the
+  `klav-sandbox` tools below. Write tools meant for a sandbox so their API
   base URL can point at `klav-forward`, rather than reading a key file or
   raw token inside the sandbox.
 - **Start one** with `klav sandbox start --label <purpose> --profile
@@ -154,12 +152,16 @@ paste one. Klav's credential proxy adds the token to each call instead.
   Postgres URLs and the client lines of each remote MCP server. Without
   those tools, `klav-forward env` gives the local URLs. A sandbox sees only
   its own profiles and cannot search or read the vault.
-- **A missing or expired key, from inside a sandbox:** call
-  `request_secret` on `klav-sandbox`, never ask in chat. For a new API key,
-  add a `proxy_proposal` (a base-URL profile); to replace an expired one,
-  use mode `update` with the name of this sandbox's profile. It never
-  takes a value, a vault, a project or an item. The person types the value
-  on their own device, and may add the new profile to this sandbox at once.
+- **A service you can't reach, from inside a sandbox:** call
+  `request_proxy_access` on `klav-sandbox` with its preset (`github`,
+  `northflank`…) or base URL, never ask in chat. The person may already
+  have the credential and answer with one tap. You are never told what
+  they have: ask for the service, with the fewest methods and paths you
+  need, and use the profile name in the answer.
+- **An expired key, from inside a sandbox:** call `request_secret` with
+  mode `update` and the name of this sandbox's profile. Neither tool takes
+  a value, a vault, a project or an item. The person answers on their own
+  device, and may add a profile to this sandbox at once.
   While it answers `pending`, tell the person, run its `wait_command`
   (`klav-forward secret-request wait …`) in the background, and call
   `get_secret_request` when it exits 0. Once it says `attached`, call the

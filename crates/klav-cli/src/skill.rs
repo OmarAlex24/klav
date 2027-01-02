@@ -150,6 +150,10 @@ const PUBLISHED: &[(&str, &str)] = &[
         "0.3.10",
         "7f22466587cfb40939bd637b306bae5273d62a3f99da2691ee6ec022c71b55b1",
     ),
+    (
+        "0.3.11",
+        "22805e67164e6e7c6cbdf6ed760936097c06e957f9ffb8e56fdad5641d61f81d",
+    ),
 ];
 
 /// Every skill Klav published as `name: klav-migrate`, oldest first.
@@ -519,6 +523,9 @@ mod tests {
             // The tool of `klav-forward mcp` (ADR 0053 §4), not of `klav
             // mcp`: that crate checks it against its own list.
             "sandbox_info",
+            // Presets `request_proxy_access` takes (ADR 0068 §8).
+            "github",
+            "northflank",
             // A mode and the fields of `klav-sandbox`'s answers (ADR 0053
             // §4, layer 8).
             "update",

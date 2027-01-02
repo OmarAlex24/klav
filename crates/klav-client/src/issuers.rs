@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::AgentView;
 use crate::error::{ClientError, ClientResult};
-use crate::proxy_admin::PairingCheck;
+use crate::proxy_admin::{PairingCheck, ProxyGrant};
 use crate::session::Unlocked;
 
 /// What devices too old for sandbox issuers lose once the account signs
@@ -155,6 +155,21 @@ pub struct PreparedIssuerChange {
     proxy_next: Option<GrantPayload>,
 }
 
+/// What a sheet showed of an issuer change, sent back to sign it.
+#[derive(Debug, Clone, Copy)]
+pub struct IssuerShown<'a> {
+    /// [`IssuerChangeView::issuer_id`].
+    pub issuer: AgentId,
+    /// [`IssuerChangeView::proxy_id`].
+    pub proxy: AgentId,
+    /// [`IssuerChangeView::proxy_base_version`].
+    pub proxy_base_version: u64,
+    /// [`IssuerChangeView::issuer_base_version`].
+    pub issuer_base_version: u64,
+    /// A pending issuer's words, as the person compared them.
+    pub words: Option<&'a str>,
+}
+
 /// The issuer's new grant: a change of the one it has, or its first.
 enum IssuerNext {
     Change(Box<GrantPayload>),
@@ -169,6 +184,39 @@ impl PreparedIssuerChange {
     #[must_use]
     pub fn view(&self) -> &IssuerChangeView {
         &self.view
+    }
+
+    /// Refuses a change that is no longer the one the person was shown,
+    /// before presence: either grant's version, the issuer, the proxy or a
+    /// pending issuer's words changed, or older devices would break and
+    /// nobody said they are updated.
+    pub fn check_shown(
+        &self,
+        shown: &IssuerShown<'_>,
+        every_device_updated: bool,
+    ) -> ClientResult<()> {
+        let view = &self.view;
+        if view.proxy_base_version != shown.proxy_base_version
+            || view.issuer_base_version != shown.issuer_base_version
+        {
+            return Err(ClientError::Invalid(format!(
+                "the grant of {:?} or of the proxy {:?} changed since it was shown; run it again",
+                view.issuer, view.proxy
+            )));
+        }
+        if view.issuer_id != shown.issuer || view.proxy_id != shown.proxy {
+            return Err(ClientError::Invalid(format!(
+                "{:?} or the account's proxy is another agent than the one shown; nothing signed. Run it again",
+                view.issuer
+            )));
+        }
+        if view.pending && shown.words != Some(view.pairing_code.as_str()) {
+            return Err(ClientError::Security(format!(
+                "the key of agent {:?} is not the one whose words were shown; nothing signed. Run it again and compare the words",
+                view.issuer
+            )));
+        }
+        self.require_updated_devices(every_device_updated)
     }
 
     /// Refuses a change older builds cannot read (the account's first
@@ -508,15 +556,73 @@ impl Unlocked {
         agent: &str,
         on: bool,
     ) -> ClientResult<PreparedIssuerChange> {
+        let listed = self.listed_issuer(agent).await?;
+        if listed.entry.secret_requests == on {
+            return Err(ClientError::Invalid(format!(
+                "the sandboxes of {:?} {} already",
+                listed.issuer.name,
+                if on {
+                    "may ask for secrets"
+                } else {
+                    "can't ask for secrets"
+                }
+            )));
+        }
+        let mut warnings = Vec::new();
+        let (turns_on, first) = if on {
+            self.sandbox_requests_switch(&listed.payload, &mut warnings)
+                .await?
+        } else {
+            (false, false)
+        };
+        let mut prepared = listed.change(|entry| entry.secret_requests = on)?;
+        prepared.view.warnings = warnings;
+        prepared.view.secret_requests_changes = true;
+        prepared.view.turns_sandbox_secret_requests_on = turns_on;
+        prepared.view.sandbox_secret_requests_first = first;
+        Ok(prepared)
+    }
+
+    /// Checks replacing the profiles an issuer's sandboxes may use (ADR 0068
+    /// §9): what the iPhone's «Allowed profiles» signs. Only the proxy's
+    /// grant changes, and in it only that list: the issuer's limits, its
+    /// opt-in and its own grant, with the address its sandboxes use, stay as
+    /// signed, so nobody has to type them again to add one.
+    pub async fn prepare_issuer_profiles(
+        &mut self,
+        agent: &str,
+        profiles: &[String],
+    ) -> ClientResult<PreparedIssuerChange> {
+        let listed = self.listed_issuer(agent).await?;
+        if listed.issuer.status != AgentStatus::Active
+            || self.cache.revocations.contains_key(&listed.issuer.id)
+        {
+            return Err(ClientError::Invalid(format!(
+                "agent {:?} is not active: its profiles can't change, only be taken away with the issuer",
+                listed.issuer.name
+            )));
+        }
+        let wanted = self.issuer_profiles(&listed.payload, profiles)?;
+        if wanted == listed.entry.profiles {
+            return Err(ClientError::Invalid(format!(
+                "the sandboxes of {:?} have these profiles already",
+                listed.issuer.name
+            )));
+        }
+        listed.change(|entry| entry.profiles = wanted)
+    }
+
+    /// The issuer `agent` as the account's proxy lists it.
+    async fn listed_issuer(&mut self, agent: &str) -> ClientResult<ListedIssuer> {
         let proxy = self.current_proxy().await?;
-        let Some(proxy_payload) = proxy.payload.clone() else {
+        let Some(payload) = proxy.payload.clone() else {
             return Err(ClientError::Invalid(format!(
                 "the proxy {:?} holds no credentials yet",
                 proxy.name
             )));
         };
         let issuer = self.agent(agent).await?;
-        let Some(entry) = proxy_payload
+        let Some(entry) = payload
             .issuers
             .iter()
             .find(|i| i.agent_id == issuer.id)
@@ -527,78 +633,11 @@ impl Unlocked {
                 issuer.name, proxy.name
             )));
         };
-        if entry.secret_requests == on {
-            return Err(ClientError::Invalid(format!(
-                "the sandboxes of {:?} {} already",
-                issuer.name,
-                if on {
-                    "may ask for secrets"
-                } else {
-                    "can't ask for secrets"
-                }
-            )));
-        }
-        let issuer_public =
-            PublicIdentity::decode(entry.public_identity.as_bytes()).map_err(|e| {
-                ClientError::newer_or(&e, || {
-                    ClientError::Corrupt("issuer identity in the proxy's grant".into())
-                })
-            })?;
-        let mut warnings = Vec::new();
-        let (turns_on, first) = if on {
-            self.sandbox_requests_switch(&proxy_payload, &mut warnings)
-                .await?
-        } else {
-            (false, false)
-        };
-        let mut proxy_next = proxy_payload.clone();
-        for i in &mut proxy_next.issuers {
-            if i.agent_id == issuer.id {
-                i.secret_requests = on;
-            }
-        }
-        let url = self
-            .agent(&issuer.id.to_string())
-            .await
-            .ok()
-            .and_then(|a| a.grant)
-            .and_then(|g| g.sandbox)
-            .and_then(|s| s.proxy)
-            .map(|p| p.url)
-            .unwrap_or_default();
-        let view = IssuerChangeView {
-            issuer_id: issuer.id,
-            issuer: issuer.name.clone(),
-            pending: false,
-            pairing_code: pairing_code(&issuer_public),
-            proxy_id: proxy.id,
-            proxy: proxy.name.clone(),
-            remove: false,
-            url,
-            profiles: entry.profiles.clone(),
-            max_ttl_secs: entry.max_ttl_secs,
-            max_live: entry.max_live,
-            inject_allowed: false,
-            inject_ask: false,
-            first_on_account: false,
-            proxy_base_version: proxy_payload.version,
-            issuer_base_version: 0,
-            issuer_changes: false,
-            proxy_changes: true,
-            warnings,
-            secret_requests: on,
-            secret_requests_changes: true,
-            turns_sandbox_secret_requests_on: turns_on,
-            sandbox_secret_requests_first: first,
-            live_limit_first: false,
-        };
-        Ok(PreparedIssuerChange {
-            view,
-            issuer_public,
-            issuer_current: None,
-            issuer_next: None,
-            proxy_public: proxy.public,
-            proxy_next: Some(proxy_next),
+        Ok(ListedIssuer {
+            proxy,
+            payload,
+            issuer,
+            entry,
         })
     }
 
@@ -999,6 +1038,82 @@ impl Unlocked {
                 .await
             }
         }
+    }
+}
+
+/// An issuer of the account's proxy, with the grant that lists it.
+struct ListedIssuer {
+    proxy: ProxyGrant,
+    /// The proxy's grant.
+    payload: GrantPayload,
+    issuer: AgentView,
+    /// Its entry in `payload`.
+    entry: SandboxIssuer,
+}
+
+impl ListedIssuer {
+    /// The proxy's grant with only this issuer's entry changed by `edit`.
+    fn change(self, edit: impl FnOnce(&mut SandboxIssuer)) -> ClientResult<PreparedIssuerChange> {
+        let Self {
+            proxy,
+            payload,
+            issuer,
+            mut entry,
+        } = self;
+        let issuer_public =
+            PublicIdentity::decode(entry.public_identity.as_bytes()).map_err(|e| {
+                ClientError::newer_or(&e, || {
+                    ClientError::Corrupt("issuer identity in the proxy's grant".into())
+                })
+            })?;
+        edit(&mut entry);
+        let url = issuer
+            .grant
+            .as_ref()
+            .and_then(|g| g.sandbox.as_ref())
+            .and_then(|s| s.proxy.as_ref())
+            .map(|p| p.url.clone())
+            .unwrap_or_default();
+        let view = IssuerChangeView {
+            issuer_id: issuer.id,
+            issuer: issuer.name,
+            pending: false,
+            pairing_code: pairing_code(&issuer_public),
+            proxy_id: proxy.id,
+            proxy: proxy.name,
+            remove: false,
+            url,
+            profiles: entry.profiles.clone(),
+            max_ttl_secs: entry.max_ttl_secs,
+            max_live: entry.max_live,
+            inject_allowed: false,
+            inject_ask: false,
+            first_on_account: false,
+            proxy_base_version: payload.version,
+            issuer_base_version: 0,
+            issuer_changes: false,
+            proxy_changes: true,
+            warnings: Vec::new(),
+            secret_requests: entry.secret_requests,
+            secret_requests_changes: false,
+            turns_sandbox_secret_requests_on: false,
+            sandbox_secret_requests_first: false,
+            live_limit_first: false,
+        };
+        let mut next = payload;
+        for listed in &mut next.issuers {
+            if listed.agent_id == entry.agent_id {
+                listed.clone_from(&entry);
+            }
+        }
+        Ok(PreparedIssuerChange {
+            view,
+            issuer_public,
+            issuer_current: None,
+            issuer_next: None,
+            proxy_public: proxy.public,
+            proxy_next: Some(next),
+        })
     }
 }
 

@@ -117,6 +117,7 @@ A registered agent works through `klav agent …` (see [Use secrets without seei
 | `reveal` | A value into the agent's context | `reveal` |
 | `create_item`, `update_item`, `delete_item` | Change items; `create_item` can generate a password the agent never sees, and make a temporary item with `ttl` or `expires_at_ms` | `create`, `update`, `delete` |
 | `request_secret`, `get_secret_request` | Ask you to save a missing secret or update a field in a hidden prompt on your device | — |
+| `request_proxy_access` | Ask you to let cloud sandboxes call an API through your credential proxy; you choose which ones, and may answer with a credential you already have | — |
 | `request_access` | Ask you for a permission on an item instead of failing | — |
 | `request_permissions`, `get_permission_request` | Ask you for [more than its grant gives it](/agents/approvals-and-tasks/#when-an-agent-needs-more-access): a project, a permission, sites, any hour or more time | — |
 | `request_task`, `get_task`, `list_tasks`, `end_task` | [Tasks](/agents/approvals-and-tasks/#tasks): one approval for a job | — |

@@ -1459,6 +1459,121 @@ pub struct SecretRequestItem {
     /// `proposal_error`, which is what an older app shows.
     #[uniffi(default = None)]
     pub permissions: Option<crate::PermissionRequestInfo>,
+    /// The version of the proxy's grant this card comes from, when the
+    /// account's proxy can serve the proposal; sent back in
+    /// `SecretRequestFulfillInput.proxy_base_version`, which an answer with
+    /// something the person has requires (ADR 0068 §8).
+    #[uniffi(default = None)]
+    pub proxy_base_version: Option<u64>,
+    /// Profiles the proxy already has for the host the request names: one
+    /// tap, nothing to type.
+    #[uniffi(default = [])]
+    pub existing_profiles: Vec<ExistingProxyProfileItem>,
+    /// The person's items saved for that host and not on the proxy yet.
+    /// Suggestions: the card may offer a picker with the rest.
+    #[uniffi(default = [])]
+    pub existing_items: Vec<ExistingVaultItem>,
+    /// On a local agent's request: the sandbox issuers the person may give
+    /// the profile to, the one that asks first.
+    #[uniffi(default = [])]
+    pub proxy_issuers: Vec<ProxyIssuerChoiceItem>,
+}
+
+/// A profile of the proxy that could answer a request (ADR 0068 §8).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExistingProxyProfileItem {
+    /// Its name; sent back in `existing_profile`.
+    pub name: String,
+    /// The item whose value it uses, and its title in this vault.
+    pub item_id: String,
+    pub title: String,
+    /// Where it goes.
+    pub upstream: String,
+    /// What it lets through without asking, what asks first, and where:
+    /// the profile's own rules, whatever the request asked for.
+    pub allowed_methods: Vec<String>,
+    pub ask_methods: Vec<String>,
+    pub path_prefixes: Vec<String>,
+    /// The sandbox that asked can get it now (`attach_sandbox`).
+    pub attachable: bool,
+    /// Its issuer can get it for its next sandboxes (`future_sandboxes`).
+    pub future_available: bool,
+    /// That issuer has it already.
+    pub issuer_has: bool,
+}
+
+/// An item of the person's that could answer a request (ADR 0068 §8). Its
+/// value never crosses.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExistingVaultItem {
+    /// Its ID; sent back in `existing_item_id`.
+    pub item_id: String,
+    pub title: String,
+    /// `Vault/Project`.
+    pub place: String,
+    /// `api_key` or `login`.
+    pub kind: String,
+}
+
+/// A sandbox issuer a local agent's request can reach (ADR 0068 §8).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProxyIssuerChoiceItem {
+    /// Its agent ID; sent back in `grant_to_issuers`. Two issuers may share
+    /// a name, so the card shows the start of it too.
+    pub agent_id: String,
+    pub name: String,
+    /// It is the agent that asks.
+    pub asking: bool,
+    /// It has room for one more profile.
+    pub room: bool,
+    /// The profiles its sandboxes may use today.
+    pub profiles: Vec<String>,
+}
+
+/// How the item, or the request, stands to the host the value goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SiteCheckInfo {
+    /// It is for that host.
+    Matches,
+    /// The item has no site saved: nothing to compare.
+    Unknown,
+    /// It is for somewhere else: the person must accept it
+    /// (`accept_other_site`).
+    Other,
+}
+
+/// What an answer with something the person has signs (ADR 0068 §8), to show
+/// before Face ID. No secret.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProxyAccessPreview {
+    /// The account's credential proxy.
+    pub proxy: String,
+    /// The item whose value is used, and its `Vault/Project`.
+    pub title: String,
+    pub place: String,
+    /// Where the value goes, and whether the item is for it.
+    pub upstream: String,
+    pub site: SiteCheckInfo,
+    /// The profile's name, and whether the proxy had it (it doesn't change).
+    pub profile: String,
+    pub existing: bool,
+    /// What the profile lets through once signed.
+    pub allowed_methods: Vec<String>,
+    pub ask_methods: Vec<String>,
+    pub path_prefixes: Vec<String>,
+    /// The sandbox that gets it now, by its label in the verified log.
+    pub sandbox: Option<String>,
+    /// The issuers whose next sandboxes get it.
+    pub issuers: Vec<String>,
+    /// The grant version this is built on; sent back.
+    pub base_version: u64,
+    /// The proxy has no grant yet: compare these words, and send them back.
+    pub first: bool,
+    pub pairing_words: String,
+    /// The person must say every device is updated.
+    pub needs_every_device_updated: bool,
+    /// In English, from `klav-client`.
+    pub warnings: Vec<String>,
 }
 
 /// Values the person enters to fulfill a pending secret request (ADR 0046).
@@ -1467,7 +1582,8 @@ pub struct SecretRequestItem {
 pub struct SecretRequestFulfillInput {
     /// `proposal_digest` (hex) of the card the person reviewed.
     pub digest: String,
-    /// Secret value entered in the hidden input (never logged).
+    /// Secret value entered in the hidden input (never logged). Empty with
+    /// `existing_item_id` or `existing_profile`.
     pub secret: String,
     /// Destination vault name or ID (`create` mode).
     pub vault: Option<String>,
@@ -1505,10 +1621,30 @@ pub struct SecretRequestFulfillInput {
     #[uniffi(default = false)]
     pub attach_sandbox: bool,
     /// "Also for its future sandboxes" (ADR 0068 §4): only with
-    /// `attach_sandbox`, only when the card's `future_available`. Unchecked
-    /// by default.
+    /// `attach_sandbox`, only when the card's `future_available`; or with
+    /// `existing_profile`, by that profile's own `future_available`.
+    /// Unchecked by default.
     #[uniffi(default = false)]
     pub future_sandboxes: bool,
+    /// Answer with this item of the vault instead of a typed value (ADR 0068
+    /// §8): the proxy gets it under the proposed profile. `field` names the
+    /// one that holds the value (default: its main secret). With
+    /// `grant_proxy` and `proxy_base_version`.
+    #[uniffi(default = None)]
+    pub existing_item_id: Option<String>,
+    /// Answer with this profile the proxy has, which doesn't change: for the
+    /// sandbox that asked (`attach_sandbox`), its issuer's next ones
+    /// (`future_sandboxes`) or both. With `grant_proxy` and
+    /// `proxy_base_version`.
+    #[uniffi(default = None)]
+    pub existing_profile: Option<String>,
+    /// The person saw that it is for another host and wants it anyway.
+    #[uniffi(default = false)]
+    pub accept_other_site: bool,
+    /// On a local agent's request with `grant_proxy`: the issuers (IDs of
+    /// `proxy_issuers`) whose sandboxes get the profile.
+    #[uniffi(default = [])]
+    pub grant_to_issuers: Vec<String>,
 }
 
 /// Result of fulfilling a secret request (ADR 0046). Carries no secret values.
@@ -1516,7 +1652,7 @@ pub struct SecretRequestFulfillInput {
 pub struct SecretRequestFulfillOutput {
     /// Updated card with the signed decision.
     pub card: SecretRequestItem,
-    /// Created or updated vault item summary.
+    /// Created, updated or used vault item summary.
     pub item: ItemInfo,
     /// Whether the saved item is inside the asking agent's grant (T236).
     pub in_grant: bool,
@@ -1529,6 +1665,10 @@ pub struct SecretRequestFulfillOutput {
     /// The issuer that gained the profile for its future sandboxes, if any.
     #[uniffi(default = None)]
     pub future_issuer: Option<String>,
+    /// On a local agent's request: the issuers whose sandboxes may use the
+    /// profile from now on.
+    #[uniffi(default = [])]
+    pub issuers: Vec<String>,
 }
 
 #[cfg(test)]

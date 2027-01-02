@@ -260,6 +260,65 @@ async fn a_raise_sends_only_the_proposal_and_answers_pending_with_its_wait_comma
     );
 }
 
+/// ADR 0068 §8: asking for a service is an ordinary request on the wire, so
+/// a proxy, a server and an app that don't know it still take it.
+#[tokio::test]
+async fn asking_for_a_service_sends_an_ordinary_request_for_it() {
+    let id = request_id();
+    let fwd = stand_in(vec![(ROUTE, vec![raised(&id)])]).await;
+    let dir = state_dir(fwd.port);
+    let args = json!({
+        "reason": " Open a pull request ", "preset": "github",
+        "future_sandboxes": true, "wait_seconds": 0
+    });
+    let (out, is_error) = call(dir.path(), REQUEST_PROXY_ACCESS, args).await;
+    assert!(!is_error, "{out}");
+    assert_eq!(out["status"], "pending");
+    let seen = fwd.seen();
+    let (_, body) = seen[0].split_once("\r\n\r\n").expect("head");
+    assert_eq!(
+        serde_json::from_str::<Value>(body).expect("json body"),
+        json!({
+            "reason": format!("Open a pull request {FUTURE_SANDBOXES_ASK}"),
+            "proposal": {
+                "mode": "create", "kind": "api_key", "field": "api_key",
+                "title": "api.github.com",
+                "proxy_proposal": {
+                    "preset": "github", "profile": "github",
+                    "upstream": "https://api.github.com",
+                    "header": "authorization", "prefix": "Bearer ",
+                    "methods": ["GET", "POST", "PATCH"], "ask_methods": ["DELETE"],
+                    "path_prefixes": ["/"]
+                }
+            }
+        })
+    );
+}
+
+/// What a sandbox can't say never leaves it, and isn't echoed.
+#[test]
+fn an_access_request_names_a_service_and_nothing_of_the_vault() {
+    let value = "ghp_0123456789abcdef";
+    for bad in [
+        json!({ "reason": "r" }),
+        json!({ "reason": "r", "preset": "github", "upstream": "https://api.example.com" }),
+        json!({ "reason": "r", "preset": value }),
+        json!({ "reason": "r", "preset": "github", "item": value }),
+        json!({ "reason": "r", "preset": "github", "token": value }),
+        json!({ "reason": "r", "preset": "github", "vault": "Personal" }),
+        json!({ "reason": "r", "preset": "github", "future_sandboxes": "yes" }),
+        json!({ "reason": "r", "upstream": format!("http://{value}.example.com") }),
+        json!({ "reason": "r", "preset": "github", "methods": "GET" }),
+    ] {
+        let refused = access_args(&bad).expect_err("refused").json().to_string();
+        assert!(refused.contains("klav_forward_bad_arguments"), "{refused}");
+        assert!(!refused.contains(value), "{refused}");
+    }
+    // Without a reason, the request itself is refused, as any other.
+    let none = access_args(&json!({ "preset": "github", "future_sandboxes": true })).expect("args");
+    assert!(request_body(&none).is_err());
+}
+
 #[tokio::test]
 async fn it_waits_in_reads_of_at_most_25_s_and_gives_the_attached_profiles_local_url() {
     let id = request_id();
@@ -717,7 +776,12 @@ fn the_tools_take_no_value_vault_project_or_item() {
         .collect();
     assert_eq!(
         names,
-        ["sandbox_info", "request_secret", "get_secret_request"]
+        [
+            "sandbox_info",
+            "request_secret",
+            "request_proxy_access",
+            "get_secret_request"
+        ]
     );
     for tool in tools.as_array().unwrap() {
         let schema = &tool["inputSchema"];

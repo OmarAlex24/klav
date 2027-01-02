@@ -1,7 +1,7 @@
-//! Sandbox issuers of the account's credential proxy, for the Mac app
+//! Sandbox issuers of the account's credential proxy, for the apps
 //! (ADR 0036 §4, E6.2): the rows of «Allow in my sandboxes», and the same
 //! preview/sign/remove operations as `klav proxy issuer add|remove`, run
-//! by `klavd`.
+//! by `klavd` for the Mac. The iPhone runs them itself (`sentinel`).
 //!
 //! Nothing here checks anything itself: `klavd` builds the change again,
 //! compares the versions, agents and pairing words it showed, refuses the
@@ -9,9 +9,6 @@
 //! device is updated, and asks for Touch ID (or takes the master
 //! password). Nothing crossing is a secret: names, profiles, limits, the
 //! proxy's address and the issuer's six words.
-
-// Without `daemon` (the iOS slices), only the tests call the helpers.
-#![cfg_attr(not(feature = "daemon"), allow(dead_code))]
 
 use klav_client::issuers::{IssuerChangeView, IssuerReport, IssuerSpec};
 use klav_client::proxy_admin::ProxyIssuerView;
@@ -176,6 +173,9 @@ pub struct ProxyIssuerRowInfo {
     /// doesn't check it by default.
     #[uniffi(default = false)]
     pub paused: bool,
+    /// Its sandboxes may ask the person for credentials (ADR 0053 Q3).
+    #[uniffi(default = false)]
+    pub secret_requests: bool,
 }
 
 pub(crate) fn row_info(view: &ProxyIssuerView) -> ProxyIssuerRowInfo {
@@ -192,6 +192,7 @@ pub(crate) fn row_info(view: &ProxyIssuerView) -> ProxyIssuerRowInfo {
         max_live: view.max_live,
         active: view.status == Some(klav_proto::agent::AgentStatus::Active),
         paused: view.paused,
+        secret_requests: view.secret_requests,
     }
 }
 
@@ -359,6 +360,7 @@ mod tests {
             max_ttl_secs: 8 * 3_600,
             max_live: 3,
             url,
+            secret_requests: false,
         }
     }
 
@@ -389,8 +391,9 @@ mod tests {
         let mut view = issuer_row(None);
         assert!(!row_info(&view).paused);
         view.paused = true;
+        view.secret_requests = true;
         let row = row_info(&view);
-        assert!(row.paused);
+        assert!(row.paused && row.secret_requests);
         assert!(row.active, "paused is still active");
     }
 

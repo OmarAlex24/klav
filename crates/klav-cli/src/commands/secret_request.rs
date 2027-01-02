@@ -270,7 +270,9 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
             "this secret request does not carry a proxy proposal; omit --grant-proxy",
         ));
     }
-    if args.attach_sandbox && !card.attach_available {
+    // What the proxy has is checked with the answer, which says why not.
+    let existing = args.existing_item.is_some() || args.existing_profile.is_some();
+    if args.attach_sandbox && !card.attach_available && !existing {
         return Err(usage(match &card.sandbox {
             None => "this secret request is not from a sandbox you can attach to; omit --attach-sandbox".to_owned(),
             Some(s) if !s.live => format!(
@@ -281,12 +283,26 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
         }));
     }
 
-    if args.future_sandboxes && !card.future_available {
+    if args.future_sandboxes && !args.attach_sandbox && args.existing_profile.is_none() {
+        return Err(usage(
+            "--future-sandboxes goes with --attach-sandbox, or with --existing-profile",
+        ));
+    }
+    if args.future_sandboxes && !card.future_available && args.existing_profile.is_none() {
         return Err(usage(
             "this sandbox's issuer can't get the profile for its future sandboxes (it is no longer an active issuer of the account's proxy, or it has no room for another profile); omit --future-sandboxes",
         ));
     }
 
+    let grant_to_issuers = args
+        .issuers
+        .iter()
+        .map(|wanted| issuer_id(&card, wanted))
+        .collect::<CliResult<Vec<_>>>()?;
+    let existing_item = match &args.existing_item {
+        Some(wanted) => Some(existing_item(ctx, wanted).await?),
+        None => None,
+    };
     let field_name = args.field.clone().unwrap_or_else(|| proposal.field.clone());
 
     // T234: never auto-save agent-suggested `login` URLs unless the person
@@ -300,7 +316,7 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
     };
 
     let proposed_link = proposal.env_link.clone();
-    let env_link = if args.no_env_link {
+    let env_link = if args.no_env_link || existing {
         None
     } else {
         let explicit =
@@ -334,10 +350,26 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
     };
 
     if !args.json.json && !args.secret_stdin {
-        crate::commands::agent::confirm_approval("Save this secret into your vault?", args.yes)?;
+        let question = match (&existing_item, &args.existing_profile) {
+            (Some(item), _) => format!(
+                "Share your {} through your credential proxy with {}?",
+                item.reference,
+                proposal
+                    .proxy_proposal
+                    .as_ref()
+                    .map_or("the service it asks for", |pp| pp.upstream.as_str())
+            ),
+            (_, Some(profile)) => {
+                format!("Give your credential proxy's profile `{profile}` to who asked?")
+            }
+            _ => "Save this secret into your vault?".to_owned(),
+        };
+        crate::commands::agent::confirm_approval(&question, args.yes)?;
     }
 
-    let secret = if args.secret_stdin {
+    let secret = if existing {
+        SecretText::default()
+    } else if args.secret_stdin {
         let line = ctx.input.stdin_line(&format!("value for {field_name}"))?;
         SecretText::new(line.as_str())
     } else {
@@ -360,7 +392,7 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
         notes: args.notes.map(SecretText::new),
         allow_duplicate: args.allow_duplicate,
         grant_proxy: args.grant_proxy,
-        proxy_base_version: None,
+        proxy_base_version: card.proxy_base_version.filter(|_| existing),
         every_device_updated: args.every_device_updated,
         shown_words: args.words,
         proxy_credential: None,
@@ -368,9 +400,14 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
         proxy_profile: args.proxy_profile,
         attach_sandbox: args.attach_sandbox,
         future_sandboxes: args.future_sandboxes,
+        existing_item: existing_item.map(|i| i.id),
+        existing_profile: args.existing_profile,
+        accept_other_site: args.accept_other_site,
+        grant_to_issuers,
     };
 
     let id = card.id;
+    let existing_profile = input.existing_profile.is_some();
     let result: FulfillSecretResult = match ctx.backend().await? {
         Backend::Direct(u) => u.fulfill_secret_request(id, &input).await?,
         Backend::Daemon(_) if input.grant_proxy || input.env_link.is_some() => {
@@ -400,16 +437,23 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
     if args.json.json {
         return output::json(&result);
     }
-    output::info(&format!(
-        "Saved {} (field `{}`).",
-        result.item.reference,
-        result
-            .card
-            .decision
-            .as_ref()
-            .and_then(|d| d.field.as_deref())
-            .unwrap_or(&field_name),
-    ));
+    if existing {
+        output::info(&format!(
+            "Answered with {}: nothing was copied or changed in your vault.",
+            result.item.reference
+        ));
+    } else {
+        output::info(&format!(
+            "Saved {} (field `{}`).",
+            result.item.reference,
+            result
+                .card
+                .decision
+                .as_ref()
+                .and_then(|d| d.field.as_deref())
+                .unwrap_or(&field_name),
+        ));
+    }
     if result.in_grant {
         output::info(&format!(
             "Shared with «{}» (agent received the item reference).",
@@ -422,7 +466,11 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
         ));
     }
     if let Some(profile) = &result.proxy_profile {
-        output::info(&format!("Granted credential proxy profile `{profile}`."));
+        output::info(&if existing_profile {
+            format!("Your credential proxy's profile `{profile}` stays as it was.")
+        } else {
+            format!("Granted credential proxy profile `{profile}`.")
+        });
     }
     if result.attached_sandbox.is_some() {
         let label = result
@@ -440,7 +488,52 @@ async fn fulfill(ctx: &mut Ctx, args: SecretRequestFulfillArgs) -> CliResult<()>
             card_issuer(&result.card)
         ));
     }
+    if !result.issuers.is_empty() {
+        let names: Vec<String> = result
+            .issuers
+            .iter()
+            .map(|id| {
+                card.proxy_issuers
+                    .iter()
+                    .find(|i| i.agent_id == *id)
+                    .map_or_else(|| id.to_string(), |i| format!("«{}»", i.name))
+            })
+            .collect();
+        output::info(&format!(
+            "The sandboxes that {} start from now on may use it.",
+            names.join(", ")
+        ));
+    }
     Ok(())
+}
+
+/// The sandbox issuer `wanted` (a name or an ID) among those the card offers.
+fn issuer_id(card: &SecretRequestCard, wanted: &str) -> CliResult<klav_core::ids::AgentId> {
+    let wanted = wanted.trim();
+    let found: Vec<_> = card
+        .proxy_issuers
+        .iter()
+        .filter(|i| i.agent_id.to_string() == wanted || i.name == wanted)
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(one.agent_id),
+        [] => Err(usage(format!(
+            "{wanted:?} is not a sandbox issuer this request can give the profile to (`klav proxy status` lists them; a sandbox's request takes --future-sandboxes instead)"
+        ))),
+        _ => Err(usage(format!(
+            "several sandbox issuers are called {wanted:?}: give its ID ({})",
+            found
+                .iter()
+                .map(|i| i.agent_id.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// The item the person names to answer with, without its values.
+async fn existing_item(ctx: &mut Ctx, wanted: &str) -> CliResult<klav_client::ItemSummary> {
+    Ok(ctx.backend().await?.view(wanted, false).await?.summary)
 }
 
 /// The issuer that started the card's sandbox, as the card names it.
@@ -658,6 +751,37 @@ fn print_card(card: &SecretRequestCard) {
                         card.proxy_issuers_keeping.join(", ")
                     ));
                 }
+            }
+            for p in &card.existing_profiles {
+                output::line(&format!(
+                    "    you have: profile `{}` (your «{}», {}); --grant-proxy --existing-profile {} {}",
+                    p.name,
+                    p.title,
+                    p.upstream,
+                    p.name,
+                    match (card.from_sandbox(), p.attachable) {
+                        (false, _) => "--issuer AGENT".to_owned(),
+                        (true, true) => "--attach-sandbox shares it, with nothing to type".to_owned(),
+                        (true, false) =>
+                            "--future-sandboxes gives it to its issuer's next ones (only a new sandbox can use it)".to_owned(),
+                    }
+                ));
+            }
+            for i in &card.existing_items {
+                output::line(&format!(
+                    "    you have: item «{}» in {} for that site; --grant-proxy --existing-item {} shares it, with nothing to type",
+                    i.title, i.place, i.item_id
+                ));
+            }
+            if !card.proxy_issuers.is_empty() {
+                output::line(&format!(
+                    "    issuers:  off by default; --issuer AGENT gives it to the sandboxes of {}",
+                    card.proxy_issuers
+                        .iter()
+                        .map(|i| format!("«{}»", i.name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
             }
             if card.attach_available {
                 output::line(&format!(

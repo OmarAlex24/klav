@@ -62,6 +62,25 @@ pub fn origin(url: &str) -> String {
     }
 }
 
+/// Whether `a` and `b` go to the same scheme, host and port: an exact
+/// comparison, never a subdomain or a related site. `false` when either is
+/// not a web address.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    let parts = |url: &str| {
+        let parsed = Url::parse(url.trim()).ok()?;
+        let host = parsed
+            .host_str()?
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        Some((
+            parsed.scheme().to_owned(),
+            host,
+            parsed.port_or_known_default(),
+        ))
+    };
+    parts(a).is_some_and(|a| Some(a) == parts(b))
+}
+
 /// Whether `url` points to this machine (`localhost` or a loopback IP).
 /// Also guards connections the SDK makes itself (CDP), so it does not
 /// trust names it would have to resolve through DNS.
@@ -667,6 +686,29 @@ pub fn issuer_names_page(issuer: &str, host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origins_are_compared_whole() {
+        let api = "https://api.github.com";
+        for same in [
+            api,
+            "https://API.github.com/",
+            "https://api.github.com:443",
+            "https://api.github.com./v3",
+        ] {
+            assert!(same_origin(api, same), "{same}");
+        }
+        for other in [
+            "https://github.com",
+            "https://api.github.com.evil.example",
+            "https://api.github.com:8443",
+            "http://api.github.com",
+            "",
+        ] {
+            assert!(!same_origin(api, other), "{other}");
+        }
+        assert!(!same_origin("", ""));
+    }
 
     #[test]
     fn a_page_is_named_only_by_its_last_two_labels() {

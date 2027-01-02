@@ -1870,6 +1870,7 @@ mod tests {
             max_ttl_secs: 8 * 3600,
             max_live: 2,
             url: None,
+            secret_requests: false,
         };
         let id = AgentId::from_bytes([2; 16]);
         assert_eq!(

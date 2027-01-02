@@ -406,7 +406,12 @@ fn request_secret_over_stdio_raises_and_names_its_wait_command() {
         .collect();
     assert_eq!(
         names,
-        ["sandbox_info", "request_secret", "get_secret_request"]
+        [
+            "sandbox_info",
+            "request_secret",
+            "request_proxy_access",
+            "get_secret_request"
+        ]
     );
     let (out, is_error) = tool_text(&lines[1]);
     assert!(!is_error, "{out}");

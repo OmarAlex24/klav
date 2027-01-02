@@ -246,7 +246,12 @@ async fn initialize_ping_and_the_tool_list() {
     // Layer 8 adds the requests (ADR 0053 §4).
     assert_eq!(
         names,
-        ["sandbox_info", "request_secret", "get_secret_request"]
+        [
+            "sandbox_info",
+            "request_secret",
+            "request_proxy_access",
+            "get_secret_request"
+        ]
     );
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
     assert!(

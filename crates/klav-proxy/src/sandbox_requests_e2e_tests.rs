@@ -873,3 +873,351 @@ fn the_older_proxy_text_klav_forward_reads_is_the_fallbacks() {
         klav_forward::mcp::requests::UNKNOWN_PROFILE
     );
 }
+
+/// What the person answers with, over the request `id` as their card shows it.
+async fn answer(
+    w: &mut World,
+    id: &str,
+    edit: Value,
+) -> klav_client::ClientResult<klav_client::secret_requests::FulfillSecretResult> {
+    let card = w.ana.secret_request(id).await.expect("card");
+    assert!(card.proposal_error.is_none(), "{:?}", card.proposal_error);
+    let mut input = json!({
+        "digest": card.proposal_digest,
+        "grant_proxy": true,
+        "proxy_base_version": card.proxy_base_version,
+    });
+    for (key, value) in edit.as_object().expect("object") {
+        input[key] = value.clone();
+    }
+    let input: FulfillSecretRequest = serde_json::from_value(input).expect("input");
+    w.ana.fulfill_secret_request(card.id, &input).await
+}
+
+/// The proxy's grant as the person's device verifies it.
+async fn proxy_grant(w: &mut World) -> klav_client::agents::GrantView {
+    w.ana
+        .agents()
+        .await
+        .expect("agents")
+        .into_iter()
+        .find(|a| a.credential_proxy)
+        .and_then(|a| a.grant)
+        .expect("the proxy's grant")
+}
+
+/// The profiles `t3-code` may give its next sandboxes.
+fn issuer_profiles(grant: &klav_client::agents::GrantView) -> Vec<String> {
+    grant.issuers[0].profiles.clone()
+}
+
+/// Asks for `profile` at `upstream` from A, and gives back the request ID.
+async fn ask_for(w: &World, profile: &str, upstream: &str) -> String {
+    let (status, raised, text) = raise(
+        &w.a,
+        &json!({
+            "reason": "Read the deployments",
+            "proposal": {
+                "mode": "create", "kind": "api_key", "field": "api_key",
+                "title": "upstream.test",
+                "proxy_proposal": {
+                    "profile": profile, "upstream": upstream,
+                    "header": "authorization", "prefix": "Bearer ",
+                    "methods": ["GET"], "path_prefixes": ["/v1"]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    // T394: the answer to the asking says nothing about a match.
+    assert_eq!(raised["status"], "pending");
+    for key in raised.as_object().expect("object").keys() {
+        assert!(
+            ["v", "request_id", "status", "expires_at", "next"].contains(&key.as_str()),
+            "{key}"
+        );
+    }
+    raised["request_id"].as_str().expect("id").to_owned()
+}
+
+/// ADR 0068 §8, with a real server, proxy and forwarders: the person answers
+/// with a profile the proxy already has. A calls it at once, the profile and
+/// its item don't change, its issuer gets it only when the person says so,
+/// and nobody else gains anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_the_proxy_has_answers_with_nothing_typed_and_nothing_re_pointed() {
+    let mut w = world().await;
+    let base = format!("https://upstream.test:{}", w.upstream.port);
+    // A has `northflank`; `railway` is B's and the issuer's. A calls its
+    // request what it likes: the card goes by the host.
+    let id = ask_for(&w, "northflank", &base).await;
+    let before = proxy_grant(&mut w).await;
+    let card = w.ana.secret_request(&id).await.expect("card");
+    let names: Vec<&str> = card
+        .existing_profiles
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["northflank", "railway"]);
+    assert!(card.existing_profiles.iter().all(|p| p.attachable));
+    assert!(card.existing_profiles.iter().all(|p| p.issuer_has));
+    assert_eq!(card.existing_profiles[1].title, "Railway");
+    assert_eq!(card.proxy_base_version, Some(before.version));
+    assert!(card.proxy_issuers.is_empty(), "a sandbox's has no choice");
+
+    // Nobody chosen, a stale card, and a typed value next to it: refused,
+    // and nothing changes.
+    for (edit, why) in [
+        (
+            json!({ "existing_profile": "railway" }),
+            "choose who may use",
+        ),
+        (
+            json!({ "existing_profile": "railway", "attach_sandbox": true, "proxy_base_version": 1 }),
+            "changed since it was shown",
+        ),
+        (
+            json!({ "existing_profile": "railway", "attach_sandbox": true, "secret": "x" }),
+            "not both",
+        ),
+        (
+            json!({ "existing_profile": "railway", "attach_sandbox": true, "proxy_base_version": null }),
+            "needs the version",
+        ),
+        (
+            json!({ "existing_profile": "nope", "attach_sandbox": true }),
+            "nope",
+        ),
+        (
+            json!({ "existing_profile": "railway", "attach_sandbox": true, "grant_to_issuers": [before.issuers[0].agent_id] }),
+            "only the issuer that started",
+        ),
+    ] {
+        let err = answer(&mut w, &id, edit.clone())
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(err.contains(why), "{edit}: {err}");
+    }
+    assert_eq!(proxy_grant(&mut w).await.version, before.version);
+
+    let done = answer(
+        &mut w,
+        &id,
+        json!({ "existing_profile": "railway", "attach_sandbox": true }),
+    )
+    .await
+    .expect("answer");
+    assert_eq!(done.proxy_profile.as_deref(), Some("railway"));
+    assert_eq!(done.attached_sandbox, Some(w.a.id));
+    assert_eq!(done.item.title, "Railway");
+    // Not even the grant was signed again: the decision alone attaches it.
+    let after = proxy_grant(&mut w).await;
+    assert_eq!(after.version, before.version);
+
+    let (status, outcome, text) = read(&w.a, &id, 5).await;
+    assert_eq!(status, 200, "{text}");
+    closed_outcome(&outcome);
+    assert_eq!(outcome["attached"], true, "{outcome}");
+    assert_eq!(outcome["proxy_profile"], "railway");
+    // The field is the one A named, not the vault's (`password`).
+    assert_eq!(outcome["field"], "api_key");
+    for word in [
+        done.item.id.to_string(),
+        "Railway".into(),
+        "Personal".into(),
+        "password".into(),
+    ] {
+        assert!(!text.contains(&word), "{word:?} in {text}");
+    }
+    let (status, _, body) = on(&w.a, reqwest::Method::GET, "/railway/v1/echo", None, &[]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        w.upstream
+            .requests()
+            .pop()
+            .expect("a call")
+            .header("authorization"),
+        Some("Bearer tok_railway_0123456789abcdef")
+    );
+    drop(w.t3);
+}
+
+/// ADR 0068 §8: the person answers with an item of their vault the proxy
+/// didn't have. No item is created, the proxy gets that one under the
+/// proposed name, and the same item can't be shared twice: that would replace
+/// its profile for everyone (T300).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_of_the_vault_answers_and_can_not_be_shared_twice() {
+    const TOKEN: &str = "tok_existing_item_0123456789abcdef";
+    let mut w = world().await;
+    let base = format!("https://upstream.test:{}", w.upstream.port);
+    add_login(&mut w.ana, "Deploys", TOKEN).await;
+    let edit: klav_client::ops::ItemPatch =
+        serde_json::from_value(json!({ "add_urls": ["https://upstream.test"] })).expect("patch");
+    let deploys = w.ana.edit("Deploys", &edit).await.expect("edit");
+    add_login(&mut w.ana, "Bank", "correct horse").await;
+    let edit: klav_client::ops::ItemPatch =
+        serde_json::from_value(json!({ "add_urls": ["https://bank.example"] })).expect("patch");
+    let bank = w.ana.edit("Bank", &edit).await.expect("edit");
+    let count = |ana: &Unlocked| ana.list_items(&Default::default()).expect("list").len();
+    let items = count(&w.ana);
+
+    let id = ask_for(&w, "deploys", &base).await;
+    let card = w.ana.secret_request(&id).await.expect("card");
+    let offered: Vec<&str> = card
+        .existing_items
+        .iter()
+        .map(|i| i.title.as_str())
+        .collect();
+    assert_eq!(offered, ["Deploys"], "the bank is for another site");
+    let before = proxy_grant(&mut w).await;
+
+    // One the proxy has, and one saved for another site, which needs the
+    // person's word.
+    let held = before
+        .items
+        .iter()
+        .find(|i| i.title == "Railway")
+        .expect("railway")
+        .item_id;
+    for (item, why) in [
+        (held, "as the profile \"railway\""),
+        (bank.id, "another site"),
+    ] {
+        let err = answer(
+            &mut w,
+            &id,
+            json!({ "existing_item": item, "attach_sandbox": true }),
+        )
+        .await
+        .expect_err("refused")
+        .to_string();
+        assert!(err.contains(why), "{err}");
+    }
+    assert_eq!(proxy_grant(&mut w).await.version, before.version);
+
+    let done = answer(
+        &mut w,
+        &id,
+        json!({ "existing_item": deploys.id, "attach_sandbox": true, "future_sandboxes": true }),
+    )
+    .await
+    .expect("answer");
+    assert_eq!(done.item.id, deploys.id);
+    assert_eq!(done.proxy_profile.as_deref(), Some("deploys"));
+    assert_eq!(done.future_issuer, Some(before.issuers[0].agent_id));
+    assert_eq!(count(&w.ana), items, "nothing was created");
+    let after = proxy_grant(&mut w).await;
+    assert_eq!(
+        issuer_profiles(&after),
+        ["northflank", "railway", "deploys"]
+    );
+    // The others are as they were, item by item.
+    for name in ["northflank", "railway"] {
+        let of = |g: &klav_client::agents::GrantView| {
+            g.profiles
+                .iter()
+                .find(|p| p.name == name)
+                .cloned()
+                .expect("profile")
+        };
+        assert_eq!(of(&after), of(&before), "{name}");
+    }
+
+    let (status, outcome, text) = read(&w.a, &id, 5).await;
+    assert_eq!(status, 200, "{text}");
+    closed_outcome(&outcome);
+    assert_eq!(outcome["attached"], true, "{outcome}");
+    assert_eq!(outcome["field"], "api_key");
+    assert!(
+        !text.contains(TOKEN) && !text.contains("Personal"),
+        "{text}"
+    );
+    let (status, _, body) = on(&w.a, reqwest::Method::GET, "/deploys/v1/echo", None, &[]).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.contains(TOKEN), "redacted: {body}");
+    assert_eq!(
+        w.upstream
+            .requests()
+            .pop()
+            .expect("a call")
+            .header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    // B, of the same issuer but started before, gained nothing.
+    let (status, _, _) = on(&w.b, reqwest::Method::GET, "/deploys/v1/echo", None, &[]).await;
+    assert_eq!(status, 403);
+}
+
+/// ADR 0068 §8, T395: a request for another host is never matched by the
+/// names in it, and a profile for elsewhere is given only when the person
+/// says so. Given to the issuer alone, the sandbox that asked doesn't get it.
+#[tokio::test(flavor = "multi_thread")]
+async fn names_match_nothing_and_the_issuer_alone_can_get_a_profile() {
+    let mut w = world().await;
+    // The issuer has only `northflank` from here on (ADR 0068 §9): its
+    // limits, address and opt-in stay.
+    let was = proxy_grant(&mut w).await.issuers[0].clone();
+    for (profiles, why) in [
+        (vec!["nope".to_owned()], "no profile"),
+        (Vec::new(), "at least one"),
+        (was.profiles.clone(), "already"),
+    ] {
+        let err = w
+            .ana
+            .prepare_issuer_profiles("t3-code", &profiles)
+            .await
+            .err()
+            .expect("refused");
+        assert!(err.to_string().contains(why), "{err}");
+    }
+    let change = w
+        .ana
+        .prepare_issuer_profiles("t3-code", &["northflank".to_owned()])
+        .await
+        .expect("prepare");
+    assert!(change.view().proxy_changes && !change.view().issuer_changes);
+    assert_eq!(change.view().url, URL);
+    assert!(
+        w.ana
+            .commit_issuer_change(change)
+            .await
+            .expect("change")
+            .complete()
+    );
+    let now = proxy_grant(&mut w).await.issuers[0].clone();
+    assert_eq!(now.profiles, ["northflank"]);
+    assert_eq!(
+        (now.max_live, now.max_ttl_secs, now.secret_requests),
+        (was.max_live, was.max_ttl_secs, true)
+    );
+
+    let id = ask_for(&w, "railway", "https://railway.upstream.example").await;
+    let card = w.ana.secret_request(&id).await.expect("card");
+    assert!(card.proxy_profile_taken, "the name is in use");
+    assert!(card.existing_profiles.is_empty(), "and matches nothing");
+    assert!(card.existing_items.is_empty());
+
+    let only_future = json!({ "existing_profile": "railway", "future_sandboxes": true });
+    let err = answer(&mut w, &id, only_future.clone())
+        .await
+        .expect_err("another host")
+        .to_string();
+    assert!(err.contains("not what was asked for"), "{err}");
+    let mut accepted = only_future;
+    accepted["accept_other_site"] = true.into();
+    let done = answer(&mut w, &id, accepted).await.expect("answer");
+    assert_eq!(done.attached_sandbox, None);
+    assert_eq!(done.future_issuer, Some(was.agent_id));
+    let after = proxy_grant(&mut w).await;
+    assert_eq!(issuer_profiles(&after), ["northflank", "railway"]);
+
+    let (status, outcome, text) = read(&w.a, &id, 5).await;
+    assert_eq!(status, 200, "{text}");
+    closed_outcome(&outcome);
+    assert_eq!(outcome["attached"], false, "{outcome}");
+    let (status, _, _) = on(&w.a, reqwest::Method::GET, "/railway/v1/echo", None, &[]).await;
+    assert_eq!(status, 403, "only its issuer's next ones");
+}

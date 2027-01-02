@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::browser::{Hub, Line};
 use crate::imports::Imports;
 use crate::presence::{self, Caller, Gate, OnePassword, Presence, PromptKind, Purpose, Untitled};
-use crate::prompt::{ItemShown, Lang, Prompt, Source, Widening};
+use crate::prompt::{ItemShown, Lang, Prompt, RequestSource, Source, Widening};
 use crate::protocol::{
     AskLasts, AskValue, AskValueKind, BrowserAsk, BrowserCause, DaemonStatus,
     DeviceLinkOfferStateInfo, DeviceLinkPreviewInfo, DeviceLinkSlotInfo, ErrorBody, ErrorCode,
@@ -5802,6 +5802,36 @@ async fn dispatch_agents(
             let card = klav_client::secret_requests::find_secret_request(&pending, &request)
                 .map_err(e)?
                 .clone();
+            if input.uses_existing() {
+                // An item or a profile the person has (ADR 0068 §8): all of
+                // it is checked and built before asking, so the dialog says
+                // what this signs, with the vault's own title.
+                let prepared = Box::pin(u.prepare_proxy_access(card.id, &input))
+                    .await
+                    .map_err(e)?;
+                prepared.check_accepted().map_err(e)?;
+                let view = prepared.view();
+                let issuers: Vec<&str> = view.issuers.iter().map(String::as_str).collect();
+                confirm(
+                    Prompt::SecretRequestProxy {
+                        agent: &view.agent,
+                        title: Some(&view.title),
+                        host: &view.upstream,
+                        attach_to: view.sandbox.as_deref(),
+                        future_of: &issuers,
+                        from: if view.existing {
+                            RequestSource::Profile(&view.profile)
+                        } else {
+                            RequestSource::Item
+                        },
+                    },
+                    password,
+                )?;
+                let result = Box::pin(u.commit_proxy_access(prepared)).await.map_err(e)?;
+                let mut warnings = warnings;
+                warnings.extend(result.proxy_warnings.iter().cloned());
+                return ok(result, warnings);
+            }
             if input.grant_proxy {
                 if card.proposal_digest != input.digest.trim().to_ascii_lowercase() {
                     return Err(e(ClientError::Security(format!(
@@ -5844,27 +5874,42 @@ async fn dispatch_agents(
                     }
                 };
                 // ADR 0068 §4: and names the issuer whose future sandboxes
-                // gain the profile, as the verified log has it.
+                // gain the profile, as the verified log has it, or those the
+                // person picked on a local agent's request (§8).
                 let issuer_id;
-                let future_of = match (input.future_sandboxes, card.sandbox.as_ref()) {
-                    (false, _) => None,
+                let mut future_of: Vec<&str> = Vec::new();
+                match (input.future_sandboxes, card.sandbox.as_ref()) {
+                    (false, _) => {}
                     (true, Some(sandbox)) if attach_to.is_some() && card.future_available => {
                         issuer_id = sandbox.issuer_id.to_string();
-                        Some(sandbox.issuer.as_deref().unwrap_or(&issuer_id))
+                        future_of.push(sandbox.issuer.as_deref().unwrap_or(&issuer_id));
                     }
                     (true, _) => {
                         return Err(e(ClientError::Invalid(
                             "this sandbox's issuer can't get the profile for its future sandboxes: it is no longer an active issuer of your credential proxy, or it has no room for another profile".into(),
                         )));
                     }
-                };
+                }
+                for id in &input.grant_to_issuers {
+                    let listed = card
+                        .proxy_issuers
+                        .iter()
+                        .find(|i| i.agent_id == *id)
+                        .ok_or_else(|| {
+                            e(ClientError::Invalid(format!(
+                                "{id} is not a sandbox issuer this request can give the profile to"
+                            )))
+                        })?;
+                    future_of.push(&listed.name);
+                }
                 confirm(
                     Prompt::SecretRequestProxy {
                         agent: &card.agent,
                         title,
                         host,
                         attach_to,
-                        future_of,
+                        future_of: &future_of,
+                        from: RequestSource::Typed,
                     },
                     password.clone(),
                 )?;
@@ -6071,33 +6116,18 @@ async fn dispatch_proxy(
                 Box::pin(u.prepare_proxy_grant(&item, &credential, PairingCheck::InPrompt))
                     .await
                     .map_err(e)?;
-            let view = prepared.view();
-            if view.base_version != base_version {
-                return Err(e(ClientError::Invalid(format!(
-                    "the grant of the proxy {:?} changed since it was shown (version {}); run it again",
-                    view.agent, view.base_version
-                ))));
-            }
-            // The item is found again by what the caller sent, and its
-            // title can change meanwhile: it must still be the one shown.
-            if shown_item.is_some_and(|shown| shown != view.item_id) {
-                return Err(e(ClientError::Invalid(format!(
-                    "{:?} names another item than the one shown; nothing granted. Run it again",
-                    item
-                ))));
-            }
-            // Pending: the words shown before presence must still be the
-            // key's. Touch ID shows them again; the master password does
-            // not, so this is what catches a key swapped meanwhile.
-            if view.first && shown_words.as_deref() != Some(view.pairing_code.as_str()) {
-                return Err(e(ClientError::Security(format!(
-                    "the key of the proxy {:?} is not the one whose words were shown; nothing granted. Run it again and compare the words",
-                    view.agent
-                ))));
-            }
+            // The version and the item shown, and a pending proxy's words.
+            // Touch ID shows the words again; the master password does not,
+            // so this is what catches a key swapped meanwhile.
             prepared
-                .require_updated_devices(every_device_updated)
+                .check_shown(
+                    base_version,
+                    shown_item,
+                    shown_words.as_deref(),
+                    every_device_updated,
+                )
                 .map_err(e)?;
+            let view = prepared.view();
             let shown = GrantShown::of(view);
             confirm(
                 grant_prompt(view, &shown, prepared.issuers_keeping()),
@@ -6129,29 +6159,19 @@ async fn dispatch_proxy(
             let prepared = Box::pin(u.prepare_issuer_add(&agent, &issuer, PairingCheck::InPrompt))
                 .await
                 .map_err(e)?;
-            let view = prepared.view();
-            if view.proxy_base_version != proxy_base_version
-                || view.issuer_base_version != issuer_base_version
-            {
-                return Err(e(ClientError::Invalid(format!(
-                    "the grant of {:?} or of the proxy {:?} changed since it was shown; run it again",
-                    view.issuer, view.proxy
-                ))));
-            }
-            if view.issuer_id != shown_issuer || view.proxy_id != shown_proxy {
-                return Err(e(ClientError::Invalid(format!(
-                    "{agent:?} or the account's proxy is another agent than the one shown; nothing signed. Run it again"
-                ))));
-            }
-            if view.pending && shown_words.as_deref() != Some(view.pairing_code.as_str()) {
-                return Err(e(ClientError::Security(format!(
-                    "the key of agent {:?} is not the one whose words were shown; nothing signed. Run it again and compare the words",
-                    view.issuer
-                ))));
-            }
             prepared
-                .require_updated_devices(every_device_updated)
+                .check_shown(
+                    &klav_client::issuers::IssuerShown {
+                        issuer: shown_issuer,
+                        proxy: shown_proxy,
+                        proxy_base_version,
+                        issuer_base_version,
+                        words: shown_words.as_deref(),
+                    },
+                    every_device_updated,
+                )
                 .map_err(e)?;
+            let view = prepared.view();
             confirm(
                 Prompt::ProxyIssuerAdd {
                     issuer: &view.issuer,

@@ -101,7 +101,7 @@ fn fulfill_input(digest: &str, secret: &str, env_link: EnvLinkProposal) -> Fulfi
         env_link: Some(env_link),
         proxy_profile: None,
         attach_sandbox: false,
-        future_sandboxes: false,
+        ..FulfillSecretRequest::default()
     }
 }
 

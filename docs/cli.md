@@ -3206,6 +3206,11 @@ klav proxy local init --email CORREO [--server URL] [--json]
   - **`sandbox-secret-requests status`** dice si el interruptor está encendido; **`sandbox-secret-requests enable`** lo enciende (Touch ID, y `--every-device-is-updated` cuando puede haber algo anterior). Cada emisor sigue necesitando su `--secret-requests`.
   - **`klav secret-request show ID`** de un sandbox lleva la marca `[From a sandbox]`, la etiqueta del sandbox y su emisor sacados de la bitácora verificada («según el proxy»), nunca de la copia del servidor, y el proxy que pide en su nombre. Si la propuesta sellada nombra otro sandbox que la solicitud (cambiado o quitado), la tarjeta la rechaza por manipulada. Si propone un nombre de perfil que el proxy ya tiene, lo rechaza (T300), ofrece el primer `NOMBRE-2` libre y dice qué emisores usan el existente.
   - **`klav secret-request fulfill ID --grant-proxy`** da el perfil con ese nombre libre (`--proxy-profile NOMBRE` elige otro libre; uno usado se rechaza antes de guardar nada). Solo da un perfil de URL base, y solo al proxy que pidió. **`--attach-sandbox`** (apagado por defecto, solo con `--grant-proxy`) deja además que el sandbox que pidió lo use ya, hasta que termine: va firmado en la decisión (`attach_sandbox`), Touch ID nombra el sandbox, y se rechaza si el sandbox terminó. Si termina entre la tarjeta y la decisión, el elemento queda guardado, el proxy tiene el perfil y la decisión sale sin añadirlo, con un aviso. `klav proxy sandboxes` muestra el perfil como «added by you for this sandbox». **`--future-sandboxes`** (apagado por defecto, solo con `--attach-sandbox`; ADR [0068](decisiones/0068-one-click-setup.md) §4) añade además el perfil al emisor que inició ese sandbox, según la bitácora verificada, en el mismo grant del proxy: los sandboxes que inicie desde entonces pueden pedirlo. Touch ID nombra al emisor. Se rechaza antes de guardar nada si el emisor ya no está activo en el grant del proxy o ya tiene 6 perfiles.
+  - **Responder con lo que ya tienes** (ADR [0068](decisiones/0068-one-click-setup.md) §8): `show` lista los perfiles que tu proxy ya tiene para ese mismo host y los elementos guardados para él, y `fulfill` acepta uno en lugar de un valor escrito. No se copia ni se cambia nada en tu bóveda, y hace falta `--grant-proxy`.
+    - **`--existing-profile NOMBRE`** da un perfil que el proxy ya tiene, tal como está: con `--attach-sandbox` al sandbox que pidió, con `--future-sandboxes` a los próximos de su emisor, o con los dos. Un perfil MCP, de Postgres o con túneles solo admite `--future-sandboxes`.
+    - **`--existing-item ELEMENTO`** comparte ese elemento con el proxy bajo el perfil propuesto (`--field` elige el campo; por omisión, su secreto principal). Uno que el proxy ya tiene se rechaza y te dice con qué perfil responder, porque volver a compartirlo lo cambiaría para todos los sandboxes que lo usan.
+    - **`--accept-other-site`** confirma que lo quieres aunque el elemento esté guardado para otro sitio, o el perfil vaya a otro host que el pedido. Sin él, se rechaza.
+    - **`--issuer AGENTE`** (repetible), en la solicitud de un agente local, elige a qué emisores de sandboxes se les da el perfil. En la de un sandbox se usa `--future-sandboxes`.
   - **`klav secret-request stop-sandbox ID`** («Parar este sandbox») revoca el sandbox que pidió, sin Touch ID, como `klav proxy sandboxes revoke`. **`klav secret-request stop-issuer ID`** («No dejar que los sandboxes de este emisor vuelvan a pedir») vuelve a firmar el grant del proxy con el permiso de ese emisor apagado, con Touch ID.
   - **`klav proxy status`** muestra el perfil, su transporte, las bases y
     una línea por regla con sus clases de SQL.
@@ -3772,7 +3777,10 @@ klav sandbox stop ID | --all [--json]
       nada más de la bóveda. Desde la capa 8, `request_secret` le pide a la
       persona una llave que falta (con un `proxy_proposal` de URL base) o
       que venció (`update` con el nombre de su perfil), sin tomar nunca un
-      valor, una bóveda o un ítem, y `get_secret_request` lee el resultado
+      valor, una bóveda o un ítem. `request_proxy_access` pide un servicio
+      por su *preset* o su URL base, y la persona puede responder con algo
+      que ya tiene (ADR [0068](decisiones/0068-one-click-setup.md) §8). Y
+      `get_secret_request` lee el resultado
       verificado: si la persona añadió el perfil a ese sandbox, con su URL
       local para llamarlo enseguida. Mientras está pendiente, el agente
       corre en segundo plano `klav-forward secret-request wait <id>

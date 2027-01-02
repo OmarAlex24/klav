@@ -148,6 +148,7 @@ fn the_mcp_server_hands_actions_not_values() {
         "rotate_cancel",
         "passkey_sign_in",
         "request_secret",
+        "request_proxy_access",
         "get_secret_request",
         "request_permissions",
         "get_permission_request",

@@ -2,6 +2,7 @@
 
 - Status: Accepted and implemented across layers 1–6 (2026-11-23; pending CI verification of full HTTP E2E and Xcode/extension builds). Omar accepted Q1–Q5 with the recommended option in each on 2026-11-23 («si esta bien, vamos con los recomendados»).
 - Date: 2026-11-23
+- Extended by [ADR 0068](0068-one-click-setup.md) §8: the person may also answer a `proxy_proposal` with an item or a proxy profile they already have, with nothing typed
 - Builds on: [ADR 0014](0014-agentes-fase-4.md) (signed agent requests and approvals), [ADR 0015](0015-aprobaciones-reutilizables-y-espera.md) (long-poll wait), [ADR 0021](0021-solicitudes-de-tarea.md) (cards built from the person's own vault), [ADR 0036](0036-sandboxes-de-agentes.md) (per-item proxy grants) and [ADR 0041](0041-presence-for-values-and-the-inject-card.md) (HPKE-encrypted request payloads to the account's identity)
 
 ## Context
