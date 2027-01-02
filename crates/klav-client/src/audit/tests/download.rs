@@ -6,8 +6,10 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use klav_core::crypto::keys::LocalKey;
-use klav_core::ids::DeviceId;
+use klav_core::ids::{DeviceId, SecretRequestId};
+use klav_core::secret_request::SecretRequestMode;
 use klav_proto::audit::{AuditHead, AuditQuery};
+use klav_proto::secret_request::{SecretRequestInfo, SecretRequestList, SecretRequestState};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, RwLock};
 
@@ -24,6 +26,7 @@ struct Log {
     posted: Vec<u64>,
     heads: Vec<AuditHead>,
     agents: Value,
+    requests: Vec<SecretRequestInfo>,
     lookups: usize,
     refused: usize,
     refreshes: usize,
@@ -79,6 +82,14 @@ async fn fixture(w: World) -> (tempfile::TempDir, Unlocked, Shared) {
                 let mut log = log.lock().unwrap();
                 log.lookups += 1;
                 Json(log.agents.clone())
+            }),
+        )
+        .route(
+            "/v1/secret-requests",
+            get(async |State(log): State<Shared>| {
+                Json(SecretRequestList {
+                    secret_requests: log.lock().unwrap().requests.clone(),
+                })
             }),
         )
         .route(
@@ -201,6 +212,57 @@ async fn polls_overlap_one_event_and_replay_the_whole_verifier() {
     }
     refused(&u).await;
     assert_eq!(log.lock().unwrap().posted, [3, 5]);
+}
+
+/// The apps list the requests every few seconds while one waits. Its card
+/// needs the sandbox from the verified log, never the whole log again.
+#[tokio::test]
+async fn a_waiting_sandbox_request_downloads_only_what_is_new() {
+    let w = World::new();
+    let id = SandboxId::generate();
+    let proxy = w.agent;
+    let mut events = vec![w.granted(), w.access(), w.issued(id, AgentId::generate())];
+    let claimed = w.claimed(id);
+    let (_dir, u, log) = fixture(w).await;
+    {
+        let mut server = log.lock().unwrap();
+        server.entries = entries_of(events.clone());
+        server.requests = vec![SecretRequestInfo {
+            id: SecretRequestId::generate(),
+            agent_id: proxy,
+            agent_name: "proxy".into(),
+            mode: SecretRequestMode::Create,
+            target_item_id: None,
+            reason: "deploy".into(),
+            proposal_digest: Blob::new(vec![0; 32]),
+            proposal_blob: None,
+            status: SecretRequestState::Pending,
+            created_at: AT,
+            expires_at: i64::MAX,
+            decided_at: None,
+            decision: None,
+            signature: None,
+            sandbox_id: Some(id),
+            sandbox_label: None,
+        }];
+    }
+    let cards = u.secret_requests(false).await.unwrap();
+    assert_eq!(cards[0].sandbox.as_ref().unwrap().sandbox_id, id);
+    assert_eq!(pages(&log), [0, 2], "the first one needs the whole log");
+    u.secret_requests(false).await.unwrap();
+    assert_eq!(pages(&log), [2], "then only the event it verified last");
+    events.push(claimed);
+    log.lock().unwrap().entries = entries_of(events);
+    let cards = u.secret_requests(false).await.unwrap();
+    assert_eq!(cards[0].sandbox.as_ref().unwrap().sandbox_id, id);
+    assert_eq!(pages(&log), [2], "and what came after it");
+
+    // A tail that disagrees with what this device verified still refuses
+    // the sandbox, not the list.
+    log.lock().unwrap().bad_overlap = true;
+    let cards = u.secret_requests(false).await.unwrap();
+    assert!(cards[0].sandbox.is_none());
+    assert!(cards[0].proposal_error.is_some());
 }
 
 #[tokio::test]

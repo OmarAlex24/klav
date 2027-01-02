@@ -96,6 +96,15 @@ another poll.
   Explicit `klav log verify` always downloads from zero. Only that full
   read can expose a server serving different historical bytes on earlier
   pages while replaying the correct overlap.
+- The cards of secret requests that come from a sandbox read the log the
+  same way (amended 2027-01-02). They downloaded it from zero on every
+  read of the list, which the apps repeat every few seconds while a
+  request waits, and again to open and to answer one: more than 200 MB
+  each time on a log of 150,000 events. The checks don't change: the
+  entire verifier still runs over the sealed copy and what is new.
+- On the iPhone every screen shares one read of the sandbox list, as on
+  the Mac (amended 2027-01-02). Each screen used to start its own, they
+  ran one after the other, and only the last one's answer was shown.
 - Serialize sandbox polls and explicit verifications with a separate
   mutex. A secret request decision can already hold the session
   exclusively. If a verifier is active, the card still checks the full

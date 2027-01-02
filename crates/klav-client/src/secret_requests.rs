@@ -932,9 +932,12 @@ impl<S: SessionRead> AuditRead<'_, S> {
             // A decision may already hold the session exclusively. Never
             // wait for a verifier that needs to borrow it to finish. If
             // busy, still verify every event and leave posting to it.
+            // The apps read the cards every few seconds while a request
+            // waits, so only what is new is downloaded, as for the list of
+            // sandboxes (ADR 0066).
             let turn = self.verification.try_lock().ok();
             ctx.sandboxes = Some(
-                self.verify_log(Download::Full, turn.is_some())
+                self.verify_log(Download::Sandbox, turn.is_some())
                     .await
                     .map(|(report, _)| report.sandboxes)
                     .map_err(|e| ClientError::from(e).to_string()),
