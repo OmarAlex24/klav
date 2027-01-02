@@ -16,6 +16,12 @@ protocol RequestsModel: ObservableObject {
     func decideTask(_ card: TaskItem, approve: Bool) async throws
     func endTask(_ card: TaskItem) async throws
     func fulfillSecretRequest(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> SecretRequestFulfillOutput
+    /// What answering with an item or a profile the person has would sign
+    /// (ADR 0068 §8): where the value goes, whether the item is for it, and
+    /// who gets it. Signs nothing and asks for nothing.
+    func previewAccess(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> ProxyAccessPreview
+    /// The vault's items, for «Another item from your vault…».
+    func accessItems() async throws -> [ItemInfo]
     func denySecretRequest(_ card: SecretRequestItem) async throws
     /// Gives an agent what the person left checked on its permission
     /// request (ADR 0067), always with presence.
@@ -1072,6 +1078,9 @@ extension SecretRequestItem {
 ///   now on use it», unchecked too (ADR 0068 §4); «Stop this sandbox» and
 ///   «Don't let <issuer>'s sandboxes ask again» (T297). The words are
 ///   `SandboxRequestWords`.
+/// - Through the credential proxy (ADR 0068 §8): a profile the proxy has or
+///   an item of the vault answers with nothing typed, always with presence;
+///   typing stays one of the choices. What each sends is `ProxyAccess`.
 struct SecretRequestCard<Model: RequestsModel>: View {
     @EnvironmentObject private var model: Model
     let card: SecretRequestItem
@@ -1096,10 +1105,26 @@ struct SecretRequestCard<Model: RequestsModel>: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var initialized = false
+    /// The answer with something the person has, or typing (ADR 0068 §8).
+    @State private var access: AccessDraft
+    @State private var review: AccessReview = .none
+    /// Moves to preview the same answer again.
+    @State private var reviewAttempt = 0
+    @State private var picking = false
+
+    init(card: SecretRequestItem, highlighted: Bool = false) {
+        self.card = card
+        self.highlighted = highlighted
+        _access = State(initialValue: AccessDraft(card))
+    }
 
     private var isUpdate: Bool { card.mode == "update" }
+    /// The person types the secret: what the card always did.
+    private var typing: Bool { access.source == .typed }
+    /// The review of what is chosen now, never of the choice before.
+    private var currentReview: AccessReview { review.about(ProxyAccess.question(card, access)) }
     private var canSave: Bool {
-        card.proposalError == nil && (!isUpdate || card.targetReference != nil)
+        typing && card.proposalError == nil && (!isUpdate || card.targetReference != nil)
     }
     private var fieldName: String { card.field ?? "api_key" }
     private var selectedProject: ProjectInfo? {
@@ -1142,6 +1167,11 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                 Text("The previous value stays in password history.")
                     .font(.ui(12, relativeTo: .caption))
                     .foregroundStyle(Palette.gris)
+            } else if AccessChoices<Model>.shows(card) {
+                Text(verbatim: ProxyAccess.wants(card))
+                    .font(.ui(14, .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(Palette.tinta)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(String(localized: "Save a new item (\(card.kind ?? "api_key"))"))
                     .font(.ui(14, .semibold, relativeTo: .subheadline))
@@ -1161,7 +1191,16 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                 Notice(text: ended)
             }
 
-            if !isUpdate && card.proposalError == nil {
+            if AccessChoices<Model>.shows(card) {
+                AccessChoices<Model>(card: card, draft: access, choose: choose) { picking = true }
+                    .padding(.top, 6)
+            }
+            if !typing {
+                AccessAnswer(card: card, draft: $access, review: currentReview) { reviewAttempt += 1 }
+                    .padding(.top, 4)
+            }
+
+            if typing && !isUpdate && card.proposalError == nil {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Title")
                         .font(.ui(12, .medium, relativeTo: .caption))
@@ -1207,7 +1246,7 @@ struct SecretRequestCard<Model: RequestsModel>: View {
             }
 
             // T235: never auto-open setupUrl; show full domain + punycode warning.
-            if let setup = card.setupUrl, let url = URL(string: setup.url) {
+            if typing, let setup = card.setupUrl, let url = URL(string: setup.url) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(String(localized: "Link suggested by \(SandboxRequestWords.suggester(card)) — check the domain before opening: \(setup.host)"))
                         .font(.ui(12, relativeTo: .caption))
@@ -1314,20 +1353,38 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                         }
                         .padding(.leading, 24)
                     }
+                    // ADR 0068 §8: on a local agent's request, the issuers
+                    // whose sandboxes get the profile; none checked.
+                    if grantProxy {
+                        AccessIssuers(rows: ProxyAccess.issuerRows(card, access), draft: $access)
+                            .padding(.top, 6)
+                    }
                 }
                 .padding(.top, 2)
-                .onChange(of: grantProxy) { _, on in if !on { attachSandbox = false } }
+                .onChange(of: grantProxy) { _, on in
+                    if !on {
+                        attachSandbox = false
+                        access.issuers = []
+                    }
+                }
                 .onChange(of: attachSandbox) { _, on in if !on { futureSandboxes = false } }
             }
 
             if let problem { Notice(text: problem).padding(.top, 4) }
 
             Flow(spacing: 8) {
-                Button(busy && asksPresence ? model.waitingForPresence : String(localized: "Save to Klav")) {
-                    save()
+                if typing {
+                    Button(busy && asksPresence ? model.waitingForPresence : String(localized: "Save to Klav")) {
+                        save()
+                    }
+                    .buttonStyle(PrimaryButtonStyle(compact: true))
+                    .disabled(!canSave || secret.isEmpty || envLink?.problem != nil)
+                } else {
+                    Button(busy ? model.waitingForPresence : String(localized: "Allow access")) { allow() }
+                        .buttonStyle(PrimaryButtonStyle(compact: true))
+                        .disabled(ProxyAccess.answer(card, access, review: currentReview.shown) == nil)
+                        .accessibilityIdentifier("access-allow")
                 }
-                .buttonStyle(PrimaryButtonStyle(compact: true))
-                .disabled(!canSave || secret.isEmpty || envLink?.problem != nil)
 
                 Button("Deny") { deny() }
                     .buttonStyle(SecondaryButtonStyle(compact: true))
@@ -1392,6 +1449,13 @@ struct SecretRequestCard<Model: RequestsModel>: View {
         // Another destination starts the link over (T314): checked only once
         // that project's environments are known.
         .task(id: "\(card.decisionKey)|\(selectedProjectId)") { await loadLink() }
+        // What the answer signs, read again with every choice (ADR 0068 §8).
+        .task(id: AccessQuestion(input: ProxyAccess.question(card, access), attempt: reviewAttempt)) { await loadReview() }
+        .onChange(of: card) { old, new in access.refresh(from: old, to: new) }
+        .sheet(isPresented: $picking) {
+            AccessItemPicker<Model>(card: card) { choose(.item($0.itemId), picked: $0) }
+                .environmentObject(model)
+        }
         .onDisappear {
             secret = ""
             revealSecret = false
@@ -1490,6 +1554,67 @@ struct SecretRequestCard<Model: RequestsModel>: View {
         envLink = EnvLinkDraft.start(card, projectId: project, environments: list)
     }
 
+    /// Another answer: nothing of the last one stays, a typed secret
+    /// included.
+    private func choose(_ source: AccessSource, picked: ExistingVaultItem? = nil) {
+        guard source != access.source else { return }
+        access.choose(source, picked: picked)
+        secret = ""
+        revealSecret = false
+        grantProxy = false
+        problem = nil
+    }
+
+    /// What the chosen answer would sign, before presence.
+    private func loadReview() async {
+        guard let question = ProxyAccess.question(card, access) else {
+            review = .none
+            return
+        }
+        review = .loading
+        access.forgetConfirmations()
+        // A name being typed settles first.
+        try? await Task.sleep(for: .milliseconds(access.nameTaken || card.proxyProfileTaken ? 300 : 0))
+        guard !Task.isCancelled else { return }
+        do {
+            let shown = try await model.previewAccess(card, input: question)
+            guard !Task.isCancelled else { return }
+            review = .ready(shown, for: question)
+        } catch {
+            guard !Task.isCancelled else { return }
+            if ProxyAccess.saysNameTaken(error), !ProxyAccess.showsName(card, access) {
+                access.nameTaken = true
+                access.profileName = ProxyAccess.freeName(card)
+            }
+            review = .failed(describeRequest(error))
+        }
+    }
+
+    /// «Allow access»: what the review showed, with Face ID or Touch ID.
+    private func allow() {
+        guard let input = ProxyAccess.answer(card, access, review: currentReview.shown) else { return }
+        busy = true
+        problem = nil
+        Task {
+            do {
+                _ = try await model.fulfillSecretRequest(card, input: input)
+            } catch is CancellationError {
+                // The master password's window went away: nothing was signed.
+            } catch {
+                if ProxyAccess.asksForOtherSite(error) {
+                    // `klavd` asks before Touch ID: the person answers on
+                    // the card and allows it again.
+                    access.askForOtherSite()
+                } else {
+                    problem = describeRequest(error)
+                    // The grant may have moved on: show what it signs now.
+                    if error is KlavError { reviewAttempt += 1 }
+                }
+            }
+            busy = false
+        }
+    }
+
     private func projectLabel(_ project: ProjectInfo) -> String {
         guard SandboxRequestWords.marksSharing(card) else { return project.displayWithRepo }
         let shared = card.agentProjects.contains { $0.vaultId == project.vaultId && $0.projectId == project.id }
@@ -1500,7 +1625,7 @@ struct SecretRequestCard<Model: RequestsModel>: View {
     }
 
     private func save() {
-        guard !secret.isEmpty else { return }
+        guard typing, !secret.isEmpty else { return }
         let value = secret
         let input = SecretRequestFulfillInput(
             digest: card.proposalDigest,
@@ -1520,7 +1645,8 @@ struct SecretRequestCard<Model: RequestsModel>: View {
             proxyProfile: grantProxy ? SandboxRequestWords.chosenProfile(card, typed: proxyName) : nil,
             attachSandbox: SandboxRequestWords.attach(card, grantProxy: grantProxy, checked: attachSandbox),
             futureSandboxes: SandboxRequestWords.future(card, grantProxy: grantProxy, attach: attachSandbox,
-                                                        checked: futureSandboxes)
+                                                        checked: futureSandboxes),
+            grantToIssuers: ProxyAccess.issuers(card, access, granting: grantProxy)
         )
         busy = true
         problem = nil
@@ -1529,6 +1655,8 @@ struct SecretRequestCard<Model: RequestsModel>: View {
                 _ = try await model.fulfillSecretRequest(card, input: input)
                 secret = ""
                 revealSecret = false
+            } catch is CancellationError {
+                // The master password's window went away: nothing was saved.
             } catch {
                 problem = describeRequest(error)
             }

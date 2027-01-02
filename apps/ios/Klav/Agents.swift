@@ -64,9 +64,10 @@ enum AgentsRoute: Hashable {
     case activity
 }
 
-/// Agents (ADR 0033 §9): «Pause agents» on top, then every agent of the
-/// account with its state and its pause, as in the Mac's Development ›
-/// Agents, and the private bridges (ADR 0058 §5.1). A row opens the
+/// Agents (ADR 0033 §9): «Pause agents» on top, then Sentinel for an
+/// account that has one (ADR 0068 §9), every agent of the account with its
+/// state and its pause, as in the Mac's Development › Agents, and the
+/// private bridges (ADR 0058 §5.1). A row opens the
 /// agent's timeline; Activity is the whole log. No clients or skill here:
 /// no agent client runs on an iPhone.
 struct AgentsView: View {
@@ -81,6 +82,10 @@ struct AgentsView: View {
                     PauseCard()
                     activityLink.padding(.top, 18)
                     Rule()
+                    if SentinelVisibility.shows(model.agentList) {
+                        SentinelLink()
+                        Rule()
+                    }
                     if model.agentList.isEmpty { empty.padding(.top, 28) }
                     group("Waiting for you", waiting)
                     group("With access", active)
@@ -109,7 +114,10 @@ struct AgentsView: View {
                 case .activity: ActivityView()
                 }
             }
+            .sentinelDestinations()
         }
+        .environmentObject(model.sentinel)
+        .toastHost(model)
         .task {
             await model.loadRequests()
             await model.loadBridges()

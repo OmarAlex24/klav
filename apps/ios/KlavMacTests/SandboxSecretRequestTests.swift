@@ -6,7 +6,11 @@ import XCTest
 /// T300), the attach toggle (Q6 (a)) and the one for its issuer's future
 /// sandboxes (ADR 0068 §4), the two quick actions (T297) and
 /// "added by you for this sandbox" in Active Sandboxes (§5), in English and
-/// in Spanish. Over `SandboxRequestSamples` and the sample engine.
+/// in Spanish. And answering with what the person already has (ADR 0068 §8)
+/// through `klavd`: a proxy profile, an item of the vault, one saved for
+/// another site, and a local agent's issuers; its pure rules are in
+/// `ProxyAccessTests`, which the iPhone's tests run. Over
+/// `SandboxRequestSamples` and the sample engine.
 @MainActor
 final class SandboxSecretRequestTests: XCTestCase {
     private let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -313,7 +317,218 @@ final class SandboxSecretRequestTests: XCTestCase {
         XCTAssertEqual(noTouch.issuerSecretRequestsOff, [SandboxSamples.runner])
     }
 
+    // MARK: With what the person already has (ADR 0068 §8)
+
+    private func preview(_ model: MacModel, _ card: SecretRequestItem, _ draft: AccessDraft) async throws -> ProxyAccessPreview {
+        try await model.previewAccess(card, input: try XCTUnwrap(ProxyAccess.question(card, draft)))
+    }
+
+    private func accessModel(_ engine: SampleEngine) async throws -> MacModel {
+        engine.showSandboxRequests()
+        return try await unlockedModel(engine)
+    }
+
+    /// One tap: the profile the proxy has goes to the sandbox that asked, as
+    /// it is, with nothing typed and no issuer gaining anything.
+    func testAProxyProfileAnswersWithNothingTyped() async throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let model = try await accessModel(engine)
+        let c = try card(SandboxRequestSamples.profile)
+        let draft = AccessDraft(c)
+        XCTAssertEqual(draft.source, .profile("northflank"), "the match is chosen from the start")
+        let shown = try await preview(model, c, draft)
+        XCTAssertTrue(shown.existing)
+        XCTAssertEqual(shown.upstream, "https://api.northflank.com")
+        XCTAssertEqual(shown.askMethods, ["DELETE"], "the profile's own rules, not the request's")
+        let input = try XCTUnwrap(ProxyAccess.answer(c, draft, review: shown))
+        let output = try await model.fulfillSecretRequest(c, input: input)
+        XCTAssertEqual(output.proxyProfile, "northflank")
+        XCTAssertEqual(output.attachedSandbox, SandboxRequestSamples.nightly)
+        XCTAssertNil(output.futureIssuer)
+        XCTAssertEqual(model.toast?.text, "“nightly-deps” can use “northflank” now.")
+        XCTAssertFalse(model.secretRequests.contains { $0.id == c.id })
+
+        let sent = try XCTUnwrap(engine.accessAnswers.first)
+        XCTAssertEqual(sent.secret, "")
+        XCTAssertEqual(sent.existingProfile, "northflank")
+        XCTAssertNil(sent.existingItemId)
+        XCTAssertNil(sent.proxyProfile, "an existing profile keeps its name")
+        XCTAssertTrue(sent.grantProxy)
+        XCTAssertFalse(sent.futureSandboxes, "unchecked by default")
+        XCTAssertEqual(sent.proxyBaseVersion, SandboxRequestSamples.baseVersion)
+    }
+
+    func testAVaultItemAnswersUnderTheProposedProfile() async throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let model = try await accessModel(engine)
+        let c = try card(SandboxRequestSamples.item)
+        var draft = AccessDraft(c)
+        XCTAssertEqual(draft.source, .item("i-gh"))
+        draft.future = true
+        let shown = try await preview(model, c, draft)
+        XCTAssertFalse(shown.existing)
+        XCTAssertEqual(shown.site, .matches, "klav-client suggested it for this host")
+        XCTAssertEqual(shown.issuers, ["t3code"])
+        let output = try await model.fulfillSecretRequest(c, input: try XCTUnwrap(ProxyAccess.answer(c, draft, review: shown)))
+        XCTAssertEqual(output.proxyProfile, "github")
+        XCTAssertEqual(output.futureIssuer, SandboxSamples.t3code)
+        XCTAssertEqual(model.toast?.text, "“chat-123” can use “github” now, and so can the sandboxes t3code starts from now on.")
+        XCTAssertTrue(engine.sampleProxy.own.contains { $0.itemId == "i-gh" && $0.profile == "github" })
+    }
+
+    /// An item saved for another site waits for its own confirmation: the
+    /// card says so from the sites the person saved, and `klavd` refuses it
+    /// before Touch ID whatever the card thought.
+    func testAnItemForAnotherSiteNeedsItsOwnConfirmation() async throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let model = try await accessModel(engine)
+        let c = try card(SandboxRequestSamples.item)
+        let listed = ProxyAccess.pickable(try await model.accessItems(), for: c)
+        XCTAssertFalse(listed.contains { $0.id == "i-gh" }, "the card lists it already")
+        XCTAssertFalse(listed.contains { $0.kind == .database }, "only what has a main secret")
+        let stripe = try XCTUnwrap(listed.first { $0.id == "i-stripe" })
+        var draft = AccessDraft(c)
+        draft.choose(.item(stripe.id), picked: ProxyAccess.choice(stripe))
+        let shown = try await preview(model, c, draft)
+        XCTAssertEqual(shown.site, .other)
+        XCTAssertNil(ProxyAccess.answer(c, draft, review: shown), "nothing goes until the person says so")
+
+        // Sent anyway, as by a card that could not tell: klavd asks.
+        do {
+            _ = try await model.fulfillSecretRequest(c, input: try XCTUnwrap(ProxyAccess.question(c, draft)))
+            XCTFail("klavd refuses another site")
+        } catch {
+            XCTAssertTrue(ProxyAccess.asksForOtherSite(error), "\(error)")
+        }
+        XCTAssertTrue(engine.accessAnswers.isEmpty)
+        XCTAssertTrue(model.secretRequests.contains { $0.id == c.id }, "the card stays")
+
+        draft.askForOtherSite()
+        draft.acceptOtherSite = true
+        let input = try XCTUnwrap(ProxyAccess.answer(c, draft, review: shown))
+        XCTAssertTrue(input.acceptOtherSite)
+        _ = try await model.fulfillSecretRequest(c, input: input)
+        XCTAssertEqual(engine.accessAnswers.map(\.existingItemId), ["i-stripe"])
+    }
+
+    /// An item the proxy holds already has its profile: sharing it again
+    /// would change it for every sandbox that uses it (ADR 0053 Q7).
+    func testAnItemTheProxyHoldsIsNotSharedAgain() async throws {
+        let model = try await accessModel(SampleEngine(locked: false, touchID: true))
+        let c = try card(SandboxRequestSamples.item)
+        var draft = AccessDraft(c)
+        draft.choose(.item("i-nf"), picked: ExistingVaultItem(itemId: "i-nf", title: "Northflank", place: "Trabajo/Backend", kind: "api_key"))
+        do {
+            _ = try await preview(model, c, draft)
+            XCTFail("it already has a profile")
+        } catch {
+            XCTAssertEqual(describe(error), ProxyAccess.alreadyHeld)
+        }
+    }
+
+    /// A local agent's request goes to the issuers the person checks, by ID:
+    /// two of them call themselves the same.
+    func testALocalAgentsProfileGoesToTheIssuersThePersonChecks() async throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let model = try await accessModel(engine)
+        let c = try card(SandboxRequestSamples.local)
+        var draft = AccessDraft(c)
+        XCTAssertNil(ProxyAccess.question(c, draft), "nobody is checked for the person")
+        draft.issuers = [SandboxSamples.t3code]
+        let shown = try await preview(model, c, draft)
+        XCTAssertEqual(shown.issuers, ["t3code"])
+        let output = try await model.fulfillSecretRequest(c, input: try XCTUnwrap(ProxyAccess.answer(c, draft, review: shown)))
+        XCTAssertEqual(output.issuers, [SandboxSamples.t3code])
+        XCTAssertNil(output.attachedSandbox)
+        XCTAssertEqual(engine.sampleIssuers.first { $0.agentId == SandboxSamples.t3code }?.profiles, ["northflank", "maple"])
+        XCTAssertEqual(model.toast?.text, "The sandboxes of t3code can use “maple” from now on.")
+    }
+
+    /// On a Mac without Touch ID the card waits for the master password, in
+    /// fixed words; closing its window signs nothing.
+    func testWithoutTouchIDItWaitsForTheMasterPassword() async throws {
+        let engine = SampleEngine(locked: false, touchID: false)
+        let model = try await accessModel(engine)
+        let c = try card(SandboxRequestSamples.profile)
+        let draft = AccessDraft(c)
+        let shown = try await preview(model, c, draft)
+        let input = try XCTUnwrap(ProxyAccess.answer(c, draft, review: shown))
+        let answering = Task { try await model.fulfillSecretRequest(c, input: input) }
+        try await settle { model.passwordPrompt != nil }
+        XCTAssertEqual(model.passwordPrompt?.reason, "Allow access through your proxy")
+        XCTAssertTrue(engine.accessAnswers.isEmpty, "waits for the password")
+        try await model.passwordPrompt?.retry("sample")
+        let output = try await answering.value
+        XCTAssertEqual(output.proxyProfile, "northflank")
+
+        let again = SampleEngine(locked: false, touchID: false)
+        let other = try await accessModel(again)
+        let closed = Task { try await other.fulfillSecretRequest(c, input: input) }
+        try await settle { other.passwordPrompt != nil }
+        other.passwordPrompt = nil
+        do {
+            _ = try await closed.value
+            XCTFail("the window went away")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertTrue(again.accessAnswers.isEmpty)
+    }
+
+    /// The grant moved on since the card: nothing is signed.
+    func testAnOlderGrantIsRefused() async throws {
+        let engine = SampleEngine(locked: false, touchID: true)
+        let model = try await accessModel(engine)
+        let c = try card(SandboxRequestSamples.profile)
+        engine.sampleProxy.ownVersion += 1
+        do {
+            _ = try await model.fulfillSecretRequest(c, input: try XCTUnwrap(ProxyAccess.question(c, AccessDraft(c))))
+            XCTFail("a stale card")
+        } catch {
+            XCTAssertTrue(describe(error).contains("changed since it was shown"), describe(error))
+        }
+        XCTAssertTrue(engine.accessAnswers.isEmpty)
+    }
+
+    /// Which samples the launch argument shows.
+    func testTheSampleArgumentPicksCards() {
+        XCTAssertTrue(SandboxRequestSamples.cards(nil, now: now).isEmpty)
+        XCTAssertEqual(SandboxRequestSamples.cards("YES", now: now).count, 6)
+        XCTAssertEqual(SandboxRequestSamples.cards(SandboxRequestSamples.profile, now: now).map(\.id), [SandboxRequestSamples.profile])
+    }
+
     // MARK: Spanish
+
+    func testTheAccessWordsInSpanish() throws {
+        let es = try es()
+        XCTAssertEqual(say(es, "Answer with"), "Responder con")
+        XCTAssertEqual(say(es, "Allow access"), "Permitir el acceso")
+        XCTAssertEqual(say(es, "Wants access to %@ through your proxy", "api.github.com"), "Quiere acceso a api.github.com a través de tu proxy")
+        XCTAssertEqual(say(es, "“%@”, already on your proxy", "GitHub"), "«GitHub», ya está en tu proxy")
+        XCTAssertEqual(say(es, "“%@” can use it now, until that sandbox ends.", "chat-123"),
+                       "«chat-123» podrá usarlo desde ya, hasta que ese sandbox termine.")
+        XCTAssertEqual(say(es, "“%@” is saved for another site, not for %@. An address that only looks like the real one would get its value, so check every letter.", "Stripe", "api.github.com"),
+                       "«Stripe» está guardado para otro sitio, no para api.github.com. Una dirección que solo se parezca a la verdadera recibiría su valor, así que revisa cada letra.")
+        XCTAssertEqual(say(es, "Send it to %@ anyway", "api.github.com"), "Enviarlo a api.github.com de todos modos")
+        XCTAssertEqual(say(es, "Let the sandboxes of these issuers use it"), "Dejar que lo usen los sandboxes de estos emisores")
+        for key in ["Allow access through your proxy", "Allow access through your proxy, for future sandboxes too",
+                    "Another item from your vault…", "A new secret you type", "Every path", "From your vault, %@",
+                    "Already on your proxy", "It’s the one asking", "Checking what this would sign…",
+                    "Choose at least one issuer. Its sandboxes are the ones that will use it.",
+                    "Every issuer already has it or has no room for another profile.",
+                    "The sandbox that asked can’t get it. Check the box to give it to the next ones.",
+                    "The sandboxes %@ starts can already use “%@”. This one can’t get it now: start a new one.",
+                    "The profile goes to %@, which isn’t the address that was asked for.",
+                    "“%@” has no site saved, so Klav can’t tell whether it’s for %@. Check the address.",
+                    "Your proxy already has a profile with the proposed name. This one needs its own.",
+                    "Your proxy already uses this item with another profile. Sharing it again would change it for every sandbox that uses it, so choose another one.",
+                    "Saved to Klav. The sandboxes of %@ can use “%@” from now on.", "Save and grant to the credential proxy",
+                    "The sandboxes of %@ can use “%@” from now on.", "“%@” can use “%@” now."] {
+            let text = es.localizedString(forKey: key, value: "∅", table: nil)
+            XCTAssertNotEqual(text, "∅", key)
+            XCTAssertNotEqual(text, key, "\(key) has no Spanish")
+        }
+    }
 
     func testSpanishSaysItNatively() throws {
         let es = try es()

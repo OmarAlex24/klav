@@ -24,7 +24,7 @@ An agent that works in a disposable sandbox, such as a cloud virtual machine sta
 - **One credential per sandbox.** The sandbox gets a credential of its own. It isn't a Klav key: it decrypts nothing, works only through the proxy and dies with the sandbox.
 - **Only what you allowed.** The real token goes only to the hosts, paths and methods you listed, and the dangerous calls, such as a `DELETE`, wait for your approval on your iPhone or Mac.
 - **Every call in your log,** with the name of the sandbox that made it.
-- **Revoke from the Mac app or the terminal.** "Active sandboxes" in the Mac app lists them and lets you revoke one, and so does `klav proxy sandboxes` in the CLI. The same panel on the iPhone is still on the way.
+- **Revoke from the Mac app, the iPhone or the terminal.** "Active sandboxes" in the Mac app lists them and lets you revoke one. So do [Sentinel on the iPhone](#manage-sentinel-from-the-iphone) and `klav proxy sandboxes` in the CLI.
 
 You can approve requests and change issuers while the sandbox list downloads. Each refresh checks the whole activity log. Once your device has verified a copy, it asks the server for the last verified event and everything since. To download and check every event again, run [`klav log verify`](/agents/activity-log/#check-that-nobody-rewrote-it).
 
@@ -134,6 +134,17 @@ An agent that is already a sandbox issuer has **Manage sandbox profiles…** on 
 An agent that isn't an issuer of the account's current proxy gets the same sheet to become one. A standard agent shows **Allow starting sandboxes…** once the proxy holds a profile, and an issuer of a proxy the account no longer uses, such as an older self-hosted `klav-proxy` after a switch to Klav Cloud, shows **Move to Klav Cloud Sentinel…** (or the proxy's name). Pick its profiles and limits, review, and sign with Touch ID. With Klav Cloud the address is its verified channel, so there is nothing to type; with your own proxy, give the address sandboxes reach it at, `tls://host:port`, the same as `klav proxy issuer add --url`. With no credential proxy, or one that holds no profiles yet, the sheet says what is missing, and **Open Sentinel** opens Sentinel › Setup, or › Credentials for a proxy with no profiles.
 
 If the check ever fails, Klav shows a red row and shares no new credentials with it until you act.
+
+### Manage Sentinel from the iPhone
+
+Open the robot button, **Agents**, and then **Sentinel**. **Settings** has **Open Sentinel** too. Both appear once your account has a credential proxy.
+
+- **Sandboxes** lists the ones that are alive, with **Revoke** on each and **Revoke all…**. Theft signals, a list that fails its checks and a revocation the server didn't register stay on top, in red. Revoking asks nothing, because it only takes access away.
+- **Credentials** shows what Sentinel may use. **Allow a credential** takes you through the item, how it's used (GitHub API, GitHub Git, Northflank, Maple and others, or **Custom**), and a review of what Klav will sign. No issuer is checked for you. **Revoke…** takes a credential back.
+- **Sandbox issuers** opens each issuer: change the profiles its sandboxes may use, let them ask you for secrets or stop them, or remove it. **Add an issuer** shows the six words of an agent that is still waiting. Compare them with the ones on its machine.
+- **MCP servers** lists the remote servers with their tool rules, adds one and removes one. It also turns the gateway on.
+
+Everything that adds or changes access asks for Face ID first. A new issuer profile counts for the sandboxes started from then on. Setting up Sentinel itself, WebSocket tunnels, and an issuer's limits once it's added stay on the Mac and in the terminal.
 
 ### Check it yourself
 
@@ -271,7 +282,7 @@ An agent inside a sandbox can't see your vault, so it doesn't know which service
 - **It asks you for a missing key.** When an API key is missing or has expired, the agent calls `request_secret` instead of asking you to paste it in the chat. A card marked "From a sandbox", with the sandbox's name and who started it, opens on your Mac or iPhone, and you type the key into a hidden field there. It goes into your vault and to your proxy, never into the sandbox. The agent can't name your vaults, projects or items, and can't send a value.
 - **A new key works in that sandbox right away, if you say so.** For a new API key, the agent can propose a profile for your proxy. If you grant it and turn on "Also let this sandbox use it now", the agent's next call to its local address goes through. That's for an API base URL only: a new MCP server, database or tunnel still needs a new sandbox.
 - **And in the next ones, if you say that too.** Under that toggle there's another, also off by default, that lets the sandboxes the same issuer starts from now on use the key. In the terminal it's `--future-sandboxes`.
-- **It can ask for a service you already use.** With `request_proxy_access` the agent says which service it needs (GitHub, Northflank or any HTTPS API) and why. You can answer with a profile your proxy already has for that address, or with an item from your vault, and there's nothing to type or paste. In the terminal it's `klav secret-request fulfill ID --grant-proxy` with `--existing-profile NAME --attach-sandbox` or `--existing-item ITEM --attach-sandbox`. A one-tap card for iPhone and Mac is on the way.
+- **It can ask for a service you already use.** With `request_proxy_access` the agent says which service it needs (GitHub, Northflank or any HTTPS API) and why. You can answer with a profile your proxy already has for that address, or with an item from your vault, and there's nothing to type or paste. In the terminal it's `klav secret-request fulfill ID --grant-proxy` with `--existing-profile NAME --attach-sandbox` or `--existing-item ITEM --attach-sandbox`. On your iPhone or Mac, the card offers both under **Answer with**: tap **Allow access** and confirm with Face ID or Touch ID.
 - **It never learns what you have.** The agent gets the same answer whether or not you have that credential. Your device looks for it, by address and never by name, and sends nothing about it. If an item is saved for a different site, Klav asks you to confirm before its value can go there.
 - **You decide who may ask.** Requests from sandboxes are off until you turn them on for your account (`klav proxy sandbox-secret-requests enable`) and for each issuer (`klav proxy issuer add … --secret-requests`). Each sandbox can have at most 2 open requests, and 6 an hour, and its open requests end when the sandbox does. The card also lets you stop the sandbox, or stop that issuer's sandboxes from asking again.
 - **Early preview:** verified end-to-end from a Boat sandbox through Klav Cloud with Claude Code, Codex and the iPhone app; pre-installed Boat templates update with `v0.13.0`.

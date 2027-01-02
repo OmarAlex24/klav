@@ -544,6 +544,7 @@ KLAV_IOS_SKIP_FFI=1 scripts/macos/test.sh   # reusar target/ios/KlavFFI.xcframew
   | `-KlavSheet reviewGrant` | Abre la revisión de un cambio de ejemplo de `-KlavAgent`: un proyecto más e «inyectar» en denegar |
   | `-KlavSign YES` | Con `-KlavSheet reviewGrant`, pulsa «Firmar»; con `-KlavSampleNoTouchID YES`, la contraseña maestra sale sobre la hoja |
   | `-KlavSampleKeysLeft YES` | old-scraper (`ag4`) está revocado con una de tres llaves cambiada y un error |
+  | `-KlavSampleSandboxRequest YES` | Solicitudes de secretos desde sandboxes (ADR 0053 §3.3) y las que se responden con algo que la persona ya tiene (ADR 0068 §8). Con un ID solo sale esa: `sr-access-profile` (un perfil del proxy), `sr-access-item` (un elemento de la bóveda) o `sr-access-local` (un agente local, con emisores) |
   | `-KlavSampleSandboxes none`, `empty`, `quiet`, `rollback`, `flagged` o `paused` | La lista de Sandboxes (§9): sin proxy, sin sandboxes, un proxy callado, un latido que retrocede, el aviso de seguridad o en pausa. Sin él, un proxy con un sandbox en cada estado y una señal de robo |
   | `-KlavSampleSandboxes providers` | 11 sandboxes de Boat y 3 de InstaBox de un emisor, con una señal de robo en Boat: las insignias de proveedor de la lista y los grupos del mapa (§9, §13) |
   | `-KlavSampleCloud on`, `unverified`, `lost` o `pending` | El proxy de Klav Cloud (§12): en uso y atestado, en uso sin pasar su comprobación (imagen revocada), tras perder sus llaves o recién usado, esperando su primera credencial. Sin él, la cuenta tiene derecho y no lo usa |

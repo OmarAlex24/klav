@@ -32,6 +32,7 @@ struct SettingsView: View {
     @State private var moving = false
     @State private var addingDevice = false
     @State private var devices: DevicesRequest?
+    @State private var sentinel = false
 
     var body: some View {
         SheetScreen(title: "Settings", action: { dismiss() }) {
@@ -78,6 +79,13 @@ struct SettingsView: View {
                     // something to say about it.
                     if !model.readOnly {
                         CloudProxySection()
+                        // ADR 0068 §9: what it holds and who uses it.
+                        if SentinelVisibility.shows(model.agentList) {
+                            Button("Open Sentinel") { sentinel = true }
+                                .buttonStyle(SecondaryButtonStyle())
+                                .padding(.top, 12)
+                                .accessibilityIdentifier("settings-sentinel")
+                        }
                     }
 
                     // ADR 0029 §9: «Add a device», and where each came from.
@@ -268,6 +276,9 @@ struct SettingsView: View {
         }
         .sheet(item: $devices) { request in
             DevicesView(highlight: request.highlight).environmentObject(model)
+        }
+        .sheet(isPresented: $sentinel) {
+            SentinelSheet().environmentObject(model)
         }
         .onAppear { model.refreshBiometrics() }
         .task { await model.readAccountDeletion() }

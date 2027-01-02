@@ -1446,12 +1446,41 @@ comes later (P10). The logic is `klav-client`'s, the same one
     "every key", when "Finish" and the resumption show, why it
     stopped, and the Spanish.
 
-## 13. Active sandboxes (ADR 0036 E2.1, E2.3)
+## 13. Sentinel (ADR 0068 §9, ADR 0036 E2)
 
-The app has no "Active sandboxes" screen yet; `KlavCore` already has the list and the revocation.
+What the Mac's Sentinel does through `klavd`, on `KlavCore`: sandboxes, credentials, sandbox issuers and remote MCP servers. Not released, and not yet seen on a device or the simulator.
 
-- **The screen must use `sandbox_list_flagged(all_proxies)` once it can show `security`.** When an agent wrote the account's preferences, it gives the rows of every proxy, no proxy, and `security` (`SandboxSecurityInfo::PreferencesByAgent { agent_id, message }`; one this build does not know arrives as `Unknown { message }`). The app shows it as a security problem, apart from `warnings`, and offers to choose the proxy again (`klav proxy use`, with presence, which replaces those preferences whole, using nothing in them).
-- **`sandbox_list` keeps failing with `Security`** in that case, for an app that cannot show the flag: it never gets a clean list.
+- **Who sees it:** an account with a credential proxy or a sandbox issuer (`SentinelVisibility`, from the agents the app already has). Home → Agents → Sentinel, or Settings → Open Sentinel. Everyone else's screens are as they were.
+- **Where it is:** `Klav/SentinelModel.swift` holds the state and every call; `Klav/Sentinel*.swift`, the screens. The drafts, their limits and the words are the Mac's, moved to `Shared/App` (`ShareDraft`, `SandboxIssuerDraft`, `McpServerDraft`, `SandboxBoard`), so both apps refuse the same things. A word that names the device has its own text on each.
+- **Face ID** comes before every change that signs a grant (`SentinelModel.signed`): sharing and revoking a credential, an MCP server and the gateway, an issuer's profiles, its secret requests, adding and removing it. The reason is fixed text, never the name of an agent, an item or a profile (T140). Revoking a sandbox asks nothing (ADR 0036 E2.3).
+- **What was reviewed is what is signed.** Each change goes with the version of the grant its preview showed, and `klav-client` refuses an older one. Six words are compared for a pending proxy and a pending issuer, and "every device is updated" is asked when older versions would break.
+- **Sandboxes** reads `sandbox_list_checked`. A list that fails its checks isn't shown at all. `security`, theft signals, a heartbeat that went back and a revocation the log doesn't show are in red above the list, and that last one stays after a lock.
+- **Reads:** each read of the proxy attests Klav Cloud's enclave again, so a screen that opens takes one up to 5 minutes old. A change, and pulling down, read it now.
+- **On a phone, no issuer starts checked** when sharing a new profile (the Mac checks the ones that can take it).
+- **Not here:** setting Sentinel up, WebSocket tunnels (an item's existing ones are shown and kept, or dropped), and changing an issuer's address or limits.
+
+### Answering a request with what the person has (ADR 0068 §8)
+
+The card of a secret request (`SecretRequestCard`, shared with the Mac) offers "Answer with" when the request is for a service the account's proxy can serve: the proxy's profiles for that address, the items saved for it, any other API key or login, or a new secret.
+
+- The best match is chosen from the start, so a profile that already exists takes one tap and Face ID. The card shows that profile's own rules and its whole address.
+- The sandbox that asked gets it. "Also let the sandboxes *issuer* starts from now on use it" starts unchecked. A local agent's request lists the proxy's issuers with the start of their ID, all unchecked.
+- `KlavCore.proxy_access_preview` says what will be signed. On the Mac, `klavd` previews the item and checks the whole answer before Touch ID.
+- An item saved for another site needs a second confirmation (`accept_other_site`).
+- Changing the answer starts over: nothing checked for one is sent with another (T397). The rules and words are `ProxyAccess` (`Shared/App/ProxyAccessWords.swift`).
+
+### Sample screens
+
+Debug builds show these without a vault, a server or Face ID (`Klav/SentinelSample.swift`):
+
+```sh
+xcrun simctl launch <UDID> dev.klav.ios -KlavSampleSandboxRequest sr-access-profile
+xcrun simctl launch <UDID> dev.klav.ios -KlavSampleSentinel sandboxes
+```
+
+`-KlavSampleSandboxRequest` takes `YES`, or one card: `sr-access-profile`, `sr-access-item`, `sr-access-local`. `-KlavSampleSentinel` takes `home`, `sandboxes`, `credentials`, `issuers`, `issuer`, `mcp`, `allow`, `add-issuer` or `add-mcp`; with `-KlavSampleSentinelProxy pending` or `none`, the proxy waits for its first credential or doesn't exist.
+
+Tests: `KlavTests/ProxyAccessTests.swift` and `KlavTests/SentinelTests.swift`; on the Mac, `SandboxSecretRequestTests`.
 
 ## 14. Klav Cloud's proxy (ADR 0051, layer 5)
 

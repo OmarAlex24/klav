@@ -234,6 +234,8 @@ final class AppModel: ObservableObject {
     var readOnly: Bool { deletedAt != nil }
 
     let preferences = Preferences()
+    /// Sentinel's screens (ADR 0068 §9): read when they open.
+    private(set) lazy var sentinel = SentinelModel(app: self)
     private var lastSync: Date?
     private(set) var service: CoreService?
     private var away = AutoLockTimer()
@@ -634,6 +636,7 @@ final class AppModel: ObservableObject {
         revocationsProblem = nil
         keyChangeEnds = [:]
         resumedKeyChanges = false
+        sentinel.forget()
     }
 
     // MARK: Links from iOS (ADR 0035)
@@ -808,6 +811,7 @@ final class AppModel: ObservableObject {
         registeredToken = nil
         pushTokenValue = nil
         forgetRequests()
+        sentinel.forget(signedOut: true)
         route = nil
         forgetLinks()
         await IdentityStore.clear()
@@ -1232,30 +1236,59 @@ final class AppModel: ObservableObject {
         await loadRequests()
     }
 
+    #if DEBUG
+    /// The sample screens and the tests answer these themselves (the model
+    /// has no core there).
+    var previewSample: ((SecretRequestItem, SecretRequestFulfillInput) async throws -> ProxyAccessPreview)?
+    var itemsSample: (() -> [ItemInfo])?
+    #endif
+
+    /// What an answer with something the person has would sign (ADR 0068
+    /// §8). Signs nothing and asks for nothing.
+    func previewAccess(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> ProxyAccessPreview {
+        #if DEBUG
+        if let previewSample { return try await previewSample(card, input) }
+        #endif
+        guard let service else { throw KlavError.Locked }
+        let id = card.id
+        return try await service.run { core, _ in try core.proxyAccessPreview(id: id, input: input) }
+    }
+
     /// Fulfills a pending secret request (ADR 0046). Granting `klav-proxy`
-    /// access asks for Face ID first (T239).
+    /// access asks for Face ID first (T239), and so does answering with an
+    /// item or a profile the person has (ADR 0068 §8), with fixed words
+    /// (T140).
     func fulfillSecretRequest(_ card: SecretRequestItem, input: SecretRequestFulfillInput) async throws -> SecretRequestFulfillOutput {
         guard let service else { throw KlavError.Locked }
-        if input.grantProxy {
-            let reason = input.futureSandboxes
-                ? SandboxRequestWords.futureReason
-                : String(localized: "Save and grant credential proxy for \(card.agent)")
-            guard await confirmPresence(reason) else {
+        return try await fulfillSecretRequest(card, input: input, confirm: confirmPresence) { id, input in
+            try await service.run { core, _ in try core.fulfillSecretRequest(id: id, input: input) }
+        }
+    }
+
+    /// `fulfillSecretRequest` with its Face ID and its call to the core,
+    /// which the tests replace.
+    func fulfillSecretRequest(
+        _ card: SecretRequestItem, input: SecretRequestFulfillInput, confirm: @MainActor (String) async -> Bool,
+        send: @MainActor (String, SecretRequestFulfillInput) async throws -> SecretRequestFulfillOutput
+    ) async throws -> SecretRequestFulfillOutput {
+        let existing = input.existingItemId != nil || input.existingProfile != nil
+        if existing || input.grantProxy {
+            let reason = existing ? ProxyAccess.presenceReason(input) : SandboxRequestWords.grantReason(input)
+            guard await confirm(reason) else {
                 throw RequestError.notConfirmed
             }
         } else if let link = input.envLink {
             // Linking into an environment needs the person (ADR 0054 §3).
-            guard await confirmPresence(DatabaseRequestWords.presenceReason(card, link: link)) else {
+            guard await confirm(DatabaseRequestWords.presenceReason(card, link: link)) else {
                 throw RequestError.notConfirmed
             }
         }
         let id = card.id
-        let output = try await service.run { core, _ in
-            try core.fulfillSecretRequest(id: id, input: input)
-        }
+        let output = try await send(id, input)
         secretRequests.removeAll { $0.id == id }
         generation += 1
-        show(Toast(text: SandboxRequestWords.saved(card, output: output, attachAsked: input.attachSandbox)))
+        show(Toast(text: existing ? ProxyAccess.done(card, output: output, attachAsked: input.attachSandbox)
+                                  : SandboxRequestWords.saved(card, output: output, attachAsked: input.attachSandbox)))
         await loadRequests()
         return output
     }
