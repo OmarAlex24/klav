@@ -1448,7 +1448,7 @@ comes later (P10). The logic is `klav-client`'s, the same one
 
 ## 13. Sentinel (ADR 0068 §9, ADR 0036 E2)
 
-What the Mac's Sentinel does through `klavd`, on `KlavCore`: sandboxes, credentials, sandbox issuers and remote MCP servers. Not released, and not yet seen on a device or the simulator.
+What the Mac's Sentinel does through `klavd`, on `KlavCore`: sandboxes, credentials, sandbox issuers and remote MCP servers. Seen in the iPhone 17 and iPhone Duo simulators, not yet on a real iPhone.
 
 - **Who sees it:** an account with a credential proxy or a sandbox issuer (`SentinelVisibility`, from the agents the app already has). Home → Agents → Sentinel, or Settings → Open Sentinel. Everyone else's screens are as they were.
 - **Where it is:** `Klav/SentinelModel.swift` holds the state and every call; `Klav/Sentinel*.swift`, the screens. The drafts, their limits and the words are the Mac's, moved to `Shared/App` (`ShareDraft`, `SandboxIssuerDraft`, `McpServerDraft`, `SandboxBoard`), so both apps refuse the same things. A word that names the device has its own text on each.
