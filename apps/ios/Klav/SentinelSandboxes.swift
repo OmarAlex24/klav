@@ -33,7 +33,7 @@ struct SentinelSandboxesView: View {
                         if board.showsList { list(board) }
                         source(board).padding(.top, 24)
                     } else if sentinel.sandboxProblem == nil, sentinel.sandboxIntegrity == nil {
-                        ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                        FirstSandboxRead().padding(.top, 40)
                     } else {
                         Button("Read again") { Task { await sentinel.loadSandboxes() } }
                             .buttonStyle(SecondaryButtonStyle(compact: true))
@@ -51,7 +51,7 @@ struct SentinelSandboxesView: View {
             // Each read syncs and verifies the log: once a minute is enough
             // for the proxy's quiet to be judged again.
             while !Task.isCancelled {
-                await sentinel.loadSandboxes()
+                await sentinel.loadSandboxes(maxAge: SentinelModel.sandboxAge)
                 try? await Task.sleep(for: .seconds(60))
             }
         }
@@ -149,6 +149,32 @@ struct SentinelSandboxesView: View {
              + " " + SandboxWords.read(board.readMs, now: board.now))
             .font(.ui(12, relativeTo: .caption)).foregroundStyle(Palette.gris)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Waiting for the list with nothing to show yet. Each read verifies the
+/// account's whole activity log, and the first one on an iPhone downloads
+/// it, so a wait that isn't short says what Klav is doing.
+private struct FirstSandboxRead: View {
+    @State private var slow = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ProgressView()
+            if slow {
+                Text("Klav is checking your account’s activity log before it shows your sandboxes. The first time on this iPhone can take a couple of minutes: keep Klav open.")
+                    .font(.ui(14, relativeTo: .subheadline)).foregroundStyle(Palette.gris)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 360)
+                    .accessibilityIdentifier("sandboxes-first-read")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { slow = true }
+        }
     }
 }
 

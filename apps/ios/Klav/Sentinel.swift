@@ -75,13 +75,13 @@ struct SentinelHome: View {
             .padding(.top, 20)
             .padding(.bottom, 40)
         }
-        .refreshable { await load(maxAge: 0) }
-        .task { await load(maxAge: SentinelModel.proxyAge) }
+        .refreshable { await load() }
+        .task { await load(proxyAge: SentinelModel.proxyAge, sandboxAge: SentinelModel.sandboxAge) }
     }
 
-    private func load(maxAge: TimeInterval) async {
-        async let proxy: Void = sentinel.loadProxy(maxAge: maxAge)
-        async let sandboxes: Void = sentinel.loadSandboxes()
+    private func load(proxyAge: TimeInterval = 0, sandboxAge: TimeInterval = 0) async {
+        async let proxy: Void = sentinel.loadProxy(maxAge: proxyAge)
+        async let sandboxes: Void = sentinel.loadSandboxes(maxAge: sandboxAge)
         _ = await (proxy, sandboxes)
     }
 

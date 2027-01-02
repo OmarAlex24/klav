@@ -85,7 +85,7 @@ final class SentinelModel: ObservableObject {
     @Published private(set) var sandboxesReadMs: Int64 = 0
     @Published private(set) var sandboxProblem: String?
     @Published private(set) var sandboxIntegrity: SandboxIntegrity?
-    @Published private(set) var readingSandboxes = false
+    var readingSandboxes: Bool { sandboxRead != nil }
     /// Revocations waiting for the log to show them (ADR 0036 E3.3). They
     /// outlive a lock: a red one must not go away with the screen.
     @Published private(set) var revocationChecks: [RevocationCheck] = []
@@ -99,11 +99,19 @@ final class SentinelModel: ObservableObject {
     /// Moves when everything is forgotten: an answer that comes back after
     /// it shows nothing.
     private var epoch = 0
-    private var sandboxReads = 0
+    /// The sandbox read in flight, which every screen shares, and the
+    /// reads started and finished, in order: one numbered after a
+    /// revocation's answer can tell whether the server logged it.
+    @Published private var sandboxRead: Task<Void, Never>?
+    private var sandboxReadsStarted = 0
+    private var sandboxReadsDone = 0
+    private var sandboxesReadAt = Date.distantPast
     private var proxyReads = 0
     private var proxyReadAt = Date.distantPast
     /// How old the proxy may be when a screen opens, in seconds.
     static let proxyAge: TimeInterval = 300
+    /// The same for the list of sandboxes, as on the Mac.
+    static let sandboxAge: TimeInterval = 30
 
     /// `engine` and `confirm` replace the app's core and Face ID, for the
     /// tests and the sample screens.
@@ -129,7 +137,9 @@ final class SentinelModel: ObservableObject {
         sandboxProblem = nil
         sandboxIntegrity = nil
         sandboxNotice = nil
-        readingSandboxes = false
+        sandboxRead = nil
+        sandboxReadsDone = sandboxReadsStarted
+        sandboxesReadAt = .distantPast
         if signedOut {
             revocationChecks = []
             seenThefts = []
@@ -342,25 +352,51 @@ final class SentinelModel: ObservableObject {
             || sandboxes?.security != nil || sandboxes?.proxy?.noSigns == .rollback
     }
 
-    /// One read, which syncs and verifies the log. A plain failure keeps
-    /// the last list and says why; one that failed its checks drops it, so
-    /// nothing old reads as current.
-    func loadSandboxes() async {
-        let epoch = epoch, started = Self.now
-        sandboxReads += 1
-        let number = sandboxReads
-        readingSandboxes = true
-        defer { if epoch == self.epoch, number == sandboxReads { readingSandboxes = false } }
+    /// Reads the list, unless it was read less than `maxAge` seconds ago.
+    /// Each read syncs and verifies the whole log, and the first one on an
+    /// iPhone downloads it, so the screens share the one in flight.
+    ///
+    /// With `maxAge` 0 the caller needs a read that starts now: if one is
+    /// running (it may have the list from before a revocation), it waits
+    /// for it and reads again, as on the Mac.
+    func loadSandboxes(maxAge: TimeInterval = 0) async {
+        let epoch = epoch, wanted = sandboxReadsStarted + 1
+        while epoch == self.epoch, sandboxReadsDone < wanted {
+            if let running = sandboxRead {
+                await running.value
+                if maxAge > 0 { return }
+                continue
+            }
+            if maxAge > 0, Date().timeIntervalSince(sandboxesReadAt) < maxAge { return }
+            sandboxReadsStarted += 1
+            let number = sandboxReadsStarted
+            let read = Task { @MainActor in
+                await self.readSandboxes(number: number, epoch: epoch)
+                // Locked meanwhile: the read in flight may be another one.
+                guard epoch == self.epoch else { return }
+                self.sandboxReadsDone = number
+                self.sandboxRead = nil
+            }
+            sandboxRead = read
+            await read.value
+            return
+        }
+    }
+
+    /// One read. A plain failure keeps the last list and says why; one that
+    /// failed its checks drops it, so nothing old reads as current.
+    private func readSandboxes(number: Int, epoch: Int) async {
+        let started = Self.now
         do {
             let answer = try await run { try $0.sandboxListChecked(allProxies: false) }
-            // A newer read is on its way, or Klav locked: this one is old.
-            guard epoch == self.epoch, number == sandboxReads else { return }
+            guard epoch == self.epoch else { return }
             switch answer {
             case .listed(let list): show(list, started: started, read: number)
             case .refused(let check, let message): drop(SandboxWords.integrity(check, message: message))
             }
+            sandboxesReadAt = Date()
         } catch {
-            guard epoch == self.epoch, number == sandboxReads else { return }
+            guard epoch == self.epoch else { return }
             if let integrity = SandboxWords.integrity(error) { drop(integrity) } else { sandboxProblem = describe(error) }
         }
     }
@@ -408,7 +444,7 @@ final class SentinelModel: ObservableObject {
     }
 
     private func revoked(_ outcome: SandboxRevokeInfo, proxyId: String, label: String) async {
-        let check = revocationChecks.expect(outcome, proxyId: proxyId, label: label, afterRead: sandboxReads)
+        let check = revocationChecks.expect(outcome, proxyId: proxyId, label: label, afterRead: sandboxReadsStarted)
         await loadSandboxes()
         say(SandboxWords.revoked(outcome), about: check)
     }

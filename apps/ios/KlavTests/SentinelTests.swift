@@ -271,6 +271,89 @@ final class SentinelTests: XCTestCase {
         XCTAssertEqual(sentinel.sandboxIntegrity?.detail, "x")
     }
 
+    /// Sentinel's home and «Sandboxes» open one after the other, and a read
+    /// takes as long as the log is: they share it, and it shows as soon as
+    /// it lands.
+    func testScreensShareTheReadInFlight() async throws {
+        let engine = SampleSentinel()
+        let gate = DispatchSemaphore(value: 0)
+        engine.sandboxGate = gate
+        let sentinel = sentinel(engine)
+        let home = Task { await sentinel.loadSandboxes(maxAge: SentinelModel.sandboxAge) }
+        while engine.sandboxReads < 1 { await Task.yield() }
+        let list = Task { await sentinel.loadSandboxes(maxAge: SentinelModel.sandboxAge) }
+        await Task.yield()
+        XCTAssertTrue(sentinel.readingSandboxes)
+        gate.signal()
+        await home.value
+        XCTAssertNotNil(sentinel.sandboxes, "the first read shows, whoever asked for it")
+        gate.signal()
+        await list.value
+        XCTAssertEqual(engine.sandboxReads, 1)
+        XCTAssertFalse(sentinel.readingSandboxes)
+        // Back and forth between the two: the list was read a moment ago.
+        await sentinel.loadSandboxes(maxAge: SentinelModel.sandboxAge)
+        XCTAssertEqual(engine.sandboxReads, 1)
+    }
+
+    /// A read that started before a revocation can't tell whether the
+    /// server logged it: another one starts after it, and only one.
+    func testARevocationReadsAgainAfterTheReadInFlight() async throws {
+        let engine = SampleSentinel()
+        let gate = DispatchSemaphore(value: 0)
+        engine.sandboxGate = gate
+        let sentinel = sentinel(engine)
+        let first = Task { await sentinel.loadSandboxes() }
+        while engine.sandboxReads < 1 { await Task.yield() }
+        let revoke = Task {
+            try await sentinel.revokeSandbox(proxyId: SampleSentinel.proxyId, sandboxId: SandboxRequestSamples.live, label: "chat-123")
+        }
+        while sentinel.revocationChecks.isEmpty { await Task.yield() }
+        let pulled = Task { await sentinel.loadSandboxes() }
+        gate.signal()
+        await first.value
+        gate.signal()
+        try await revoke.value
+        await pulled.value
+        XCTAssertEqual(engine.sandboxReads, 2)
+        XCTAssertTrue(sentinel.revocationChecks.isEmpty, "the second read shows it")
+        XCTAssertNotNil(sentinel.shownNotice)
+    }
+
+    /// A read that fails isn't a recent one: the next screen tries again.
+    func testAFailedReadIsTriedAgainByTheNextScreen() async {
+        let engine = SampleSentinel()
+        let sentinel = sentinel(engine)
+        engine.failsOnce = .Network(message: "offline")
+        await sentinel.loadSandboxes(maxAge: SentinelModel.sandboxAge)
+        XCTAssertNotNil(sentinel.sandboxProblem)
+        await sentinel.loadSandboxes(maxAge: SentinelModel.sandboxAge)
+        XCTAssertNil(sentinel.sandboxProblem)
+        XCTAssertNotNil(sentinel.sandboxes)
+    }
+
+    /// Locked in the middle of a read: its list never shows, and the next
+    /// unlock reads without waiting for it.
+    func testALockForgetsTheReadInFlight() async {
+        let engine = SampleSentinel()
+        let gate = DispatchSemaphore(value: 0)
+        engine.sandboxGate = gate
+        let sentinel = sentinel(engine)
+        let old = Task { await sentinel.loadSandboxes() }
+        while engine.sandboxReads < 1 { await Task.yield() }
+        sentinel.forget()
+        XCTAssertFalse(sentinel.readingSandboxes)
+        let new = Task { await sentinel.loadSandboxes(maxAge: SentinelModel.sandboxAge) }
+        while engine.sandboxReads < 2 { await Task.yield() }
+        XCTAssertNil(sentinel.sandboxes)
+        gate.signal()
+        gate.signal()
+        await old.value
+        await new.value
+        XCTAssertNotNil(sentinel.sandboxes)
+        XCTAssertFalse(sentinel.readingSandboxes)
+    }
+
     /// An answer that comes back after Klav locked shows nothing.
     func testAnAnswerAfterALockIsDropped() async {
         let engine = SampleSentinel()

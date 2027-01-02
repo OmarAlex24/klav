@@ -13,6 +13,7 @@ import SwiftUI
 //                                        that screen over `SampleSentinel`
 //   -KlavSampleSentinelProxy pending|none   its proxy waits for its first
 //                                        credential, or there is none
+//   -KlavSampleSentinelReading YES       its list of sandboxes never lands
 //
 // Nothing here is a secret, and nothing leaves the iPhone.
 
@@ -35,6 +36,11 @@ final class SampleSentinel: SentinelEngine, @unchecked Sendable {
     var hidesRevocations = false
     /// Tests: the whole answer of the next sandbox reads.
     var sandboxAnswer: SandboxListCheckedInfo?
+    /// Tests: each sandbox read waits here for a signal before it answers.
+    var sandboxGate: DispatchSemaphore?
+    private var listReads = 0
+    /// How many sandbox reads started.
+    var sandboxReads: Int { mutex.withLock { listReads } }
     /// Tests: turning something on needs «update every device first».
     var needsUpdateWarning = false
 
@@ -269,7 +275,9 @@ final class SampleSentinel: SentinelEngine, @unchecked Sendable {
     }
 
     func sandboxListChecked(allProxies: Bool) throws -> SandboxListCheckedInfo {
-        try locked {
+        mutex.withLock { listReads += 1 }
+        sandboxGate?.wait()
+        return try locked {
             if let sandboxAnswer { return sandboxAnswer }
             let proxy = proxyInfo.mode == .none ? nil : SandboxProxyInfo(
                 agentId: Self.proxyId, name: "proxy-fly", paused: false, heartbeatSentMs: SentinelModel.now - 120_000,
@@ -335,7 +343,9 @@ struct SampleScreenView: View {
     @StateObject private var model = AppModel()
     @StateObject private var sentinel: SentinelModel = {
         let proxy = UserDefaults.standard.string(forKey: "KlavSampleSentinelProxy")
-        return SentinelModel(engine: SampleSentinel(pending: proxy == "pending", none: proxy == "none"), confirm: { _ in true })
+        let engine = SampleSentinel(pending: proxy == "pending", none: proxy == "none")
+        if UserDefaults.standard.bool(forKey: "KlavSampleSentinelReading") { engine.sandboxGate = DispatchSemaphore(value: 0) }
+        return SentinelModel(engine: engine, confirm: { _ in true })
     }()
 
     var body: some View {
